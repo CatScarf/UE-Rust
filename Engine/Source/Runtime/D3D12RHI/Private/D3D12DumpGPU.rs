@@ -220,33 +220,36 @@ impl FDump {
             .map_err(|e| format!("Read volume {name}: {e}"))
     }
 
-    /// Read only the used receiver, harmonic and direction records from a reusable probe allocation.
-    pub(super) fn probe_sh(
+    /// Capture only the active range of a probe buffer before its next alias.
+    pub(super) fn probes(
         &mut self,
+        name: &str,
         source: &ID3D12Resource,
-        grid: [u32; 2],
-        side: u32,
+        format: &str,
+        grid: FScreenProbeAtlas,
     ) -> Result<(), String> {
         let Some(frame) = &mut self.0 else {
             return Ok(());
         };
-        let count = grid[0].checked_mul(grid[1]).ok_or("Probe count overflow")?;
-        let capacity = count
-            .checked_add(count / 2)
-            .ok_or("Adaptive probe capacity overflow")?;
-        let bytes = side
-            .checked_mul(side)
-            .and_then(|n| n.checked_add(14))
-            .and_then(|n| n.checked_mul(capacity))
-            .and_then(|n| n.checked_mul(8))
-            .ok_or("SH readback size overflow")? as usize;
+        let side = grid.resolution.direction_width();
+        let rays = (side as usize).pow(2);
+        let words = match format {
+            "ProbeRays" => 16 + 5 * rays,
+            "ProbeFilter" => 7 + 2 * rays,
+            "ProbeSH" => 14 + rays,
+            _ => return Err(format!("Unknown probe layout {format}")),
+        };
+        let bytes = grid
+            .capacity
+            .checked_mul(words * 8)
+            .ok_or("Probe readback overflow")?;
         #[allow(unsafe_code)]
         // SAFETY: The live atlas is owned by the active viewport until its graphics fence retires.
         let desc = unsafe { source.GetDesc() };
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < bytes as u64 {
             return Err(format!("Probe allocation cannot hold {bytes} bytes"));
         }
-        let mut info = FResource::new("ScreenProbeIrradiance", "ProbeSH", grid);
+        let mut info = FResource::new(name, format, grid.tiles);
         info.probe_width = Some(side);
         frame
             .copy(
@@ -257,7 +260,7 @@ impl FDump {
                 bytes,
                 None,
             )
-            .map_err(|e| format!("Read probe SH buffer: {e}"))
+            .map_err(|e| format!("Read {name} probe buffer: {e}"))
     }
 
     /// Capture a structured buffer at its producer boundary before aliasing or reuse.

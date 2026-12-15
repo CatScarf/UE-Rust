@@ -663,15 +663,15 @@ impl FD3D12DynamicRHI {
                         );
                         list.Dispatch(groups_x, groups_y, 1);
                         dump.end();
-                        dump.buffer(
-                            "ScreenProbeRadiance",
+                        dump.probes(
+                            "ScreenProbeTrace",
                             atlas,
                             if deferred.is_some() {
                                 "ProbeRays"
                             } else {
                                 "ProbeFilter"
                             },
-                            [grid.uniform as u32, grid.resolution.direction_width()],
+                            grid,
                         )
                         .map_err(|e| format!("Dump probe rays: {e}"))?;
                         Self::transition(
@@ -687,11 +687,11 @@ impl FD3D12DynamicRHI {
                             scene.device.GetGPUVirtualAddress(),
                         );
                         list.SetPipelineState(&self.filter_pipeline);
-                        for pass in 0..3 {
-                            // Preserve raw samples in slot zero for the next view.
-                            let read = &pair[pass];
-                            let write = &pair[if pass == 1 { 2 } else { 1 }];
-                            let before = if pass == 0 {
+                        for pass in 0..4 {
+                            // Slot zero preserves the original jittered paths for temporal reuse.
+                            let read = &pair[[0, 2, 1, 2][pass]];
+                            let write = &pair[[2, 1, 2, 1][pass]];
+                            let before = if pass == 1 {
                                 D3D12_RESOURCE_STATE_COMMON
                             } else {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -702,11 +702,14 @@ impl FD3D12DynamicRHI {
                                 before,
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                             );
-                            dimensions[7] = grid.filter_flags(pass == 2);
+                            dimensions[7] = grid.filter_flags(pass == 3)
+                                | (u32::from(pass == 0) << 9)
+                                | (u32::from(deferred.is_some()) << 10);
                             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                             list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
                             list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
                             let names = [
+                                "ScreenProbeTrace",
                                 "ScreenProbeRadiance",
                                 "SpatialFilter0",
                                 "SpatialFilter1",
@@ -714,6 +717,7 @@ impl FD3D12DynamicRHI {
                             ];
                             dump.begin(
                                 [
+                                    "Scene/Lumen/ScreenProbeGather/CompositeTraces",
                                     "Scene/Lumen/ScreenProbeGather/Filter0",
                                     "Scene/Lumen/ScreenProbeGather/Filter1",
                                     "Scene/Lumen/ScreenProbeGather/Integrate",
@@ -722,18 +726,13 @@ impl FD3D12DynamicRHI {
                             );
                             list.Dispatch(groups_x, groups_y, 1);
                             dump.end();
-                            if pass == 2 {
-                                dump.probe_sh(write, grid.tiles, grid.resolution.direction_width())
-                                    .map_err(|e| format!("Capture integrated probe SH: {e}"))?;
-                            } else {
-                                dump.buffer(
-                                    names[pass + 1],
-                                    write,
-                                    "ProbeFilter",
-                                    [grid.uniform as u32, grid.resolution.direction_width()],
-                                )
-                                .map_err(|e| format!("Dump probe filter: {e}"))?;
-                            }
+                            dump.probes(
+                                names[pass + 1],
+                                write,
+                                if pass == 3 { "ProbeSH" } else { "ProbeFilter" },
+                                grid,
+                            )
+                            .map_err(|e| format!("Capture probe filter pass {pass}: {e}"))?;
                             Self::transition(
                                 &list,
                                 write,

@@ -7,17 +7,24 @@
 
 static const uint ProbeHeaderSize=7;
 #include "LumenScreenProbeCommon.ush"
+groupshared uint ProbeSampling;
 groupshared float ProbeRoughness;
+
+// Decode the tiled blue-noise center or the deterministic unjittered fallback.
+float2 ProbeSampleCenter(uint packed)
+{
+    return float2(packed&255,(packed>>8)&255)/255;
+}
 groupshared float3 ProbePosition;
 groupshared float3 ProbeNormal;
 
 #include "LumenHardwareRayTracingCommon.ush"
 
 // Find the nearest opaque surface for either a probe center or a diffuse ray.
-uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float maxDistance,out float3 position,out float3 normal,out float2 texcoord,out uint face)
+uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float maxDistance,out float3 position,out float3 normal,out float2 texcoord,out uint face,float minimum=0.001)
 {
 #if UE_INLINE_RAY_TRACING
-    return TraceLumenHardware(begin,origin,direction,maxDistance,position,normal,texcoord,face);
+    return TraceLumenHardware(begin,origin,direction,minimum,maxDistance,position,normal,texcoord,face);
 #else
     float3 inverse=(step(0.0,direction)*2-1)/max(abs(direction),1e-7);
     float distanceToHit=maxDistance;
@@ -53,7 +60,7 @@ uint TraceLumenScene(uint begin,uint end,float3 origin,float3 direction,float ma
         float2 uv;
         uint primitiveIndex;
         float t=TraceInstance(origin,direction,inverse,id,distanceToHit,candidate,uv,primitiveIndex);
-        if(t>0 && t<distanceToHit)
+        if(t>=minimum && t<distanceToHit)
         {
             hit=id;
             face=primitiveIndex;
@@ -112,7 +119,7 @@ float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 // Evaluate diffuse radiance leaving a secondary surface towards the probe.
 float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 origin,float3 direction,
                       out float travel,out float3 throughput,out float3 position,out float3 surfaceNormal,
-                      out uint surfaceId,out float3 emissive)
+                      out uint surfaceId,out float3 emissive,float minimum)
 {
     surfaceId=0;
     emissive=0;
@@ -136,7 +143,7 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
         uv=0;
         face=0;
     }
-    else hit=ProbeHit(begin,end,origin,direction,p,n,uv,face);
+    else hit=TraceLumenScene(begin,end,origin,direction,1e9,p,n,uv,face,minimum);
 #else
     uint hit=ProbeHit(begin,end,origin,direction,p,n,uv,face);
 #endif
@@ -219,15 +226,15 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
 // Decode the directional grid width packed alongside the integration flag.
 uint ProbeDirectionWidth()
 {
-    return IntegrateProbes>>1;
+    return (IntegrateProbes>>1)&255u;
 }
 
 // Map square texels to equal solid angles using the folded octahedron.
-float3 ProbeDirection(uint sampleIndex)
+float3 ProbeDirection(uint sampleIndex,float2 center)
 {
     uint width=ProbeDirectionWidth();
     uint2 texel=uint2(sampleIndex%width,sampleIndex/width);
-    return ProbeToWorld((float2(texel)+0.5)/width);
+    return ProbeToWorld((float2(texel)+center)/width);
 }
 
 // Keep per-direction radiance and distance after the compact interpolation records.
@@ -235,6 +242,15 @@ uint ProbeRayIndex(uint2 size,uint probe,uint lane)
 {
     uint count=size.x*size.y;
     return ProbeHeaderSize*(count+count/2)+2*(ProbeDirectionWidth()*ProbeDirectionWidth()*probe+lane);
+}
+
+// Append structured directions and the nine receiver SH terms after both path planes.
+uint DirectionAddress(uint2 size,uint probe,uint lane)
+{
+    uint count=size.x*size.y;
+    uint width=ProbeDirectionWidth();
+    uint rays=width*width;
+    return (count+count/2)*(ProbeHeaderSize+4*rays)+probe*(rays+9)+lane;
 }
 
 // Gather visible atmosphere radiance without counting the directional solar disk twice.
@@ -297,6 +313,8 @@ float3 IntegrateRoughSpecular(uint probeBase,float3 diffuse,
 
 #ifdef DEFERRED_SCREEN_PROBES
 #include "LumenScreenProbePlacement.ush"
+#include "LumenScreenProbeGatherScreenData.usf"
+#include "LumenScreenProbeImportanceSampling.usf"
 #endif
 
 // Trace independent diffuse paths before filtering neighboring probe directions.
@@ -322,6 +340,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #else
     if(lane==0)
     {
+        ProbeSampling=0x8080u;
         float2 coord=min((tile.xy+0.5)*ProbeSpacing,PrimaryExtent-0.5);
         float2 pixel=ViewMin+coord*ViewExtent/PrimaryExtent;
         float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)/Scene[0].w;
@@ -342,28 +361,43 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     }
 #endif
     GroupMemoryBarrierWithGroupSync();
+#ifdef DEFERRED_SCREEN_PROBES
+    GenerateProbeRays(size,probe,lane);
+#endif
     uint rayCount=ProbeDirectionWidth()*ProbeDirectionWidth();
     [loop] for(uint sampleIndex=lane;sampleIndex<rayCount;sampleIndex+=64)
     {
         uint address=ProbeRayIndex(size,probe,sampleIndex);
-        float3 ray=ProbeDirection(sampleIndex);
+#ifdef DEFERRED_SCREEN_PROBES
+        uint descriptor=ProbeRayInfo[sampleIndex]&65535;
+        float3 ray=ProbeToWorld(ProbeTraceUV(descriptor));
+#else
+        float3 ray=ProbeDirection(sampleIndex,0.5.xx);
+#endif
         float distanceToHit=-1;
         float3 color=0;
 #ifdef DEFERRED_SCREEN_PROBES
         float4 previous=PreviousProbeRay(size,sampleIndex);
         FProbeSurfaceLighting cached=LoadSurfaceLighting(size,sampleIndex);
         FProbeSurfaceLighting update=(FProbeSurfaceLighting)0;
-        if(HistoryAge>0 && previous.w>=0 && dot(ProbeNormal,ray)>0)
+        if(HistoryProbe!=InvalidHistoryProbe && (PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,sampleIndex)].x&65535)!=descriptor)
+        {
+            previous=float4(0,0,0,-1);
+            cached=(FProbeSurfaceLighting)0;
+        }
+        if(HistoryAge>0 && previous.w>=0 && ReceiverId!=0)
         {
             update=cached;
             color=cached.primitive!=0?cached.radiance:previous.rgb;
             distanceToHit=previous.w;
         }
-        else
+        else if(ReceiverId!=0)
+#else
+        if(any(ProbeNormal))
 #endif
-        if(dot(ProbeNormal,ray)>0)
         {
-            float3 origin=ShadowOrigin(ProbePosition,ProbeNormal,ray);
+            // Bias the origin along the receiver normal even for grazing and inward rays.
+            float3 origin=ProbePosition+0.1*ProbeNormal;
             float3 weight=1;
             float3 uncachedRadiance=0;
             uint firstPrimitive=0;
@@ -373,7 +407,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 float3 albedo,position,normal;
                 uint surfaceId;
                 float3 emissive;
-                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal,surfaceId,emissive);
+                float3 incoming=BounceRadiance(lights,localStart,first,end,origin,ray,distance,albedo,position,normal,surfaceId,emissive,bounce==0?0.1:0.001);
                 if(bounce==0)
                 {
                     distanceToHit=distance;
@@ -394,7 +428,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 origin=ShadowOrigin(position,normal,ray);
             }
 #ifdef DEFERRED_SCREEN_PROBES
-            float maximum=max(color.r,max(color.g,color.b))*LightingPreExposure();
+            float footprint=(descriptor>>12)==0?0.25:1;
+            float maximum=max(color.r,max(color.g,color.b))*LightingPreExposure()*footprint;
             if(maximum>10)
             {
                 color*=10/maximum;
@@ -428,7 +463,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
         SceneOutput[index+3]=asuint(float2(ProbeRoughness,0));
         SceneOutput[index+4]=0;
         SceneOutput[index+5]=0;
-        SceneOutput[index+6]=uint2(4,0);
+        SceneOutput[index+6]=uint2(4,ProbeSampling);
 #endif
         SceneOutput[index]=asuint(ProbePosition.xy);
         SceneOutput[index+1]=asuint(float2(ProbePosition.z,ProbeNormal.x));

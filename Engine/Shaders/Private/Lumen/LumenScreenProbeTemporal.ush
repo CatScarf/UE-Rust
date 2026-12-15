@@ -64,7 +64,7 @@ void MatchPreviousProbe(uint previous,inout float best)
     HistoryProbe=previous;
     TraceAnchor=anchor;
     HistoryAge=tail.y;
-    StableFrames=min(10u,PreviousProbeAtlas[index+6].x+1);
+    StableFrames=min(10u,(PreviousProbeAtlas[index+6].x&15u)+1);
 }
 
 // Select one coherent path set for all directions in a probe.
@@ -128,7 +128,8 @@ void SaveProbeHistory(uint index)
     SceneOutput[index+5]=uint2(asuint(TraceAnchor.z),HistoryAge);
     uint width=ProbeDirectionWidth();
     bool moving=ChangedRays*100>width*width;
-    SceneOutput[index+6]=uint2(moving?0:StableFrames,ChangedRays);
+    uint state=(moving?0:StableFrames)|(ChangedRays<<4);
+    SceneOutput[index+6]=uint2(state,ProbeSampling);
 }
 
 // Keep evaluated outgoing lighting separate from the direction currently integrated by the gather.

@@ -66,7 +66,7 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
 }
 
 // Return a closest surface in the same address space as the software traversal.
-uint TraceLumenHardware(uint first,float3 origin,float3 direction,float limit,
+uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,float limit,
     out float3 position,out float3 normal,out float2 uv,out uint face)
 {
     position=0;
@@ -76,7 +76,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float limit,
     RayDesc ray;
     ray.Origin=origin;
     ray.Direction=direction;
-    ray.TMin=0.001;
+    ray.TMin=minimum;
     ray.TMax=limit;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);

@@ -1,0 +1,140 @@
+// Store a direction descriptor alongside its gather destination and incident lighting density.
+groupshared uint ProbeRayInfo[256];
+groupshared float DirectionDensity[256];
+groupshared uint SortedDirections[256];
+groupshared float HistoryEnergy[256];
+groupshared float TotalEnergy;
+
+static const float MinimumTraceDensity=0.1;
+
+// Pack the ray's mip and two six-bit coordinates.
+uint PackProbeDirection(uint2 cell,uint level)
+{
+    return cell.x|(cell.y<<6)|(level<<12);
+}
+
+// Read a direction at the angular resolution selected by the BRDF.
+float2 ProbeTraceUV(uint descriptor)
+{
+    uint2 cell=uint2(descriptor&63,(descriptor>>6)&63);
+    uint resolution=(2*ProbeDirectionWidth())>>((descriptor>>12)&15);
+    return (cell+ProbeSampleCenter(ProbeSampling))/resolution;
+}
+
+// Use the complementary noise slice to round the continuous trace footprint.
+uint GatherDestination(uint descriptor)
+{
+    uint side=ProbeDirectionWidth();
+    float2 location=ProbeTraceUV(descriptor)*side-0.5;
+    float2 random=float2((ProbeSampling>>16)&255,ProbeSampling>>24)/255;
+    int2 target=int2(floor(location))+int2(frac(location)>=random);
+    return FoldRadianceIndex(target,int(side));
+}
+
+// Evaluate the receiver's transfer in one equal-area direction.
+float TraceProbability(uint index)
+{
+    float3 direction=ProbeDirection(index,0.5.xx);
+    float pdf=0;
+    [unroll]for(uint term=0;term<9;term++)pdf+=ReceiverSH[term]*ProbeBasis(direction,term);
+    return max(0,pdf);
+}
+
+// Reconstruct a coarse incident energy distribution from the reprojected path set.
+void LightingDistribution(uint2 size,uint lane,uint count)
+{
+    [loop]for(uint i=lane;i<count;i+=64)
+    {
+        float energy=0;
+        if(HistoryProbe!=InvalidHistoryProbe)
+        {
+            uint key=PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,i)].x;
+            float4 previous=PreviousProbeRay(size,i);
+            if(previous.w>=0)energy=dot(previous.rgb,float3(0.2126,0.7152,0.0722));
+            SortedDirections[i]=(key>>16)&255;
+        }
+        else SortedDirections[i]=i;
+        HistoryEnergy[i]=energy;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0)
+    {
+        float total=0;
+        [loop]for(uint j=0;j<count;j++)total+=HistoryEnergy[j];
+        TotalEnergy=total;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [loop]for(uint cell=lane;cell<count;cell+=64)
+    {
+        float incident=0;
+        if(TotalEnergy>0)
+        {
+            [loop]for(uint j=0;j<count;j++)
+                if(SortedDirections[j]==cell)incident+=HistoryEnergy[j];
+        }
+        float pdf=TraceProbability(cell);
+        float scale=TotalEnergy>0?incident*count/TotalEnergy:1;
+        DirectionDensity[cell]=max(pdf*scale,pdf>=MinimumTraceDensity?MinimumTraceDensity:0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Use reverse source order to break equal-density ties deterministically.
+void SortDirections(uint lane,uint count)
+{
+    [loop]for(uint i=lane;i<count;i+=64)
+    {
+        float density=DirectionDensity[i];
+        uint rank=0;
+        [loop]for(uint j=0;j<count;j++)
+        {
+            float other=DirectionDensity[j];
+            if(other<density || (other==density && j>i))rank++;
+        }
+        SortedDirections[rank]=i;
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+
+// Trade three low-density samples for the other quadrants of a high-density cell.
+uint RefineDirection(uint index,uint count)
+{
+    uint side=ProbeDirectionWidth();
+    uint partner=min(index/3,count-1-index);
+    uint high=count-1-partner;
+    uint third=partner*3+2;
+    bool split=false;
+    if(third<high)split=DirectionDensity[SortedDirections[third]]<MinimumTraceDensity;
+    uint source=SortedDirections[split?high:index];
+    uint2 cell=uint2(source%side,source/side);
+    if(!split)return PackProbeDirection(cell,1);
+    uint child=index==high?0:index%3+1;
+    return PackProbeDirection(cell*2+uint2(child&1,child>>1),0);
+}
+
+// Keep the same angular descriptor during temporal reuse and refresh it on retrace.
+void GenerateProbeRays(uint2 size,uint probe,uint lane)
+{
+    uint count=ProbeDirectionWidth()*ProbeDirectionWidth();
+    GatherReceiverSH(lane);
+    LightingDistribution(size,lane,count);
+    SortDirections(lane,count);
+    [loop]for(uint i=lane;i<count;i+=64)
+    {
+        uint key;
+        if(HistoryAge>0)key=PreviousProbeAtlas[DirectionAddress(size,HistoryProbe,i)].x;
+        else
+        {
+            uint descriptor=RefineDirection(i,count);
+            key=descriptor|(GatherDestination(descriptor)<<16);
+        }
+        ProbeRayInfo[i]=key;
+        SceneOutput[DirectionAddress(size,probe,i)]=uint2(key,asuint(DirectionDensity[i]));
+    }
+    if(lane<9)
+    {
+        uint base=DirectionAddress(size,probe,0)+count;
+        SceneOutput[base+lane]=uint2(asuint(ReceiverSH[lane]),0);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}

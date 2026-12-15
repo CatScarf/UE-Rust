@@ -110,7 +110,7 @@ pub fn stride(format: &str) -> Option<usize> {
         | "PF_G16R16" | "PF_DepthStencil" | "PF_R32_FLOAT" | "PF_ShadowDepth" | "PF_R32_UINT" => {
             Some(4)
         }
-        "PF_R16F" => Some(2),
+        "PF_R16F" | "PF_R16_UINT" => Some(2),
         "PF_G8" | "PF_R8" => Some(1),
         _ => None,
     }
@@ -151,6 +151,7 @@ pub fn pixel(format: &str, b: &[u8]) -> Option<[f32; 4]> {
         "PF_G32R32F" => [f(0), f(4), 0., 1.],
         "PF_R32_FLOAT" | "PF_DepthStencil" | "PF_ShadowDepth" => [f(0); 4],
         "PF_R32_UINT" => [u(0) as f32; 4],
+        "PF_R16_UINT" => [f32::from(u16::from_le_bytes([bytes[0], bytes[1]])); 4],
         "PF_R16F" => [h(0); 4],
         "PF_G8" | "PF_R8" => [c(0); 4],
         _ => return None,
@@ -364,9 +365,16 @@ impl FCapture {
                     .map_err(|e| format!("Unpack screen probe coefficients: {e}"))?;
             }
             "ProbeRays" | "ProbeFilter" => {
-                let cap = size[0] + size[0] / 2;
+                let side = resource.probe_width.ok_or("Missing ray grid width")?;
+                if !(1..=16).contains(&side) || count == 0 {
+                    return Err(format!("Invalid probe ray layout {size:?} x {side}"));
+                }
+                let uniform = u32::try_from(count).map_err(|e| format!("Ray grid size: {e}"))?;
+                let cap = uniform
+                    .checked_add(uniform / 2)
+                    .ok_or("Ray capacity overflow")?;
                 let offset = cap as usize * 7 * 8;
-                let (width, format) = (size[1] * size[1], "PF_A32B32G32R32F");
+                let (width, format) = (side * side, "PF_A32B32G32R32F");
                 let length = width as usize
                     * cap as usize
                     * stride(format).ok_or("Unsupported probe format")?;
@@ -374,9 +382,14 @@ impl FCapture {
                     .get(offset..offset + length)
                     .ok_or("Short probe atlas")?;
 
-                if resource.format == "ProbeRays" && resource.name == "ScreenProbeRadiance" {
+                if resource.format == "ProbeRays" {
                     let start = offset + length;
-                    if let Some(samples) = data.get(start..start + length) {
+                    let samples = data
+                        .get(start..start + length)
+                        .ok_or("Missing probe surface history")?;
+                    self.record_sampling(size, side, pass, &data[start + length..])
+                        .map_err(|e| format!("Capture probe ray distribution: {e}"))?;
+                    {
                         let mut lit = Vec::with_capacity(length);
                         let mut ids = Vec::with_capacity(length / 4);
                         for hit in samples.as_chunks::<16>().0 {
@@ -396,11 +409,39 @@ impl FCapture {
                         .map_err(|e| format!("Probe hit primitives: {e}"))?;
                     }
                 }
+                let extent = [
+                    size[0].checked_mul(side).ok_or("Ray columns overflow")?,
+                    size[1].checked_mul(side).ok_or("Ray rows overflow")?,
+                ];
+                let atlas = Self::probe_tiles(bytes, size, side as usize, 16)
+                    .map_err(|e| format!("Arrange {} samples: {e}", resource.name))?;
+                if resource.name == "ScreenProbeRadiance" {
+                    let distances: Vec<_> = atlas
+                        .as_chunks::<16>()
+                        .0
+                        .iter()
+                        .map(|pixel| {
+                            let distance =
+                                f32::from_le_bytes([pixel[12], pixel[13], pixel[14], pixel[15]]);
+                            if distance < 0. {
+                                0
+                            } else {
+                                ((distance / 65504.).clamp(0., 1.).sqrt() * 254. + 1.)
+                                    .round_ties_even() as u8
+                            }
+                        })
+                        .collect();
+                    self.record(
+                        &plane("ScreenProbeHitDistance", "PF_R8", extent),
+                        &distances,
+                    )
+                    .map_err(|e| format!("Write probe hit distances: {e}"))?;
+                }
                 self.record(
-                    &plane(&format!("{}Atlas", resource.name), format, [width, cap]),
-                    bytes,
+                    &plane(&format!("{}Atlas", resource.name), format, extent),
+                    &atlas,
                 )
-                .map_err(|e| format!("Probe atlas: {e}"))?;
+                .map_err(|e| format!("Write directional atlas: {e}"))?;
             }
             "PF_R32_UINT" if resource.name == "Histogram.Scatter32" => {
                 let mut totals = [0u64; 64];
@@ -428,6 +469,79 @@ impl FCapture {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Split direction descriptors from per-receiver BRDF coefficients and tracing densities.
+    fn record_sampling(
+        &mut self,
+        grid: [u32; 2],
+        side: u32,
+        pass: usize,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let probes = grid[0] as usize * grid[1] as usize;
+        let rays = (side * side) as usize;
+        let pitch = (rays + 9) * 8;
+        let size = probes.checked_mul(pitch).ok_or("Probe PDF size overflow")?;
+        let uniform = data.get(..size).ok_or("Missing probe PDF records")?;
+        let mut descriptors = Vec::with_capacity(probes * rays * 2);
+        let mut density = Vec::with_capacity(probes * rays * 4);
+        let mut sh = Vec::with_capacity(probes * 9 * 4);
+        for tile in uniform.chunks_exact(pitch) {
+            let (trace, coefficients) = tile.split_at(rays * 8);
+            for row in trace.as_chunks::<8>().0 {
+                descriptors.extend_from_slice(&row[..2]);
+                density.extend_from_slice(&row[4..]);
+            }
+            for term in coefficients.as_chunks::<8>().0 {
+                sh.extend_from_slice(&term[..4]);
+            }
+        }
+        let mut transfer = FResource::new(
+            "BRDFProbabilityDensityFunctionSH",
+            "PF_R32_FLOAT",
+            [9, probes as u32],
+        );
+        transfer.pass = pass;
+        self.record(&transfer, &sh)
+            .map_err(|e| format!("Write probe transfer: {e}"))?;
+        for (name, format, step, records) in [
+            ("RayInfosForTracing", "PF_R16_UINT", 2, descriptors),
+            ("ScreenProbeTraceDensity", "PF_R32_FLOAT", 4, density),
+        ] {
+            let tiles = Self::probe_tiles(&records, grid, side as usize, step)
+                .map_err(|e| format!("Tile {name}: {e}"))?;
+            let mut info = FResource::new(name, format, grid.map(|n| n * side));
+            info.pass = pass;
+            info.probe_width = Some(side);
+            self.record(&info, &tiles)
+                .map_err(|e| format!("Write {name}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Tile the uniform prefix without interpreting the trailing adaptive allocation.
+    fn probe_tiles(
+        data: &[u8],
+        grid: [u32; 2],
+        side: usize,
+        stride: usize,
+    ) -> Result<Vec<u8>, String> {
+        let [width, height] = grid.map(|v| v as usize);
+        let pitch = side * stride;
+        let len = width
+            .checked_mul(height)
+            .and_then(|v| v.checked_mul(side * pitch))
+            .filter(|&v| v > 0 && v <= data.len())
+            .ok_or("Invalid uniform probe prefix")?;
+        let mut atlas = vec![0; len];
+        for (id, tile) in data[..len].chunks_exact(side * pitch).enumerate() {
+            for (line, row) in tile.chunks_exact(pitch).enumerate() {
+                let start = ((id / width * side + line) * width + id % width) * pitch;
+                atlas[start..start + pitch].copy_from_slice(row);
+            }
+        }
+        Ok(atlas)
     }
 
     /// Transpose GPU records into uniform atlas planes without assigning padded adaptive cells to tiles.
@@ -461,7 +575,8 @@ impl FCapture {
         let samples = &data[2 * block..];
         let mut ambient = Vec::with_capacity(count * 8);
         let mut directional = vec![0; count * 48];
-        let mut radiance = vec![0; count * side * side * 8];
+        let radiance = Self::probe_tiles(samples, grid, side, 8)
+            .map_err(|e| format!("Arrange integrated directions: {e}"))?;
         for id in 0..count {
             let row = id / width;
             let column = id % width;
@@ -470,11 +585,6 @@ impl FCapture {
             for band in 0..6 {
                 let dst = ((row * 6 + band) * width + column) * 8;
                 directional[dst..dst + 8].copy_from_slice(&coefficients[(band + 1) * 8..][..8]);
-            }
-            for line in 0..side {
-                let src = (id * side + line) * side * 8;
-                let dst = ((row * side + line) * width + column) * side * 8;
-                radiance[dst..dst + side * 8].copy_from_slice(&samples[src..src + side * 8]);
             }
         }
         for (name, factors, payload) in [

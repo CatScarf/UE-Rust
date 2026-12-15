@@ -29,8 +29,10 @@ void PrepareFilter(uint2 size,uint probe,uint index)
     ReceiverTile=int2(floor(primary/ProbeSpacing));
     if(probe<size.x*size.y)ReceiverTile=int2(probe%size.x,probe/size.x);
     uint2 stability=SceneInput[index+6];
-    bool moving=stability.y>0;
-    RelaxHitAngle=(moving || stability.x<4)?1:0;
+    uint width=ProbeDirectionWidth();
+    ProbeSampling=stability.y;
+    bool moving=(stability.x>>4)*100>width*width;
+    RelaxHitAngle=(moving || (stability.x&15)<4)?1:0;
     NeighborCount=moving?12:4;
 }
 
@@ -87,13 +89,21 @@ float HitWeight(float3 delta,float3 direction,float distance)
     return saturate(1-acos(clamp(cosine,-1,1))/radians(10));
 }
 
+// Match the normalized eight-bit hit distance used for angular rejection.
+float FilterDistance(float distance)
+{
+    if(distance<0)return -1;
+    float code=round(sqrt(saturate(distance/65504))*254+1)/255;
+    return (code*code*65504-1./255)*(255./254);
+}
+
 // Filter a single solid angle without crossing unrelated receiver planes.
 float4 FilterRay(uint2 size,uint probe,uint lane,float3 direction)
 {
     uint start=ProbeRayIndex(size,probe,lane);
     float4 source=asfloat(uint4(SceneInput[start],SceneInput[start+1]));
-    if(source.w<0)return source;
-    float4 sum=float4(source.rgb,1);
+    float distance=FilterDistance(source.w);
+    float4 sum=distance>=0?float4(source.rgb,1):0;
     [loop]for(uint i=0;i<NeighborCount;i++)
     {
         FProbeNeighbor item=Nearby[i];
@@ -101,10 +111,56 @@ float4 FilterRay(uint2 size,uint probe,uint lane,float3 direction)
         uint base=ProbeRayIndex(size,item.id,lane);
         float4 other=asfloat(uint4(SceneInput[base],SceneInput[base+1]));
         if(other.w<0)continue;
-        float angle=HitWeight(item.delta,direction,min(source.w,other.w));
+        float neighbor=FilterDistance(other.w);
+        float angle=HitWeight(item.delta,direction,distance>=0?min(distance,neighbor):neighbor);
         sum+=float4(other.rgb,1)*(angle*item.weight);
     }
-    return float4(sum.rgb/sum.w,source.w);
+    // The hit mask stays immutable across passes even if a neighbor provided radiance.
+    return float4(sum.w>0?sum.rgb/sum.w:0,source.w);
+}
+
+// Link all samples that map to the same directional cell, including across folded seams.
+groupshared uint BinHead[256];
+groupshared uint BinNext[256];
+groupshared uint BinWeight[256];
+
+// Resolve dithered direction bins while preserving the nearest valid trace.
+void CompositeTraces(uint2 size,uint probe,uint lane)
+{
+    uint width=ProbeDirectionWidth();
+    uint rays=width*width;
+    bool structured=(IntegrateProbes&1024u)!=0;
+    [loop]for(uint i=lane;i<rays;i+=64)BinHead[i]=0;
+    GroupMemoryBarrierWithGroupSync();
+    [loop]for(uint src=lane;src<rays;src+=64)
+    {
+        uint key=structured?SceneInput[DirectionAddress(size,probe,src)].x:((src<<16)|4096u);
+        uint dst=(key>>16)&255;
+        uint previous;
+        InterlockedExchange(BinHead[dst],src+1,previous);
+        BinNext[src]=previous;
+        BinWeight[src]=((key>>12)&15)==0?1:4;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    [loop]for(uint target=lane;target<rays;target+=64)
+    {
+        float3 sum=0;
+        float distance=3.402823e38;
+        uint count=0;
+        [loop]for(uint source=BinHead[target];source>0;source=BinNext[source-1])
+        {
+            uint addr=ProbeRayIndex(size,probe,source-1);
+            float4 value=asfloat(uint4(SceneInput[addr],SceneInput[addr+1]));
+            if(value.w<0)continue;
+            distance=min(distance,value.w);
+            sum+=value.rgb*BinWeight[source-1];
+            count+=BinWeight[source-1];
+        }
+        float3 rgb=sum/max(1u,count);
+        uint outIndex=ProbeRayIndex(size,probe,target);
+        SceneOutput[outIndex]=asuint(rgb.xy);
+        SceneOutput[outIndex+1]=asuint(float2(rgb.z,count!=0?distance:-1));
+    }
 }
 
 // Ping-pong directional traces and project the last pass into the irradiance atlas.
@@ -118,6 +174,11 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     if(probe>=count+count/2)return;
     uint index=ProbeHeaderSize*probe;
     if(lane<ProbeHeaderSize)SceneOutput[index+lane]=SceneInput[index+lane];
+    if((IntegrateProbes&512u)!=0)
+    {
+        CompositeTraces(size,probe,lane);
+        return;
+    }
     if(lane==0)PrepareFilter(size,probe,index);
     GroupMemoryBarrierWithGroupSync();
     if(lane<NeighborCount)SelectNeighbor(size,probe,lane);
@@ -126,13 +187,13 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     uint rays=ProbeDirectionWidth()*ProbeDirectionWidth();
     [loop]for(uint sampleIndex=lane;sampleIndex<rays;sampleIndex+=64)
     {
-        float3 direction=ProbeDirection(sampleIndex);
+        float3 direction=ProbeDirection(sampleIndex,ProbeSampleCenter(ProbeSampling));
         float4 filtered=FilterRay(size,probe,sampleIndex,direction);
         if(integrate)
         {
             StoreFilteredDirection(size,probe,ProbeDirectionWidth(),sampleIndex,filtered.rgb);
             IncomingRadiance[sampleIndex]=filtered.rgb;
-            IncomingDirection[sampleIndex]=direction;
+            IncomingDirection[sampleIndex]=ProbeDirection(sampleIndex,0.5.xx);
         }
         else
         {

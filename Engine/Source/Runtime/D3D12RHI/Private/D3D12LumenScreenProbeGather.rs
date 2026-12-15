@@ -32,7 +32,7 @@ impl FScreenProbeAtlas {
     pub(super) fn bytes(self) -> usize {
         let rays = (self.resolution.direction_width() as usize).pow(2);
         // Each direction carries a trace and an independently reprojected surface sample.
-        let payload = (rays * 4).max(SH_RECORDS + rays);
+        let payload = (rays * 5 + 9).max(SH_RECORDS + rays);
         self.capacity * (HEADER_WORDS + payload) * size_of::<[u32; 2]>()
     }
 

@@ -1,0 +1,49 @@
+// Estimate the receiver BRDF from coplanar pixels in a two-tile footprint.
+groupshared float4 BRDFSamples[64];
+groupshared float ReceiverSH[9];
+
+// Evaluate the clamped cosine transfer for a diffuse receiver.
+float DiffuseTransferTerm(float3 normal,uint term)
+{
+#if UE_EXTERNAL_BRDF
+    FThreeBandSHVector transfer=CalcDiffuseTransferSH3(normal,1);
+    if(term<4)return transfer.V0[term];
+    if(term<8)return transfer.V1[term-4];
+    return transfer.V2;
+#else
+    float factor=term==0?1:(term<4?2./3:0.25);
+    return ProbeBasis(normal,term)*(3.14159265*factor);
+#endif
+}
+
+// Reject pixels across geometry boundaries before averaging the nine coefficients.
+void GatherReceiverSH(uint lane)
+{
+    float3 relative=ProbePosition-Scene[0].xyz;
+    float depth=dot(relative,Scene[3].xyz);
+    float2 plane=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
+    float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin+plane*(Scene[0].w/max(depth,1e-5));
+    uint2 cell=uint2(lane%8,lane/8);
+    bool middle=all(cell==4);
+    float2 delta=middle?0:((cell+0.5)*0.25-1)*ProbeSpacing;
+    float2 pixel=floor(clamp(center+delta,0,ViewExtent-1))+0.5;
+    FProbeReceiver receiver=LoadProbeReceiver(pixel*PrimaryExtent/ViewExtent);
+    float error=dot(ProbePosition-receiver.position,receiver.normal)/max(depth,1e-5);
+    bool accepted=receiver.primitive!=0 && (middle || exp2(-10000*error*error)>0.01);
+    BRDFSamples[lane]=float4(receiver.normal,accepted?1:0);
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<9)
+    {
+        float sum=0;
+        uint count=0;
+        [loop]for(uint i=0;i<64;i++)
+        {
+            float4 sampleValue=BRDFSamples[i];
+            if(sampleValue.w==0)continue;
+            sum+=DiffuseTransferTerm(sampleValue.xyz,lane);
+            count++;
+        }
+        ReceiverSH[lane]=f16tof32(f32tof16(sum/max(1u,count)));
+    }
+    GroupMemoryBarrierWithGroupSync();
+}

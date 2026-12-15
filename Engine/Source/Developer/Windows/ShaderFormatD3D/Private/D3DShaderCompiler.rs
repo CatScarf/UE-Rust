@@ -365,6 +365,16 @@ fn compile_stage(
         .map_err(|e| format!("Shadow projection include: {e}"))?;
     let bent_normal = resolve(root, "/Engine/Private/Lumen/LumenScreenSpaceBentNormal.usf")
         .map_err(|e| format!("Short range occlusion include: {e}"))?;
+    let gather_data = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenScreenProbeGatherScreenData.usf",
+    )
+    .map_err(|e| format!("Probe receiver data include: {e}"))?;
+    let importance = resolve(
+        root,
+        "/Engine/Private/Lumen/LumenScreenProbeImportanceSampling.usf",
+    )
+    .map_err(|e| format!("Probe importance sampling include: {e}"))?;
     let placement = resolve(root, "/Engine/Private/Lumen/LumenScreenProbePlacement.ush")
         .map_err(|e| format!("Adaptive probe placement include: {e}"))?;
     let temporal = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeTemporal.ush")
@@ -434,6 +444,8 @@ fn compile_stage(
         &temporal,
         &bent_normal,
         &placement,
+        &importance,
+        &gather_data,
         &shadow_projection,
         &cascades,
         &lighting,

@@ -225,6 +225,7 @@ pub fn dump_gpu() {
     assert_eq!(layout.groups, [2, 1]);
     assert_eq!(layout.bytes, (17 * 16 * 3 + 2 * 257) * 8);
     assert!(rhi::FRHIReflectionTraceLayout::new([u32::MAX; 2], false).is_err());
+    assert_eq!(pixel("PF_R16_UINT", &[0x42, 0x10]), Some([4162.; 4]));
     let packed = 1023u32 | (1023 << 20) | (3 << 30);
     assert_eq!(
         pixel("PF_A2B10G10R10", &packed.to_le_bytes()),

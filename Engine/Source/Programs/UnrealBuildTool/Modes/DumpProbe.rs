@@ -141,3 +141,82 @@ pub(super) fn replay(frame: &Frame, ambient: &Surface, dir: &Path, label: &str) 
     let data = serde_json::to_vec_pretty(&report).map_err(|e| format!("Encode SH report: {e}"))?;
     fs::write(&path, data).map_err(|e| format!("Write {}: {e}", path.display()))
 }
+
+/// Expand each traced direction into its covered finest cells, independent of sort order.
+pub(super) fn align(frame: &Frame, field: &mut Surface, side: usize, name: &str) -> Outcome<()> {
+    let [w, h] = field.active;
+    if !(4..=16).contains(&side) || !w.is_multiple_of(side) || !h.is_multiple_of(side) {
+        return Err(format!(
+            "Unsupported tracing grid {w}x{h}, probe width {side}"
+        ));
+    }
+    let density = name == "RayInfosForTracing";
+    let infos = if density {
+        None
+    } else {
+        Some(
+            frame
+                .surface("RayInfosForTracing")
+                .map_err(|e| format!("Read angular samples: {e}"))?
+                .ok_or("Missing angular sample descriptors")?,
+        )
+    };
+    let rays = infos.as_ref().unwrap_or(field);
+    if rays.width != w || rays.height < h || rays.format != "PF_R16_UINT" {
+        return Err(format!(
+            "Incompatible ray metadata {}x{} {}",
+            rays.width, rays.height, rays.format
+        ));
+    }
+    let mut data = vec![
+        0u8;
+        w.checked_mul(h)
+            .and_then(|n| n.checked_mul(64))
+            .ok_or("Ray projection overflow")?
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let key = rays
+                .sample(x, y, rays.active)
+                .map_err(|e| format!("Read ray {x},{y}: {e}"))?[0] as usize;
+            let level = key >> 12;
+            let dx = key & 63;
+            let dy = (key >> 6) & 63;
+            if level > 1 || dx >= (2 * side) >> level || dy >= (2 * side) >> level {
+                return Err(format!(
+                    "Invalid {side}-wide trace descriptor {key:#06x} at {x},{y}"
+                ));
+            }
+            let span = 1 << level;
+            let value = if density {
+                [1. / (span * span) as f32; 4]
+            } else {
+                field
+                    .sample(x, y, field.active)
+                    .map_err(|e| format!("Read radiance {x},{y}: {e}"))?
+            };
+            let x0 = x / side * side * 2 + dx * span;
+            let y0 = y / side * side * 2 + dy * span;
+            for row in y0..y0 + span {
+                for col in x0..x0 + span {
+                    let start = (row * 2 * w + col) * 16;
+                    for (dst, v) in data[start..start + 16]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(value)
+                    {
+                        dst.copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    field.width = 2 * w;
+    field.height = 2 * h;
+    field.active = [field.width, field.height];
+    field.stride = 16;
+    field.bytes = data;
+    field.format = "PF_A32B32G32R32F".into();
+    Ok(())
+}

@@ -60,6 +60,13 @@ fn semantic(name: &str) -> &str {
         "Lumen.ScreenProbeGather.ScreenProbeRadianceSHDirectional" => {
             "ScreenProbeRadianceSHDirectional"
         }
+        "Lumen.ScreenProbeGather.RayInfosForTracing" => "RayInfosForTracing",
+        "Lumen.ScreenProbeGather.BRDFProbabilityDensityFunctionSH" => {
+            "BRDFProbabilityDensityFunctionSH"
+        }
+        "Lumen.ScreenProbeGather.TraceRadiance" => "ScreenProbeTraceAtlas",
+        "Lumen.ScreenProbeGather.ScreenProbeRadiance" => "ScreenProbeRadianceAtlas",
+        "Lumen.ScreenProbeGather.ScreenProbeHitDistance" => "ScreenProbeHitDistance",
         "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance" => "ScreenProbeFilteredRadiance",
         "SceneDepthZ" => "SceneDepth",
         "Lumen.ScreenProbeGather.ShortRangeAO" => "ScreenSpaceBentNormal",
@@ -110,13 +117,29 @@ impl Frame {
 
     /// Select the producer explicitly for multiply-written geometry and exposure resources.
     fn locate(&self, name: &str) -> Option<(&Value, String, String)> {
+        // RDG reuses the same debug name for each spatial pass. Select by producer order.
+        let version = match name {
+            "SpatialFilter0Atlas" => Some(0),
+            "SpatialFilter1Atlas" => Some(1),
+            _ => None,
+        };
+        let producer = version.and_then(|n| {
+            self.passes
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p["EventName"] == "FilterRadianceWithGather")
+                .nth(n)
+                .map(|(i, _)| i)
+        });
         let mut best = None;
         let mut rank = None;
         for d in &self.resources {
             let Some(label) = d["Name"].as_str() else {
                 continue;
             };
-            if semantic(label) != name {
+            let spatial = producer.is_some()
+                && label == "Lumen.ScreenProbeGather.ScreenProbeFilteredRadiance";
+            if !spatial && semantic(label) != name {
                 continue;
             }
             let uid = d["UniqueResourceName"].as_str()?;
@@ -129,13 +152,16 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
-            if best.is_none() {
+            if !spatial && best.is_none() {
                 let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
                 if self.folder.join("Resources").join(&initial).is_file() {
                     best = Some((d, initial, "External".into()));
                 }
             }
             for (index, p) in self.passes.iter().enumerate() {
+                if spatial && producer != Some(index) {
+                    continue;
+                }
                 let Some(sub) = p["OutputResources"].as_array().and_then(|outputs| {
                     outputs
                         .iter()
@@ -331,6 +357,17 @@ impl Frame {
         let rows = desc["ExtentY"].as_u64().unwrap_or(0) as usize;
         let slices = desc["Depth"].as_u64().unwrap_or(1).max(1) as usize;
         let mut height = rows.checked_mul(slices).ok_or("Volume extent overflow")?;
+        if name == "BRDFProbabilityDensityFunctionSH" && desc["Desc"] == "FRDGBufferDesc" {
+            if desc["BytesPerElement"] != 2 || !bytes.len().is_multiple_of(18) {
+                return Err(format!(
+                    "Invalid transfer function buffer {}",
+                    path.display()
+                ));
+            }
+            width = 9;
+            height = bytes.len() / 18;
+            format = "PF_R16F".into();
+        }
         if name == "ScreenProbeRadianceSHDirectional" && format == "PF_FloatRGBA" {
             if !width.is_multiple_of(6)
                 || width == 0
@@ -530,6 +567,10 @@ fn radiance(name: &str) -> bool {
             | "ReflectionScreen"
             | "ScreenProbeRadianceSHAmbient"
             | "ScreenProbeRadianceSHDirectional"
+            | "ScreenProbeTraceAtlas"
+            | "ScreenProbeRadianceAtlas"
+            | "SpatialFilter0Atlas"
+            | "SpatialFilter1Atlas"
             | "ScreenProbeFilteredRadiance"
             | "PostProcessing.SceneColor.HalfRes"
             | "SceneColor"
@@ -790,7 +831,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             eprintln!("{name} missing compatible reference output");
             continue;
         };
-        let Some(b) = right
+        let Some(mut b) = right
             .surface(name)
             .map_err(|e| format!("Candidate {name}: {e}"))?
         else {
@@ -799,8 +840,15 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         };
         if matches!(
             name,
-            "ScreenProbeRadianceSHAmbient"
+            "RayInfosForTracing"
+                | "BRDFProbabilityDensityFunctionSH"
+                | "ScreenProbeHitDistance"
+                | "ScreenProbeRadianceSHAmbient"
                 | "ScreenProbeRadianceSHDirectional"
+                | "ScreenProbeTraceAtlas"
+                | "ScreenProbeRadianceAtlas"
+                | "SpatialFilter0Atlas"
+                | "SpatialFilter1Atlas"
                 | "ScreenProbeFilteredRadiance"
         ) {
             if a.width != b.width || a.height < b.height {
@@ -812,6 +860,18 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             }
             // Adaptive indices are allocation-specific and cannot be compared as uniform receivers.
             a.active = b.active;
+        }
+        if matches!(name, "RayInfosForTracing" | "ScreenProbeTraceAtlas") {
+            let Some((info, _, _)) = right.locate("RayInfosForTracing") else {
+                continue;
+            };
+            let Some(side) = info["ProbeDirectionWidth"].as_u64() else {
+                continue;
+            };
+            probes::align(&left, &mut a, side as usize, name)
+                .map_err(|e| format!("Orient reference directions: {e}"))?;
+            probes::align(&right, &mut b, side as usize, name)
+                .map_err(|e| format!("Orient candidate directions: {e}"))?;
         }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;

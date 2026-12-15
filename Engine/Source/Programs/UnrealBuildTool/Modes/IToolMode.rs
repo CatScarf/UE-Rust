@@ -21,7 +21,7 @@ cargo ubt test [--unit|--integration|--visual [PROJECT]]\ncargo ubt test --perfo
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
 cargo ubt dump-diff LEFT_DIR RIGHT_DIR [RESOURCE] [--output DIRECTORY]
-cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png]
+cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png] [--regions NAME:X0,Y0,X1,Y1 ...]
 cargo ubt inspect PROJECT.uproject --play-input KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PACKAGE --bytecode FUNCTION
@@ -135,9 +135,13 @@ impl Mode {
             | ["dump-diff", _, _, _]
             | ["dump-diff", _, _, "--output", _]
             | ["dump-diff", _, _, _, "--output", _] => Ok(Self::DumpDiff(args[1..].to_vec())),
-            ["visual-diff", _, _] | ["visual-diff", _, _, _] => {
-                Ok(Self::Visual(args[1..].to_vec()))
+            ["visual-diff", _, _, "--regions"] | ["visual-diff", _, _, _, "--regions"] => {
+                Err("Expected at least one region".into())
             }
+            ["visual-diff", _, _]
+            | ["visual-diff", _, _, _]
+            | ["visual-diff", _, _, "--regions", _, ..]
+            | ["visual-diff", _, _, _, "--regions", _, ..] => Ok(Self::Visual(args[1..].to_vec())),
             ["launch", name, options @ ..] => {
                 let target =
                     Target::parse(name).map_err(|e| format!("Invalid launch target: {e}"))?;

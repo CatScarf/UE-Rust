@@ -1364,11 +1364,17 @@ impl SLevelEditor {
     }
 
     /// Reserve a separate toolbar above the scene so widgets never hide picked geometry.
-    pub(super) fn project_bar(&self, ui: &mut Canvas, rect: Rect, camera: &super::Camera) {
+    pub(super) fn project_bar(
+        &self,
+        ui: &mut Canvas,
+        rect: Rect,
+        camera: &super::Camera,
+        width_remainder: f32,
+    ) {
         let mut bar = self.viewport_commands(ui, camera);
         Self::clip_commands(&mut bar, rect.width());
         ui.draw.fill(rect, PANEL);
-        bar.paint(ui, rect);
+        bar.paint_width(ui, rect, width_remainder);
     }
 
     /// Rank the viewport submenus independently of their visual order.

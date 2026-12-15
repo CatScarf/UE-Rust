@@ -270,6 +270,53 @@ impl FCapture {
             probe_width: None,
             pass,
         };
+        if resource.format == "EyeHistory" {
+            let header = data.get(..40).ok_or("Missing exposure history header")?;
+            let samples = u32::from_le_bytes(
+                header[36..40]
+                    .try_into()
+                    .map_err(|_| "Invalid exposure sample count")?,
+            );
+            if !(1..=32).contains(&samples) {
+                return Err(format!("Invalid history sample count {samples}"));
+            }
+            let records = data
+                .get(40..40 + samples as usize * 16)
+                .ok_or("Truncated exposure history")?;
+            let mut chronological = Vec::with_capacity(records.len());
+            let mut timeline = Vec::with_capacity(samples as usize);
+            for record in records.as_chunks::<16>().0.iter().rev() {
+                let [exposure, target, luminance, delta] = record
+                    .as_chunks::<4>()
+                    .0
+                    .first_chunk::<4>()
+                    .ok_or("Invalid exposure sample")?
+                    .map(f32::from_le_bytes);
+                if ![exposure, target, luminance, delta]
+                    .iter()
+                    .all(|v| v.is_finite() && *v >= 0.)
+                {
+                    return Err("Non-finite or negative metering record".into());
+                }
+                chronological.extend_from_slice(record);
+                timeline.push(json!({"Exposure":exposure,"Target":target,"AverageSceneLuminance":luminance,"DeltaWorldTime":delta}));
+            }
+            self.record(
+                &plane("EyeAdaptationBuffer", "StructuredFloat4", [2, 1]),
+                &header[..32],
+            )
+            .map_err(|e| format!("Record eye adaptation: {e}"))?;
+            self.record(
+                &plane("EyeAdaptationHistory", "StructuredFloat4", [samples, 1]),
+                &chronological,
+            )
+            .map_err(|e| format!("Record metering timeline: {e}"))?;
+            return fs::write(
+                self.root.join("Base/ExposureHistory.json"),
+                json!(timeline).to_string(),
+            )
+            .map_err(|e| format!("Publish exposure history: {e}"));
+        }
         if resource.format == "GatherHistory" {
             let (records, tail) = data.as_chunks::<24>();
             if !tail.is_empty() || records.len() != count {

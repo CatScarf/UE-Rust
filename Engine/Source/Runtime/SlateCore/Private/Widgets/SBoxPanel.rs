@@ -217,7 +217,17 @@ impl SBoxPanel<true> {
         slots: &[Slot],
         fractions: &[f32],
     ) -> Vec<FArrangedSlot> {
-        Self::arrange_content(bounds, slots, fractions)
+        Self::arrange_content(bounds, slots, fractions, 0.)
+    }
+
+    /// Allocate stretch slots from the splitter's unsnapped child width.
+    pub fn arrange_width(
+        bounds: Rect,
+        slots: &[Slot],
+        fractions: &[f32],
+        remainder: f32,
+    ) -> Vec<FArrangedSlot> {
+        Self::arrange_content(bounds, slots, fractions, remainder)
     }
 }
 
@@ -241,9 +251,14 @@ impl<const H: bool> SBoxPanel<H> {
     }
 
     /// Resolve content-based flex sizing before rounding shared child boundaries.
-    fn arrange_content(bounds: Rect, slots: &[Slot], fractions: &[f32]) -> Vec<FArrangedSlot> {
+    fn arrange_content(
+        bounds: Rect,
+        slots: &[Slot],
+        fractions: &[f32],
+        remainder: f32,
+    ) -> Vec<FArrangedSlot> {
         let mut fixed = 0.;
-        let total = if H { bounds.width() } else { bounds.height() } as f32;
+        let total = (if H { bounds.width() } else { bounds.height() }) as f32 + remainder;
         let mut grow = 0.;
         let mut natural = 0.;
         let mut sizes = Vec::with_capacity(slots.len());
@@ -319,7 +334,7 @@ impl<const H: bool> SBoxPanel<H> {
     /// Divide free space cumulatively so adjacent fractional boundaries round together.
     pub fn on_arrange_children(bounds: Rect, slots: &[Slot]) -> Vec<Rect> {
         if slots.iter().any(|s| s.content.is_some()) {
-            return Self::arrange_content(bounds, slots, &[])
+            return Self::arrange_content(bounds, slots, &[], 0.)
                 .into_iter()
                 .map(|a| a.rect)
                 .collect();

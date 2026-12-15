@@ -251,7 +251,6 @@ impl SSearchBox {
         if visible.width() <= 0 || visible.height() <= 0 {
             return;
         }
-        ui.draw.set_clip(visible);
         ui.hit(r, focus);
         let border = if self.focused {
             ACCENT
@@ -265,6 +264,7 @@ impl SSearchBox {
         let radius = if search { r.height() as f32 * 0.5 } else { 4. };
         ui.draw
             .outlined_box(r, FStyleColors::INPUT, border, radius, 1.);
+        ui.draw.set_clip(visible);
         let mut text = FMargin {
             left: 8,
             top: 3,

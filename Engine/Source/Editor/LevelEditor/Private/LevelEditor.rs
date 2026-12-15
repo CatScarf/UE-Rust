@@ -323,7 +323,16 @@ impl SLevelEditor {
             }
             if tools.height() > 0 {
                 ui.draw.set_clip(tools);
-                self.project_bar(ui, tools, camera);
+                self.project_bar(
+                    ui,
+                    tools,
+                    camera,
+                    if tools.width() == g.viewport_tools.width() {
+                        g.viewport_width_remainder
+                    } else {
+                        0.
+                    },
+                );
             }
             ui.draw.set_clip(ui.draw.bounds);
         }
@@ -431,6 +440,7 @@ pub(super) struct Geometry {
     viewport_tab: Rect,
     pub viewport: Rect,
     pub wells: [Rect; 3],
+    pub viewport_width_remainder: f32,
     pub well_height_remainders: [f32; 3],
     handles: [Option<SSplitter>; 3],
 }
@@ -856,6 +866,10 @@ impl Geometry {
                 cut,
                 if project { [0, 0] } else { [480, 244] },
             );
+            if project && let Some(ratio) = ratios[0] {
+                let allocated = SSplitter::child_space(main.width()) as f32 * ratio;
+                g.viewport_width_remainder = allocated - side.first.width() as f32;
+            }
             main = side.first;
             g.handles[0] = Some(side);
             if upper && lower {

@@ -122,6 +122,11 @@ fn main() -> Result<(), String> {
     let (count, diff) =
         visual::difference(&a, &b).map_err(|e| format!("Pixel comparison failed: {e}"))?;
     assert_eq!(count, 2);
+    let last_pixel = visual::region_error(&diff, [1919, 1079, 1920, 1080])
+        .map_err(|e| format!("Measure last pixel: {e}"))?;
+    assert_eq!(last_pixel.location, [1919, 1079]);
+    assert_eq!(last_pixel.above_eight, 1);
+    assert_eq!(last_pixel.mae, 85.);
     assert_eq!(b, diff);
     let (mae, rmse) =
         visual::channel_errors(&diff).map_err(|e| format!("RGB statistics failed: {e}"))?;

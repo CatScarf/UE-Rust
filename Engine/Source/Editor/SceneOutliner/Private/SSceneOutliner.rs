@@ -352,10 +352,6 @@ impl SSceneOutliner<'_> {
         };
         if bar.range > 0 {
             ui.draw.fill(bar.track, Style::RECESSED);
-            ui.draw.fill(
-                Rect::new(right, header, right + 1, bands[1].max.y),
-                Style::RECESSED,
-            );
         }
         let left = (x + pad).min(right);
         let row = slate::SHeaderRow::arrange(
@@ -698,7 +694,7 @@ impl SSceneOutliner<'_> {
             if compact { FG } else { MUTED },
         );
         ui.draw.position_elements(first, [0., (top + bottom) * 0.5]);
-        bar.paint(ui, scroll);
+        bar.paint_extent(ui, scroll, top);
         ui.draw.set_clip(ui.draw.bounds);
     }
 }

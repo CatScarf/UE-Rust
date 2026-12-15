@@ -286,7 +286,6 @@ impl FDump {
         let bytes = match (name, format) {
             ("ReflectionTemporal", _) | (_, "ReflectionTrace" | "GatherHistory") => Some(24usize),
             (_, "RadianceCache") => Some(8),
-            ("EyeAdaptationBuffer", "StructuredFloat4") => Some(16),
             (_, "PF_FloatRGB") => Some(4),
             (_, "ReflectionHistory" | "LightingPair") => Some(16),
             ("ReflectionSpatial" | "SceneColorBeforeFog" | "SceneColor", _) => Some(8),

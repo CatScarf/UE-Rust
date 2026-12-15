@@ -81,6 +81,109 @@ fn save(path: &str, pixels: &[u8]) -> Outcome<()> {
         .map_err(|e| format!("Failed to finish {path}: {e}"))
 }
 
+/// Summarize a half-open physical rectangle without scaling or aligning either image.
+#[derive(Debug)]
+pub struct FRegionError {
+    pub pixels: usize,
+    pub different: usize,
+    pub above_eight: usize,
+    pub mae: f64,
+    pub rmse: f64,
+    pub peak: u8,
+    pub location: [usize; 2],
+}
+
+/// Accumulate absolute channel errors and locate the first peak in scanline order.
+pub fn region_error(diff: &[u8], bounds: [usize; 4]) -> Outcome<FRegionError> {
+    let [left, top, right, bottom] = bounds;
+    let stride = WIDTH as usize;
+    if diff.len() != stride * HEIGHT as usize * 3
+        || right > stride
+        || bottom > HEIGHT as usize
+        || left >= right
+        || top >= bottom
+    {
+        return Err(format!(
+            "Invalid RGB region {bounds:?} for {WIDTH}x{HEIGHT}"
+        ));
+    }
+    let pixels = (right - left) * (bottom - top);
+    let mut different = 0;
+    let mut above_eight = 0;
+    let mut sum = 0u64;
+    let mut squares = 0u64;
+    let mut peak = 0;
+    let mut location = [left, top];
+    for y in top..bottom {
+        let row = &diff[(y * stride + left) * 3..(y * stride + right) * 3];
+        for (x, &[r, g, b]) in row.as_chunks::<3>().0.iter().enumerate() {
+            let largest = r.max(g).max(b);
+            different += usize::from(largest > 0);
+            above_eight += usize::from(largest > 8);
+            if largest > peak {
+                peak = largest;
+                location = [x + left, y];
+            }
+            for value in [r, g, b].map(u64::from) {
+                sum += value;
+                squares += value * value;
+            }
+        }
+    }
+    let channels = (3 * pixels) as f64;
+    Ok(FRegionError {
+        pixels,
+        different,
+        above_eight,
+        mae: sum as f64 / channels,
+        rmse: (squares as f64 / channels).sqrt(),
+        peak,
+        location,
+    })
+}
+
+/// Parse named viewport or Slate regions before creating any output.
+fn parse_region(spec: &str) -> Outcome<(&str, [usize; 4])> {
+    let Some((name, rect)) = spec.split_once(':') else {
+        return Err(format!("Missing region name or coordinates in {spec}"));
+    };
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err(format!("Invalid region name in {spec}"));
+    }
+    let mut coords = rect.split(',');
+    let mut bounds = [0; 4];
+    for value in &mut bounds {
+        *value = coords
+            .next()
+            .ok_or_else(|| format!("Incomplete bounds {spec}"))?
+            .parse()
+            .map_err(|e| format!("Parse {spec}: {e}"))?;
+    }
+    if coords.next().is_some() {
+        return Err(format!("Too many coordinates in {spec}"));
+    }
+    Ok((name, bounds))
+}
+
+/// Report channel statistics and the fraction of pixels with any channel over eight.
+fn report(diff: &[u8], regions: &[String]) -> Outcome<()> {
+    for spec in regions {
+        let (name, bounds) = parse_region(spec).map_err(|e| format!("Read region: {e}"))?;
+        let stats = region_error(diff, bounds).map_err(|e| format!("Measure {name}: {e}"))?;
+        let [x, y] = stats.location;
+        eprintln!(
+            "{name} RGB_MAE={:.6} RMSE={:.6} changed={}/{} above_8={:.4}% peak={} at {x},{y}",
+            stats.mae,
+            stats.rmse,
+            stats.different,
+            stats.pixels,
+            100. * stats.above_eight as f64 / stats.pixels as f64,
+            stats.peak
+        );
+    }
+    Ok(())
+}
+
 /// Fail acceptance on a single changed pixel.
 pub fn compare(paths: &[String]) -> Outcome<()> {
     let [reference, actual, rest @ ..] = paths else {
@@ -89,7 +192,17 @@ pub fn compare(paths: &[String]) -> Outcome<()> {
     let a = read(reference).map_err(|e| format!("Invalid reference: {e}"))?;
     let b = read(actual).map_err(|e| format!("Invalid candidate: {e}"))?;
     let (count, diff) = difference(&a, &b).map_err(|e| format!("Comparison failed: {e}"))?;
-    if let Some(path) = rest.first() {
+    let (out, regions) = match rest {
+        [] => (None, &[][..]),
+        [flag, regions @ ..] if flag == "--regions" && !regions.is_empty() => (None, regions),
+        [path] if path != "--regions" => (Some(path), &[][..]),
+        [path, flag, regions @ ..] if flag == "--regions" && !regions.is_empty() => {
+            (Some(path), regions)
+        }
+        _ => return Err("Expected [DIFF.png] [--regions NAME:X0,Y0,X1,Y1 ...]".into()),
+    };
+    report(&diff, regions).map_err(|e| format!("Measure capture regions: {e}"))?;
+    if let Some(path) = out {
         save(path, &diff).map_err(|e| format!("Diff output failed: {e}"))?;
     }
     let (mae, rmse) =

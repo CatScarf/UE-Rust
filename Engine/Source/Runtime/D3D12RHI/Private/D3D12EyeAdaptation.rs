@@ -44,8 +44,8 @@ impl FExposureBuffers {
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
             history: [
-                allocate(40).map_err(|e| format!("Previous exposure: {e}"))?,
-                allocate(40).map_err(|e| format!("Next exposure: {e}"))?,
+                allocate(40 + 32 * 16).map_err(|e| format!("Previous exposure: {e}"))?,
+                allocate(40 + 32 * 16).map_err(|e| format!("Next exposure: {e}"))?,
             ],
             capacity,
         })
@@ -353,10 +353,13 @@ impl FEyeAdaptationPass {
             list.SetPipelineState(&self.adapt);
             list.SetComputeRootShaderResourceView(8, buffers.converted.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
-            dump.begin("PostProcessing/EyeAdaptation", &["Histogram"]);
+            dump.begin(
+                "PostProcessing/EyeAdaptation",
+                &["Histogram", "PreviousEyeAdaptationBuffer"],
+            );
             list.Dispatch(1, 1, 1);
             dump.end();
-            dump.buffer("EyeAdaptationBuffer", next, "StructuredFloat4", [2, 1])
+            dump.buffer("EyeAdaptationBuffer", next, "EyeHistory", [2, 1])
                 .map_err(|e| format!("Dump exposure: {e}"))?;
             Self::readable(list, next);
             list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());

@@ -180,6 +180,11 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
 {
     HistogramWeights[lane]=asfloat(ReflectionSceneColor[lane/2][lane&1]);
     GroupMemoryBarrierWithGroupSync();
+    // Retain the preceding 31 samples in the ping-pong allocation without a host readback.
+    if(ExposureHistory!=0 && lane<62)
+    {
+        if(lane/2<SceneInput[4].y)SceneOutput[7+lane]=SceneInput[5+lane];
+    }
     if(lane!=0)return;
     float luminance=MeteredAverage();
     float compensation=ExposureCompensation();
@@ -194,7 +199,11 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
     // Local exposure is neutral when its bilateral pass is disabled.
     SceneOutput[2]=asuint(float2(1.0,0.0));
     SceneOutput[3]=0;
-    SceneOutput[4]=uint2(asuint(previous),0);
+    uint count=1;
+    if(ExposureHistory!=0)count=min(32u,SceneInput[4].y+1);
+    SceneOutput[4]=uint2(asuint(previous),count);
+    SceneOutput[5]=asuint(compensation/max(float2(adapted,target),0.0001));
+    SceneOutput[6]=asuint(float2(luminance,ExposureDelta));
 }
 
 #include "PostProcessBloom.usf"

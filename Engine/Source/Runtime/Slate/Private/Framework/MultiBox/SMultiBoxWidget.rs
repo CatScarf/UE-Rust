@@ -510,11 +510,16 @@ impl<A: Copy> SMultiBoxWidget<A> {
 
     /// Paint and register each command from its arranged child geometry.
     pub fn paint(&self, ui: &mut SCanvas<A>, r: Rect) {
+        self.paint_width(ui, r, 0.);
+    }
+
+    /// Preserve the parent allocation when a spacer right-aligns the last commands.
+    pub fn paint_width(&self, ui: &mut SCanvas<A>, r: Rect, width_remainder: f32) {
         let slots: Vec<_> = self.blocks.iter().map(|b| b.slot).collect();
         let fractions: Vec<_> = self.blocks.iter().map(|b| b.fractional_width).collect();
         let body = self.style.background.inset(r);
         let saved = ui.draw.clip;
-        let children = SHorizontalBox::arrange_horizontal(body, &slots, &fractions);
+        let children = SHorizontalBox::arrange_width(body, &slots, &fractions, width_remainder);
         for (block, child) in self.blocks.iter().zip(children) {
             let rect = child.rect;
             let background_start = ui.draw.elements.len();
@@ -606,6 +611,7 @@ impl<A: Copy> SMultiBoxWidget<A> {
                 ui.draw.rounded(rect, Style::HOVER, 4);
             }
             ui.draw.arrange_elements(background_start, child);
+            ui.draw.clip_to_slot(background_start, rect, saved);
             let fg = if block.kind == B::Warning {
                 if block.action.is_none() {
                     Style::disabled(

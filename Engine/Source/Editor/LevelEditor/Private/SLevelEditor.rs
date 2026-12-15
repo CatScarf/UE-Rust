@@ -4163,7 +4163,7 @@ impl SLevelEditor {
             self.camera.paint(&mut ui, scene, self, self.selected);
             self.paint_unit_stats(&mut ui, scene);
             ui.draw.set_clip(tools);
-            self.project_bar(&mut ui, tools, &self.camera);
+            self.project_bar(&mut ui, tools, &self.camera, 0.);
             ui.draw.set_clip(ui.draw.bounds);
             self.paint_menus(&mut ui);
             return ui;

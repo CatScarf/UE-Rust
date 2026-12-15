@@ -6,6 +6,7 @@ pub struct SScrollBar {
     pub track: Rect,
     rail: Rect,
     pub thumb: Rect,
+    horizontal: bool,
     pub offset: i32,
     pub range: i32,
 }
@@ -44,6 +45,7 @@ impl SScrollBar {
         }
         Self {
             track,
+            horizontal: false,
             rail,
             thumb,
             offset,
@@ -57,6 +59,7 @@ impl SScrollBar {
         let bar = Self::vertical(transpose(view), content, requested);
         Self {
             track: transpose(bar.track),
+            horizontal: true,
             thumb: transpose(bar.thumb),
             rail: transpose(bar.rail),
             ..bar
@@ -105,10 +108,33 @@ impl SScrollBar {
 
     /// Register the entire track only while the content exceeds the viewport.
     pub fn paint<A: Copy>(self, ui: &mut SCanvas<A>, action: A) {
+        self.paint_extent(ui, action, 0.);
+    }
+
+    /// Resolve the fractional track geometry before snapping the thumb to the desktop.
+    pub fn paint_extent<A: Copy>(self, ui: &mut SCanvas<A>, action: A, remainder: f32) {
         if self.range == 0 {
             return;
         }
+        let length = |r: Rect| {
+            if self.horizontal {
+                r.width()
+            } else {
+                r.height()
+            }
+        };
+        let origin = |r: Rect| if self.horizontal { r.min.x } else { r.min.y };
+        let visible = (length(self.track) as f32 + remainder).max(0.);
+        let content = (length(self.track) + self.range) as f32;
+        let rail = (length(self.rail) as f32 + remainder).max(0.);
+        let minimum = rail.min(Self::MIN_THUMB as f32);
+        let biased = rail - minimum;
+        let start = biased * (self.offset as f32 / content).min((1. - visible / content).max(0.));
+        let size = minimum + biased * (visible / content).min(1.);
+        let leading = start - (origin(self.thumb) - origin(self.rail)) as f32;
+        let trailing = leading + size - length(self.thumb) as f32;
         ui.hit(self.track, action);
+        let index = ui.draw.elements.len();
         ui.draw.rounded(
             self.thumb,
             if self.track.contains(ui.pointer) {
@@ -118,5 +144,10 @@ impl SScrollBar {
             },
             Self::THICKNESS as u16 / 2,
         );
+        if self.horizontal {
+            ui.draw.arrange_range(index..index + 1, leading, trailing);
+        } else {
+            ui.draw.arrange_vertical(index, leading, trailing);
+        }
     }
 }

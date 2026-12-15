@@ -129,7 +129,9 @@ fn toolbar_geometry() {
     };
     let mut list = slate_core::FSlateWindowElementList::new(100, 30);
     let info = slate_core::font::FSlateFontInfo::NORMAL;
-    list.styled_text(Point { x: 51, y: 12 }, "Actor", info, 0xffffff);
+    list.set_clip(Rect::new(0, 0, 75, 30));
+    list.clipped_label(Rect::new(51, 0, 90, 20), 12, "Actor", info, 0xffffff);
+    list.set_clip(list.bounds);
     list.position_elements(0, [-1. / 3., 0.]);
     list.fill(Rect::new(0, 2, 16, 20), 0xffffff);
     list.arrange_vertical(1, 2. / 3., 0.);
@@ -138,6 +140,7 @@ fn toolbar_geometry() {
         panic!("Missing fractional text run")
     };
     assert_eq!(p.x, 76);
+    assert_eq!(output.elements[0].0, Rect::new(76, 0, 113, 30));
     let slate_core::FSlateDrawElement::Box(rect, _) = &output.elements[1].1 else {
         panic!("Missing fractional overlay")
     };

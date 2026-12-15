@@ -151,26 +151,14 @@ impl<A: Copy> SCanvas<A> {
         info: slate_core::font::FSlateFontInfo,
         color: Color,
     ) {
-        let prev = self.draw.clip;
-        let mut clip = bounds;
-        clip.clip(prev);
-        self.draw.set_clip(clip);
         let baseline = self
             .transform
             .measure(label, info)
             .map_or(bounds.max.y, |(_, height, ascent)| {
                 bounds.min.y + (bounds.height() - height) / 2 + ascent
             });
-        self.draw.styled_text(
-            Point {
-                x: bounds.min.x,
-                y: baseline,
-            },
-            label,
-            info,
-            color,
-        );
-        self.draw.set_clip(prev);
+        self.draw
+            .clipped_label(bounds, baseline, label, info, color);
     }
 
     /// Place a centered text block with the full precision of its allocated slot.
@@ -212,24 +200,11 @@ impl<A: Copy> SCanvas<A> {
         color: Color,
         y: f32,
     ) {
-        let prior = self.draw.clip;
-        let mut clip = bounds;
-        clip.clip(prior);
-        self.draw.set_clip(clip);
         let start = self.draw.elements.len();
         let baseline = y.round() as i32;
-        self.draw.styled_text(
-            Point {
-                x: bounds.min.x,
-                y: baseline,
-            },
-            text,
-            info,
-            color,
-        );
+        self.draw.clipped_label(bounds, baseline, text, info, color);
         self.draw
             .position_elements(start, [0., y - baseline as f32]);
-        self.draw.set_clip(prior);
     }
 
     /// Find the most recently arranged clickable region for this command.

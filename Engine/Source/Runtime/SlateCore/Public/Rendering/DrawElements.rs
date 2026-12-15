@@ -96,6 +96,7 @@ pub enum FSlateDrawElement {
 
 pub struct FSlateWindowElementList {
     translations: std::collections::BTreeMap<usize, [f32; 4]>,
+    slot_clips: std::collections::BTreeMap<usize, (Rect, Rect)>,
     clip_bottoms: std::collections::BTreeMap<usize, f32>,
     pub overlay: Option<(usize, Rect, u8)>,
     pub elements: Vec<(Rect, FSlateDrawElement)>,
@@ -130,6 +131,7 @@ impl FSlateWindowElementList {
         Self {
             overlay: None,
             translations: Default::default(),
+            slot_clips: Default::default(),
             clip_bottoms: Default::default(),
             elements: Vec::new(),
             bounds,
@@ -176,6 +178,12 @@ impl FSlateWindowElementList {
         Self::insert_offsets(
             &mut self.clip_bottoms,
             layer.clip_bottoms,
+            index,
+            layer.elements.len(),
+        );
+        Self::insert_offsets(
+            &mut self.slot_clips,
+            layer.slot_clips,
             index,
             layer.elements.len(),
         );
@@ -306,6 +314,40 @@ impl FSlateWindowElementList {
             delta[0] += leading;
             delta[2] += trailing - leading;
         }
+    }
+
+    /// Bind local paint bounds to the same arrangement as the enclosed child geometry.
+    pub fn clip_to_slot(&mut self, first: usize, bounds: Rect, parent: Rect) {
+        for i in first..self.elements.len() {
+            self.slot_clips.insert(i, (bounds, parent));
+        }
+    }
+
+    /// Keep the label slot separate from the parent scissor until both reach device space.
+    pub fn clipped_label(
+        &mut self,
+        bounds: Rect,
+        baseline: i32,
+        text: &str,
+        info: font::FSlateFontInfo,
+        color: Color,
+    ) {
+        let index = self.elements.len();
+        self.slot_clips.insert(index, (bounds, self.clip));
+        let mut clip = bounds;
+        clip.clip(self.clip);
+        self.elements.push((
+            clip,
+            FSlateDrawElement::Font(
+                Point {
+                    x: bounds.min.x,
+                    y: baseline,
+                },
+                text.into(),
+                info,
+                color,
+            ),
+        ));
     }
 
     /// Retain a point-sized font until the monitor scale is known.

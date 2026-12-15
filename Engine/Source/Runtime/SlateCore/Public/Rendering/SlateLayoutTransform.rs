@@ -206,6 +206,7 @@ impl FSlateLayoutTransform {
             (index, rect, alpha)
         });
         let translations = std::mem::take(&mut list.translations);
+        let mut slot_clips = std::mem::take(&mut list.slot_clips).into_iter().peekable();
         let clips = std::mem::take(&mut list.clip_bottoms);
         if self.dpi == 96 && self.stack.is_none() && translations.is_empty() && clips.is_empty() {
             return out;
@@ -239,6 +240,15 @@ impl FSlateLayoutTransform {
                 .next_if(|(i, _)| *i == index)
                 .map(|(_, delta)| project(clip.max, 0., delta).y);
             *clip = self.rect(*clip);
+            if let Some((_, (slot, parent))) = slot_clips.next_if(|(i, _)| *i == index) {
+                // Baseline alignment does not translate the vertical boundaries of the text slot.
+                let inherited = self.rect(parent);
+                clip.min.x = project(slot.min, offset[0], 0.).x.max(inherited.min.x);
+                clip.max.x = project(slot.max, offset[0] + offset[2], 0.)
+                    .x
+                    .min(inherited.max.x)
+                    .max(clip.min.x);
+            }
             if let Some(y) = bottom {
                 clip.max.y = y.max(clip.min.y);
             }

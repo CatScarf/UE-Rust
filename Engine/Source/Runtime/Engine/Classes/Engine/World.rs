@@ -63,6 +63,8 @@ mod world_settings;
 pub use world_settings::AWorldSettings;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
+#[path = "EngineTypes.rs"]
+pub mod engine_types;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
 pub mod height_fog;
 #[path = "../../Private/Components/LightComponent.rs"]

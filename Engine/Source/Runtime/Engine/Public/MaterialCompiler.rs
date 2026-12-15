@@ -95,7 +95,7 @@ impl FMaterialProgram {
 
     /// Recover the mip chain from material rows without interpreting packed texels as floats.
     pub fn texture_resource(&self, offset: usize) -> Result<FMaterialTexture, String> {
-        let &[w, h, gamma, _] = self
+        let &[w, h, gamma, remaining] = self
             .textures
             .get(offset)
             .ok_or_else(|| format!("Missing texture header at {offset}"))?;
@@ -108,7 +108,8 @@ impl FMaterialProgram {
         }
         let mut cursor = offset;
         let mut mips = Vec::new();
-        let last = extent[0].max(extent[1]).ilog2();
+        let last = Self::last_mip(extent, remaining)
+            .map_err(|e| format!("Read texture at {offset}: {e}"))?;
         for mip in 0..=last {
             let [width, height] = extent.map(|v| (v >> mip).max(1));
             let header = [width as f32, height as f32, gamma, (last - mip) as f32];
@@ -300,11 +301,37 @@ impl FMaterialProgram {
         pixels: &[[u8; 4]],
         srgb: bool,
     ) -> Result<usize, String> {
+        self.append_texture_levels(width, height, pixels, srgb, true)
+            .map_err(|e| format!("Append texture chain: {e}"))
+    }
+
+    /// Validate the declared resident tail independently of the maximum possible mip count.
+    pub fn last_mip([w, h]: [u32; 2], remaining: f32) -> Result<u32, String> {
+        let last = remaining as u32;
+        if w == 0 || h == 0 || last as f32 != remaining || last > w.max(h).ilog2() {
+            return Err(format!("Invalid last mip {remaining} for {w}x{h}"));
+        }
+        Ok(last)
+    }
+
+    /// Pack only the source level when the texture build disables mip generation.
+    pub fn append_texture_levels(
+        &mut self,
+        width: usize,
+        height: usize,
+        pixels: &[[u8; 4]],
+        srgb: bool,
+        generate_mips: bool,
+    ) -> Result<usize, String> {
         let index = self.textures.len();
         if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
             return Err(format!("Invalid texture extent {width}x{height}"));
         }
-        let levels = width.max(height).ilog2();
+        let levels = if generate_mips {
+            width.max(height).ilog2()
+        } else {
+            0
+        };
         let mut end = index;
         let mut first = levels + 1;
         for level in (0..=levels).rev() {
@@ -322,26 +349,28 @@ impl FMaterialProgram {
         let max_extent = (width.max(height) >> first).max(1);
         let rows = std::sync::Arc::make_mut(&mut self.textures);
         rows.reserve(end - index);
-        texture_compressor::FTextureCompressorModule::generate_mip_chain(
-            width,
-            height,
-            pixels,
-            srgb,
-            |w, h, level| {
-                if w.max(h) > max_extent {
-                    return;
+        let mut emit = |w: usize, h: usize, level: &[[u8; 4]]| {
+            if w.max(h) > max_extent {
+                return;
+            }
+            let remaining = if generate_mips { w.max(h).ilog2() } else { 0 };
+            rows.push([w as f32, h as f32, f32::from(srgb), remaining as f32]);
+            for chunk in level.chunks(4) {
+                let mut packed = [0.; 4];
+                for (slot, pixel) in packed.iter_mut().zip(chunk) {
+                    *slot = f32::from_le_bytes(*pixel);
                 }
-                rows.push([w as f32, h as f32, f32::from(srgb), w.max(h).ilog2() as f32]);
-                for chunk in level.chunks(4) {
-                    let mut packed = [0.; 4];
-                    for (slot, pixel) in packed.iter_mut().zip(chunk) {
-                        *slot = f32::from_le_bytes(*pixel);
-                    }
-                    rows.push(packed);
-                }
-            },
-        )
-        .map_err(|e| format!("Build material texture: {e}"))?;
+                rows.push(packed);
+            }
+        };
+        if generate_mips {
+            texture_compressor::FTextureCompressorModule::generate_mip_chain(
+                width, height, pixels, srgb, emit,
+            )
+            .map_err(|e| format!("Build material texture: {e}"))?;
+        } else {
+            emit(width, height, pixels);
+        }
         Ok(index)
     }
 }

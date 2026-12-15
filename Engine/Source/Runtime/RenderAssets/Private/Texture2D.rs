@@ -6,6 +6,13 @@ use ue_core::thumbnail::EThumbnailPayload;
 
 pub struct UTexture2D;
 
+pub struct FTextureSourceData {
+    pub image: FObjectThumbnail,
+    pub srgb: bool,
+    pub cube: bool,
+    pub generate_mips: bool,
+}
+
 impl UTexture2D {
     /// Load a source image without substituting the package browser thumbnail.
     pub fn source(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
@@ -92,6 +99,13 @@ impl UTexture2D {
         bytes: &[u8],
         allow_cube: bool,
     ) -> Result<(FObjectThumbnail, bool, bool), String> {
+        Self::build_source(bytes, allow_cube)
+            .map(|data| (data.image, data.srgb, data.cube))
+            .map_err(|e| format!("Read material texture settings: {e}"))
+    }
+
+    /// Carry the serialized mip policy through decoding, including single-level UI textures.
+    pub fn build_source(bytes: &[u8], allow_cube: bool) -> Result<FTextureSourceData, String> {
         let package = FPackage::read(bytes).map_err(|e| format!("Texture package failed: {e}"))?;
         let asset = package
             .exports
@@ -99,9 +113,7 @@ impl UTexture2D {
             .find(|e| e.asset)
             .ok_or("Missing texture asset")?;
         let cube = allow_cube && package.object(asset.class) == Ok("TextureCube");
-        Self::read_source(bytes, &package, asset, cube)
-            .map(|(image, gamma)| (image, gamma, cube))
-            .map_err(|e| format!("Material image: {e}"))
+        Self::read_source(bytes, &package, asset, cube).map_err(|e| format!("Material image: {e}"))
     }
 
     /// Decode a texture subobject such as a font page in its owning package.
@@ -110,7 +122,19 @@ impl UTexture2D {
         package: &FPackage,
         asset: &core_uobject::resource::FObjectExport,
     ) -> Result<(FObjectThumbnail, bool), String> {
-        Self::read_source(bytes, package, asset, false).map_err(|e| format!("Texture page: {e}"))
+        Self::read_source(bytes, package, asset, false)
+            .map(|data| (data.image, data.srgb))
+            .map_err(|e| format!("Texture page: {e}"))
+    }
+
+    /// Decode a nested texture and its build flags using the owner's name map.
+    pub fn page_source(
+        bytes: &[u8],
+        package: &FPackage,
+        asset: &core_uobject::resource::FObjectExport,
+    ) -> Result<FTextureSourceData, String> {
+        Self::read_source(bytes, package, asset, false)
+            .map_err(|e| format!("Page build settings: {e}"))
     }
 
     /// Validate native texture source dimensions and bulk storage before decoding any pixels.
@@ -119,7 +143,7 @@ impl UTexture2D {
         package: &FPackage,
         asset: &core_uobject::resource::FObjectExport,
         cube: bool,
-    ) -> Result<(FObjectThumbnail, bool), String> {
+    ) -> Result<FTextureSourceData, String> {
         if !cube && package.object(asset.class) != Ok("Texture2D") {
             return Err("Expected Texture2D asset".into());
         }
@@ -270,8 +294,14 @@ impl UTexture2D {
             }
             Some(_) => return Err("Invalid texture SRGB flag".into()),
         };
-        Ok((
-            FObjectThumbnail {
+        let setting = tags
+            .iter()
+            .find(|p| p.name == "MipGenSettings")
+            .map(|p| package.names.resolve(&mut FArchive::new(p.data)))
+            .transpose()
+            .map_err(|e| format!("Read texture MipGenSettings: {e}"))?;
+        Ok(FTextureSourceData {
+            image: FObjectThumbnail {
                 width,
                 height,
                 encoding,
@@ -279,6 +309,8 @@ impl UTexture2D {
                 compressed,
             },
             srgb,
-        ))
+            cube,
+            generate_mips: setting.as_deref() != Some("TMGS_NoMipmaps"),
+        })
     }
 }

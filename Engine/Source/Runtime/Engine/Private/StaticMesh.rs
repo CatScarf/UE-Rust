@@ -48,9 +48,15 @@ impl Geometry {
     /// Decode the single local source model supported by the mesh inspector.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
-        load_source_model(bytes, package)
-            .map(|(mesh, slots)| Self::Source(Box::new(mesh), slots, body))
-            .map_err(|e| format!("Static mesh source: {e}"))
+        let (mut mesh, slots) =
+            load_source_model(bytes, package).map_err(|e| format!("Static mesh source: {e}"))?;
+        let settings = crate::engine_types::FMeshNaniteSettings::read(bytes, package)
+            .map_err(|e| format!("Static mesh build settings: {e}"))?;
+        if settings.enabled {
+            nanite_builder::FNormalEncoding::new(settings.normal_precision)
+                .build(&mut mesh.normals);
+        }
+        Ok(Self::Source(Box::new(mesh), slots, body))
     }
 }
 

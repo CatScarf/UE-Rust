@@ -34,6 +34,7 @@ shader-compiler-common = { path = "../Engine/Source/Developer/ShaderCompilerComm
 material-editor = { path = "../Engine/Source/Editor/MaterialEditor" }
 game-project-generation = { path = "../Engine/Source/Editor/GameProjectGeneration" }
 landscape = { path = "../Engine/Source/Runtime/Landscape" }
+nanite-builder = { path = "../Engine/Source/Developer/NaniteBuilder" }
 ue-engine = { path = "../Engine/Source/Runtime/Engine" }
 asset-registry = { path = "../Engine/Source/Runtime/AssetRegistry" }
 core-uobject = { path = "../Engine/Source/Runtime/CoreUObject" }

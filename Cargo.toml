@@ -54,6 +54,7 @@ members = [
     "Engine/Source/Runtime/CoreUObjectMacros",
     "Engine/Source/Runtime/RenderCore",
     "Engine/Source/Runtime/Renderer",
+    "Engine/Source/Developer/NaniteBuilder",
     "Engine/Source/Developer/TextureCompressor",
     "Engine/Source/Developer/ShaderCompilerCommon",
     "Engine/Source/Developer/Windows/ShaderFormatD3D",

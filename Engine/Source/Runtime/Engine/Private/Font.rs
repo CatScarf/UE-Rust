@@ -173,10 +173,10 @@ impl FFontPage {
             .map(|t| package.names.resolve(&mut FArchive::new(t.data)))
             .transpose()
             .map_err(|e| format!("Page compression: {e}"))?;
-        let (source, srgb) = UTexture2D::export_source(bytes, package, item)
+        let page = UTexture2D::page_source(bytes, package, item)
             .map_err(|e| format!("Page source: {e}"))?;
         let mut image =
-            image_wrapper::FImage::decode(&source).map_err(|e| format!("Font image: {e}"))?;
+            image_wrapper::FImage::decode(&page.image).map_err(|e| format!("Font image: {e}"))?;
         let extent = [image.width, image.height];
         let mut key = blake3::Hasher::new();
         key.update(hash.as_bytes());
@@ -187,9 +187,9 @@ impl FFontPage {
                     let alpha = pixel[3];
                     *pixel = [alpha, alpha, alpha, 255];
                 }
-                Ok((image, false))
+                Ok((image, false, page.generate_mips))
             } else {
-                Ok((image, srgb))
+                Ok((image, page.srgb, page.generate_mips))
             }
         })
         .map_err(|e| format!("Font mips: {e}"))?;

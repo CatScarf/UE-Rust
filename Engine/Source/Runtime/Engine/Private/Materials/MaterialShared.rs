@@ -16,11 +16,11 @@ impl FMaterialTextureData {
     fn load(bytes: &[u8]) -> Result<Arc<Self>, String> {
         let id = *blake3::hash(bytes).as_bytes();
         Self::load_image(id, || {
-            let (source, srgb) = UTexture2D::source_with_gamma(bytes)
+            let source = UTexture2D::build_source(bytes, false)
                 .map_err(|e| format!("Read texture source: {e}"))?;
-            let image = image_wrapper::FImage::decode(&source)
+            let image = image_wrapper::FImage::decode(&source.image)
                 .map_err(|e| format!("Decode material texture: {e}"))?;
-            Ok((image, srgb))
+            Ok((image, source.srgb, source.generate_mips))
         })
         .map_err(|e| format!("Texture image: {e}"))
     }
@@ -28,7 +28,7 @@ impl FMaterialTextureData {
     /// Share converted font pages and ordinary textures across material programs.
     pub(crate) fn load_image(
         id: Digest,
-        decode: impl FnOnce() -> Result<(image_wrapper::FImage, bool), String>,
+        decode: impl FnOnce() -> Result<(image_wrapper::FImage, bool, bool), String>,
     ) -> Result<Arc<Self>, String> {
         static CACHE: Mutex<Cache> = Mutex::new(Cache::new());
         let lock = || {
@@ -39,10 +39,16 @@ impl FMaterialTextureData {
         if let Some(texture) = lock()?.get(&id).and_then(Weak::upgrade) {
             return Ok(texture);
         }
-        let (image, srgb) = decode().map_err(|e| format!("Decode texture: {e}"))?;
+        let (image, srgb, generate_mips) = decode().map_err(|e| format!("Decode texture: {e}"))?;
         let mut program = FMaterialProgram::default();
         program
-            .append_texture(image.width, image.height, &image.pixels, srgb)
+            .append_texture_levels(
+                image.width,
+                image.height,
+                &image.pixels,
+                srgb,
+                generate_mips,
+            )
             .map_err(|e| format!("Build texture mip chain: {e}"))?;
         let head = program.textures.first().ok_or("Missing source mip level")?;
         let full_size =

@@ -441,6 +441,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanite-builder"
+version = "0.1.0"
+
+[[package]]
 name = "navigation-system"
 version = "0.1.0"
 dependencies = [
@@ -951,6 +955,7 @@ dependencies = [
  "landscape",
  "mesh-description",
  "movie-scene",
+ "nanite-builder",
  "procedural-mesh-component",
  "raw-mesh",
  "render-assets",
@@ -988,6 +993,7 @@ dependencies = [
  "level-editor",
  "material-editor",
  "movie-scene",
+ "nanite-builder",
  "niagara",
  "oodle-data-compression",
  "png",

@@ -21,6 +21,7 @@ application-core = { path = "../ApplicationCore" }
 tracing = "0.1"
 chaos = { path = "../Experimental/Chaos" }
 render-core = { path = "../RenderCore" }
+nanite-builder = { path = "../../Developer/NaniteBuilder" }
 texture-compressor = { path = "../../Developer/TextureCompressor" }
 image-wrapper = { path = "../ImageWrapper" }
 geometry-core = { path = "../GeometryCore" }

@@ -4,6 +4,7 @@ type Color = [f32; 3];
 
 pub(super) struct FSourceTexture {
     pub(super) cube: bool,
+    generate_mips: bool,
     package: String,
     width: usize,
     height: usize,
@@ -23,8 +24,9 @@ impl FSourceTexture {
         bytes: &[u8],
         allow_cube: bool,
     ) -> Result<Self, String> {
-        let (source, srgb, cube) = UTexture2D::material_source(bytes, allow_cube)
+        let data = UTexture2D::build_source(bytes, allow_cube)
             .map_err(|e| format!("Source texture: {e}"))?;
+        let (source, srgb, cube) = (data.image, data.srgb, data.cube);
         let (width, height) = (source.width, source.height);
         let pixels = if cube {
             use ue_core::thumbnail::EThumbnailPayload;
@@ -57,6 +59,7 @@ impl FSourceTexture {
         });
         Ok(Self {
             cube,
+            generate_mips: data.generate_mips,
             package: package.to_owned(),
             width,
             height,
@@ -76,20 +79,21 @@ impl FSourceTexture {
         }
         let height = if self.cube { self.width } else { self.height };
         for face in pixels.chunks_exact(self.width * height) {
-            texture_compressor::FTextureCompressorModule::generate_mip_chain(
-                self.width,
-                height,
-                face,
-                false,
-                |_, _, level| {
-                    let mut bytes = Vec::with_capacity(level.len() * 4);
-                    for &[b, g, r, a] in level {
-                        bytes.extend_from_slice(&[r, g, b, a]);
-                    }
-                    mips.push(bytes);
-                },
-            )
-            .map_err(|e| format!("Particle texture {}: {e}", self.package))?;
+            let mut emit = |_: usize, _: usize, level: &[[u8; 4]]| {
+                let mut bytes = Vec::with_capacity(level.len() * 4);
+                for &[b, g, r, a] in level {
+                    bytes.extend_from_slice(&[r, g, b, a]);
+                }
+                mips.push(bytes);
+            };
+            if self.generate_mips {
+                texture_compressor::FTextureCompressorModule::generate_mip_chain(
+                    self.width, height, face, false, emit,
+                )
+                .map_err(|e| format!("Particle texture {}: {e}", self.package))?;
+            } else {
+                emit(self.width, height, face);
+            }
         }
         Ok(super::FMaterialTexture {
             extent: [self.width as u32, height as u32],

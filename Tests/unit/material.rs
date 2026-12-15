@@ -51,6 +51,34 @@ pub fn parameters() {
     assert_eq!(mip.textures[9][0].to_le_bytes(), [128, 0, 128, 128]);
     assert!(mip.append_texture(2, 3, &texels, false).is_err());
     assert_eq!(mip.textures.len(), 10);
+    assert_eq!(
+        mip.append_texture_levels(2, 2, &texels, false, false),
+        Ok(10)
+    );
+    assert_eq!(mip.textures.len(), 12);
+    assert_eq!(mip.textures[10], [2., 2., 0., 0.]);
+    assert!(
+        mip.texture_resource(10)
+            .is_ok_and(|page| page.mips.len() == 1 && page.mips[0].len() == 16)
+    );
+    let codec = nanite_builder::FNormalEncoding::new(-1);
+    for normal in [
+        [0., 0., 1.],
+        [1., 0., 0.],
+        [0., -1., 0.],
+        [0., 0., -1.],
+        [0.6, 0., -0.8],
+    ] {
+        let packed = codec.pack(normal);
+        assert!(packed <= u16::MAX.into());
+        let dot = codec
+            .unpack(packed)
+            .into_iter()
+            .zip(normal)
+            .map(|(x, y)| x * y)
+            .sum::<f32>();
+        assert!(dot > 0.9999);
+    }
     let parameter = |value| FMaterialOverride {
         info: FMaterialParameterInfo {
             name: "Tint".into(),

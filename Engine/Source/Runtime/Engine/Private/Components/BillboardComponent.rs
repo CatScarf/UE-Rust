@@ -137,15 +137,21 @@ pub struct FSpriteSceneProxy {
 impl FSpriteSceneProxy {
     /// Share the decoded editor texture and mip chain across actor instances.
     pub fn texture(bytes: &[u8]) -> Result<FSpriteTexture, String> {
-        let (source, srgb) = crate::materials::texture::UTexture2D::source_with_gamma(bytes)
+        let source = crate::materials::texture::UTexture2D::build_source(bytes, false)
             .map_err(|e| format!("Read billboard source: {e}"))?;
-        let image = image_wrapper::FImage::decode(&source)
+        let image = image_wrapper::FImage::decode(&source.image)
             .map_err(|e| format!("Decode billboard pixels: {e}"))?;
         let mut program = crate::material_compiler::FMaterialProgram::default();
         program
-            .append_texture(image.width, image.height, &image.pixels, srgb)
+            .append_texture_levels(
+                image.width,
+                image.height,
+                &image.pixels,
+                source.srgb,
+                source.generate_mips,
+            )
             .map_err(|e| format!("Build billboard mips: {e}"))?;
-        Ok((Arc::new(source), program.textures))
+        Ok((Arc::new(source.image), program.textures))
     }
 
     /// Filter editor categories before submitting world-space sprites.

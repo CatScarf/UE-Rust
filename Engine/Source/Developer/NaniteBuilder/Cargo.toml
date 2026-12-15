@@ -1,0 +1,15 @@
+[package]
+name = "nanite-builder"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/Encode/NaniteEncodeGeometryData.rs"
+test = false
+doctest = false
+
+[lints]
+workspace = true

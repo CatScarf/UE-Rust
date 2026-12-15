@@ -23,7 +23,7 @@ impl<'a> FStreamingTexture<'a> {
         let rows = allocation
             .get(start..)
             .ok_or("Texture starts outside the material")?;
-        let &[w, h, gamma, _] = rows.first().ok_or("Missing texture extent")?;
+        let &[w, h, gamma, remaining] = rows.first().ok_or("Missing texture extent")?;
         let [width, height] = [w, h].map(|v| v as usize);
         if !(1..=16384).contains(&width)
             || !(1..=16384).contains(&height)
@@ -35,7 +35,8 @@ impl<'a> FStreamingTexture<'a> {
         }
         let mut levels = Vec::new();
         let mut cursor = 0;
-        let last = width.max(height).ilog2();
+        let last = FMaterialProgram::last_mip([width as u32, height as u32], remaining)
+            .map_err(|e| format!("Streaming mip header at {start}: {e}"))?;
         for level in 0..=last {
             let x = (width >> level).max(1);
             let y = (height >> level).max(1);

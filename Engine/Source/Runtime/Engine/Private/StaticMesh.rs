@@ -855,7 +855,9 @@ impl FStaticMeshScene {
             });
         let profiles = crate::collision_profile::UCollisionProfile::load(content)
             .map_err(|e| format!("Scene collision profiles: {e}"))?;
-        let mut card_queue = crate::mesh_card_build::FCardRepresentationAsyncQueue::default();
+        let mut card_queue =
+            crate::mesh_card_build::FCardRepresentationAsyncQueue::from_content(content)
+                .map_err(|e| format!("Configure source mesh distance fields: {e}"))?;
         let mut cache = BTreeMap::new();
         let mut materials = BTreeMap::new();
         let mut components = Vec::new();
@@ -1295,13 +1297,23 @@ impl FStaticMeshScene {
                     instance.spline_sources = spline_sources;
                     if combined_actor {
                         for source in card_sources {
-                            let Some(Some(Geometry::Source(asset, _, _, _, build))) =
+                            let Some(Some(Geometry::Source(asset, source_slots, _, _, build))) =
                                 cache.get(&source.path)
                             else {
                                 return Err(format!("Missing Lumen source mesh {}", source.path));
                             };
                             card_queue
-                                .enqueue(source, asset, &mut instance, render, build)
+                                .enqueue(
+                                    source,
+                                    asset,
+                                    &mut instance,
+                                    render,
+                                    build,
+                                    crate::mesh_card_build::FCardSourceMaterials {
+                                        slots: source_slots,
+                                        resolve: &resolve,
+                                    },
+                                )
                                 .map_err(|e| {
                                     format!("Build component cards on {}: {e}", a.label)
                                 })?;
@@ -1316,7 +1328,17 @@ impl FStaticMeshScene {
                             &[FTransform::identity()],
                         );
                         card_queue
-                            .enqueue(source, mesh, &mut instance, render, settings)
+                            .enqueue(
+                                source,
+                                mesh,
+                                &mut instance,
+                                render,
+                                settings,
+                                crate::mesh_card_build::FCardSourceMaterials {
+                                    slots,
+                                    resolve: &resolve,
+                                },
+                            )
                             .map_err(|e| format!("Build asset cards on {}: {e}", a.label))?;
                     }
                     for section in &mut instance.sections {

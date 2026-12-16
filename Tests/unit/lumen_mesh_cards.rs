@@ -158,6 +158,24 @@ pub fn run() -> Result<(), String> {
     let representation = params
         .build_mesh_cards(&[[a, b, c], [a, c, d]], &[true; 2])
         .map_err(|e| format!("Fit plane: {e}"))?;
+    let field = mesh_utilities::FDistanceFieldBuildSettings::default();
+    let expanded = params
+        .build_with_distance_field(&[[a, b, c], [a, c, d]], &[true; 2], Some(field))
+        .map_err(|e| format!("Fit distance field plane: {e}"))?;
+    let bounds = expanded.mesh_cards_build_data.bounds;
+    let x = 20. + 40. / 7. + 1.;
+    let z = 1. + 2. / 7. + 1.;
+    assert_eq!(bounds, [[-x, -x, -z], [x, x, z]]);
+    let disabled = mesh_utilities::FDistanceFieldBuildSettings {
+        resolution_scale: 0.,
+        ..field
+    };
+    assert!(
+        disabled
+            .build_bounds([a, c], true)
+            .map_err(|e| format!("Check disabled distance field: {e}"))?
+            .is_none()
+    );
     let mut transform = FTransform::identity();
     transform.scale = [-2., 1., 1.];
     transform.translation = [123456789.25, 0., 0.];

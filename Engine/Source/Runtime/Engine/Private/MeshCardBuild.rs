@@ -1,6 +1,6 @@
 use crate::mesh::{FMeshDescription, FStaticMeshInstance, Triangle};
 use crate::primitive_scene_proxy::FPrimitiveSceneProxy;
-use mesh_utilities::FClusteringParams;
+use mesh_utilities::{FClusteringParams, FDistanceFieldBuildSettings};
 use render_assets::mesh_card_representation::FCardRepresentationData;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,12 +10,15 @@ use ue_core::transform::FTransform;
 #[derive(Default)]
 pub(crate) struct FCardRepresentationAsyncQueue {
     pending: BTreeMap<[u8; 32], Arc<FAsyncCardRepresentationTask>>,
+    material_sides: std::collections::HashMap<String, bool>,
+    distance_field: Option<FDistanceFieldBuildSettings>,
 }
 
 struct FGenerateCardMeshContext {
     faces: Vec<Triangle>,
     flags: Vec<bool>,
     budget: usize,
+    distance_field: Option<FDistanceFieldBuildSettings>,
 }
 
 pub(crate) struct FAsyncCardRepresentationTask {
@@ -43,6 +46,11 @@ pub(crate) struct FCardSource {
     pub poses: Vec<FTransform>,
 }
 
+pub(crate) struct FCardSourceMaterials<'a> {
+    pub slots: &'a [crate::static_material::FStaticMaterial],
+    pub resolve: &'a dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+}
+
 impl FCardSource {
     /// Collect the nondegenerate transforms actually submitted by the component.
     pub fn new(
@@ -65,31 +73,94 @@ impl FCardSource {
 }
 
 impl FCardRepresentationAsyncQueue {
-    /// Preserve per-material two-sidedness without merging unrelated child assets into a single budget.
-    fn material_flags(
-        instance: &FStaticMeshInstance,
-        range: &std::ops::Range<usize>,
-        force: bool,
-    ) -> Vec<bool> {
-        let mut flags = vec![force; range.len()];
-        if !force {
-            for section in instance.sections() {
-                if !section
-                    .surface
-                    .as_ref()
-                    .and_then(|v| v.as_ref().ok())
-                    .is_some_and(|m| m.two_sided)
-                {
-                    continue;
-                }
-                let indices = section.triangles();
-                let begin = indices.partition_point(|i| *i < range.start);
-                for &i in indices[begin..].iter().take_while(|i| **i < range.end) {
-                    flags[i - range.start] = true;
-                }
-            }
+    /// Resolve the project settings once for all meshes in a scene.
+    pub fn from_content(content: Option<&std::path::Path>) -> Result<Self, String> {
+        let Some(root) = content.and_then(std::path::Path::parent) else {
+            return Ok(Self::default());
+        };
+        let Some(config) =
+            ue_core::config::FConfigFile::optional(&root.join("Config/DefaultEngine.ini"))
+                .map_err(|e| format!("Load distance field settings: {e}"))?
+        else {
+            return Ok(Self::default());
+        };
+        let section = "/Script/Engine.RendererSettings";
+        let value = |name: &str| {
+            config
+                .values(section, name)
+                .last()
+                .map(|s| s.trim().to_owned())
+        };
+        match value("r.GenerateMeshDistanceFields")
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("0" | "false") => return Ok(Self::default()),
+            Some("1" | "true") => {}
+            Some(flag) => return Err(format!("Invalid mesh distance field switch {flag}")),
         }
-        flags
+        let mut settings = FDistanceFieldBuildSettings::default();
+        if let Some(density) = value("r.DistanceFields.DefaultVoxelDensity") {
+            settings.voxel_density = density
+                .parse()
+                .map_err(|e| format!("Parse voxel density {density}: {e}"))?;
+        }
+        if let Some(resolution) = value("r.DistanceFields.MaxPerMeshResolution") {
+            settings.max_per_mesh_resolution = resolution
+                .parse()
+                .map_err(|e| format!("Parse distance field size {resolution}: {e}"))?;
+        }
+        Ok(Self {
+            distance_field: Some(settings),
+            ..Self::default()
+        })
+    }
+
+    /// Use static mesh slot materials before any per-component overrides are applied.
+    fn material_flags(
+        &mut self,
+        mesh: &FMeshDescription,
+        slots: &[crate::static_material::FStaticMaterial],
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+        force: bool,
+    ) -> Result<Vec<bool>, String> {
+        if force {
+            return Ok(vec![true; mesh.triangles.len()]);
+        }
+        let mut groups = Vec::with_capacity(mesh.materials.len().max(1));
+        for group in 0..mesh.materials.len().max(1) {
+            let name = mesh.materials.get(group).map_or("", String::as_str);
+            let material = crate::static_material::FStaticMaterial::resolve(slots, &[], name);
+            let Some(path) = material else {
+                groups.push(false);
+                continue;
+            };
+            if let Some(&cached) = self.material_sides.get(path) {
+                groups.push(cached);
+                continue;
+            }
+            let sidedness =
+                match resolve(path).map_err(|e| format!("Find mesh card material {path}: {e}"))? {
+                    Some(file) => crate::material_input::FMaterialGraph::mesh_card_two_sided(
+                        &file, path, resolve,
+                    )
+                    .map_err(|e| format!("Read mesh card group {group}: {e}"))?,
+                    None => false,
+                };
+            self.material_sides.insert(path.to_owned(), sidedness);
+            groups.push(sidedness);
+        }
+        if mesh.polygon_groups.is_empty() {
+            return Ok(vec![groups[0]; mesh.triangles.len()]);
+        }
+        mesh.polygon_groups
+            .iter()
+            .map(|&group| {
+                groups.get(group).copied().ok_or_else(|| {
+                    format!("Mesh card group {group} exceeds {} slots", groups.len())
+                })
+            })
+            .collect()
     }
 
     /// Test only material sections intersecting this source instance.
@@ -125,10 +196,20 @@ impl FCardRepresentationAsyncQueue {
         &mut self,
         path: &str,
         mesh: &FMeshDescription,
-        budget: usize,
+        settings: &crate::engine_types::FMeshBuildSettings,
         flags: Vec<bool>,
     ) -> Arc<FAsyncCardRepresentationTask> {
         let mut key = blake3::Hasher::new();
+        let budget = settings.max_lumen_mesh_cards;
+        let distance_field = self.distance_field.map(|base| FDistanceFieldBuildSettings {
+            resolution_scale: settings.distance_field_resolution_scale,
+            ..base
+        });
+        if let Some(field) = distance_field {
+            key.update(&field.resolution_scale.to_le_bytes());
+            key.update(&field.voxel_density.to_le_bytes());
+            key.update(&field.max_per_mesh_resolution.to_le_bytes());
+        }
         key.update(&budget.to_le_bytes());
         key.update(&flags.len().to_le_bytes());
         key.update(&(path.len() as u64).to_le_bytes());
@@ -157,6 +238,7 @@ impl FCardRepresentationAsyncQueue {
                         faces,
                         flags,
                         budget,
+                        distance_field,
                     })),
                     data: OnceLock::new(),
                 })
@@ -172,6 +254,7 @@ impl FCardRepresentationAsyncQueue {
         instance: &mut FStaticMeshInstance,
         parent: FTransform,
         settings: &crate::engine_types::FMeshBuildSettings,
+        materials: FCardSourceMaterials<'_>,
     ) -> Result<(), String> {
         let budget = settings.max_lumen_mesh_cards;
         let count = mesh.triangles.len();
@@ -195,23 +278,27 @@ impl FCardRepresentationAsyncQueue {
             return Err(format!("Overlapping component ranges for {}", source.path));
         }
         let resource = Arc::<str>::from(source.path.as_str());
+        let flags = self
+            .material_flags(
+                mesh,
+                materials.slots,
+                materials.resolve,
+                settings.generate_distance_field_as_if_two_sided,
+            )
+            .map_err(|e| format!("Build card sections for {}: {e}", source.path))?;
+        let task = self.task(&source.path, mesh, settings, flags);
         let mut first = source.range.start;
         let mut poses = source.poses.into_iter().peekable();
         while let Some(pose) = poses.next() {
             let range = first..first + count;
-            let flags = Self::material_flags(
-                instance,
-                &range,
-                settings.generate_distance_field_as_if_two_sided,
-            );
-            let task = self.task(&source.path, mesh, budget, flags);
+
             let opaque_or_masked = Self::is_opaque_or_masked(instance, &range);
             instance.card_build.push(FMeshCardBuild {
                 component_end: poses.peek().is_none(),
                 proxy: source.proxy,
                 resource: resource.clone(),
                 opaque_or_masked,
-                task,
+                task: Arc::clone(&task),
                 range,
                 local: pose,
                 transform: parent.child(pose, [false; 3]),
@@ -230,6 +317,7 @@ impl FAsyncCardRepresentationTask {
                     faces,
                     flags,
                     budget,
+                    distance_field,
                 } = self
                     .source
                     .lock()
@@ -242,7 +330,7 @@ impl FAsyncCardRepresentationTask {
                     normal_threshold: 0.25,
                 };
                 params
-                    .build_mesh_cards(&faces, &flags)
+                    .build_with_distance_field(&faces, &flags, distance_field)
                     .map_err(|e| format!("Build mesh card representation: {e}"))
             })
             .as_ref()

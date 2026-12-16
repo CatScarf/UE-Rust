@@ -727,6 +727,27 @@ impl FMaterialGraph {
             .map_err(|e| format!("Load mounted surface: {e}"))
     }
 
+    /// Resolve static material sidedness without compiling textures or instance-dependent expressions.
+    pub(crate) fn mesh_card_two_sided(
+        file: &Path,
+        root: &str,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<bool, String> {
+        let (_, _, sidedness) =
+            Self::load_chain(file, Some(root), resolve, |bytes, package, instances, _| {
+                let asset = package
+                    .exports
+                    .iter()
+                    .find(|e| e.asset)
+                    .ok_or("Missing mesh card material export")?;
+                let props = FPropertyTag::read(bytes, package, asset)
+                    .map_err(|e| format!("Read source material flags: {e}"))?;
+                Ok(FMaterialResource::is_two_sided(&props, instances))
+            })
+            .map_err(|e| format!("Load source material {root}: {e}"))?;
+        sidedness.map_err(|e| format!("Resolve source sidedness for {root}: {e}"))
+    }
+
     /// Resolve parent parameters before binding per-instance scalar and color channels.
     pub(crate) fn load_instance(
         file: &Path,

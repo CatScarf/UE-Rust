@@ -1,3 +1,6 @@
+#[path = "MeshDistanceFieldUtilities.rs"]
+pub mod mesh_distance_field_utilities;
+pub use mesh_distance_field_utilities::FDistanceFieldBuildSettings;
 #[path = "MeshRepresentationCommon.rs"]
 mod mesh_representation_common;
 use mesh_representation_common::{FEmbreeScene, Face, Vector, dot};
@@ -451,6 +454,17 @@ impl FClusteringParams {
         faces: &[Face],
         two_sided: &[bool],
     ) -> Result<FCardRepresentationData, String> {
+        self.build_with_distance_field(faces, two_sided, None)
+            .map_err(|e| format!("Build source mesh cards: {e}"))
+    }
+
+    /// Prefer the derived distance field bounds when the source model generates a volume.
+    pub fn build_with_distance_field(
+        self,
+        faces: &[Face],
+        two_sided: &[bool],
+        field: Option<FDistanceFieldBuildSettings>,
+    ) -> Result<FCardRepresentationData, String> {
         if faces.is_empty() || (!two_sided.is_empty() && two_sided.len() != faces.len()) {
             return Err(format!(
                 "Invalid mesh card source with {} triangles and {} flags",
@@ -469,6 +483,14 @@ impl FClusteringParams {
                 max[i] = max[i].max(point[i]);
             }
         }
+        let scene = FEmbreeScene::new(faces, two_sided);
+        if let Some(settings) = field
+            && let Some(volume) = settings
+                .build_bounds([min, max], scene.mostly_two_sided)
+                .map_err(|e| format!("Derive mesh card volume: {e}"))?
+        {
+            [min, max] = volume.local_space_mesh_bounds;
+        }
         let center: Vector = from_fn(|i| (max[i] + min[i]) * 0.5);
         let extent: Vector = from_fn(|i| ((max[i] - min[i]) * 0.5 + 1.).max(1.));
         let bounds = [
@@ -485,7 +507,7 @@ impl FClusteringParams {
                 f32::from_bits(0x3f800000 | (seed >> 9)) - 1.
             });
         let context = FGenerateCardMeshContext {
-            scene: FEmbreeScene::new(faces, two_sided),
+            scene,
             params: self,
             directions,
         };

@@ -112,6 +112,7 @@ impl FMeshNaniteSettings {
 pub struct FMeshBuildSettings {
     pub max_lumen_mesh_cards: usize,
     pub generate_distance_field_as_if_two_sided: bool,
+    pub distance_field_resolution_scale: f32,
     pub recompute_normals: bool,
     pub weighted_normals: bool,
     pub high_precision_basis: bool,
@@ -125,6 +126,7 @@ impl Default for FMeshBuildSettings {
         Self {
             max_lumen_mesh_cards: 12,
             generate_distance_field_as_if_two_sided: false,
+            distance_field_resolution_scale: 1.,
             recompute_normals: true,
             weighted_normals: false,
             high_precision_basis: false,
@@ -170,6 +172,18 @@ impl FMeshBuildSettings {
                         .i32("MaxLumenMeshCards")
                         .map_err(|e| format!("Read mesh card budget: {e}"))?;
                     result.max_lumen_mesh_cards = budget.max(0) as usize;
+                }
+                "DistanceFieldResolutionScale" => {
+                    let scale = f32::from_le_bytes(
+                        field
+                            .data
+                            .try_into()
+                            .map_err(|e| format!("Read distance field resolution scale: {e}"))?,
+                    );
+                    if !scale.is_finite() {
+                        return Err(format!("Invalid distance field resolution scale {scale}"));
+                    }
+                    result.distance_field_resolution_scale = scale;
                 }
                 "bGenerateDistanceFieldAsIfTwoSided" => {
                     result.generate_distance_field_as_if_two_sided = value

@@ -2453,18 +2453,11 @@ Texture2D IndirectLightingAtlas : register(t34);
     result.extend_from_slice(br#"
 #undef DFHackToFloat
 #undef MakeDFVector3
-// Read the dimensions of the resident table views before indexing an instance.
-bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,float depthBias,out float3 emission)
+// Validate the persistent scene ID before resolving a resident card group.
+bool ReadCardRadiance(uint instance,float3 position,float3 normal,float radius,float depthBias,out float3 emission)
 {
     emission=0;
     uint bytes;
-    PrimitiveInstanceOffsets.GetDimensions(bytes);
-    if(primitive>=bytes/4 || localInstance==0xffffffffu)return false;
-    uint firstInstance=PrimitiveInstanceOffsets.Load(4*primitive);
-    if(firstInstance==0xffffffffu)return false;
-
-    uint instance=firstInstance+localInstance;
-    if(instance<firstInstance)return false;
     Surface_SceneInstanceIndexToMeshCardsIndexBuffer.GetDimensions(bytes);
     if(instance>=bytes/4)return false;
     uint mesh=GetMeshCardsIndexFromSceneInstanceIndex(instance);

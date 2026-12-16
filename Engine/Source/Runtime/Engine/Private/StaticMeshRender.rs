@@ -202,6 +202,15 @@ impl<'a> FStaticMeshBatch<'a> {
         )
     }
 
+    /// Return the source triangle index for each leaf in hardware binding order.
+    pub fn ray_tracing_face_order(self) -> &'a [usize] {
+        let tree = match self.section {
+            Some(section) => section.tree(self.mesh.render_faces()),
+            None => self.mesh.render_tree(),
+        };
+        &tree.triangles
+    }
+
     /// Share one packed source per material and transform across views.
     pub fn geometry(self) -> &'a render_core::FShaderParameters {
         let Some(section) = self.section else {

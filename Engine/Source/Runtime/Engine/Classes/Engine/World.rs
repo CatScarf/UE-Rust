@@ -127,6 +127,8 @@ pub mod post_process_volume;
 pub mod primitive_component;
 #[path = "../../Private/PrimitiveSceneProxy.rs"]
 pub mod primitive_scene_proxy;
+#[path = "../../Private/Rendering/RayTracingWPO.rs"]
+pub mod ray_tracing_wpo;
 #[path = "../../Private/Scene.rs"]
 mod scene;
 #[path = "../Components/SceneComponent.rs"]

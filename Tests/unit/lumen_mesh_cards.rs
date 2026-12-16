@@ -142,8 +142,15 @@ r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
 r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
 r.LumenScene.Radiosity.SpatialFilterProbes=1
 r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
+r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius=2000
+r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO=-1
+r.RayTracing.Geometry.NaniteProxies.WPO=0
 r.Lumen.HardwareRayTracing.AvoidSelfIntersections=2
 r.Lumen.HardwareRayTracing.MaxIterations=12288
+r.Lumen.HardwareRayTracing.MeshSectionVisibilityTest=0
+r.LumenScene.DirectLighting.HardwareRayTracing.ForceTwoSided=1
+r.LumenScene.DirectLighting.HardwareRayTracing.ShadowRayBias=0.625
+r.LumenScene.DirectLighting.HardwareRayTracing.EndBias=1.75
 r.Lumen.ScreenProbeGather.RadianceCache.ClipmapWorldExtent=3000
 r.Lumen.ScreenProbeGather.RadianceCache.ReprojectionRadiusScale=2
 r.Lumen.RadianceCache.ForceFullUpdate=1
@@ -223,8 +230,12 @@ r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias=-0.25
         trace
             .traversal_word(false)
             .map_err(|e| format!("Encode any-hit mode: {e}"))?,
-        0x80003000
+        0xa0003000
     );
+    check_wpo_policy(quality.hardware_ray_tracing);
+    assert!(!trace.mesh_section_visibility_test);
+    assert!(trace.force_two_sided_shadows);
+    assert_eq!(trace.direct_shadow_bias, [0.625, 1.75]);
     assert_eq!(trace.skip_distances, [2.5, 0.375]);
     assert_eq!(trace.screen_probe_bias, [0.25, 0.75, 6.]);
     assert_eq!(trace.min_sample_distance, 15.);
@@ -368,6 +379,124 @@ fn check_clip_history() {
     }
 }
 
+/// Check component opt-in, proxy overrides and the transition back to rigid geometry.
+fn check_wpo_policy(mut settings: ue_engine::scalability::FLumenHardwareRayTracingSettings) {
+    use ue_engine::ray_tracing_wpo::{FRayTracingWPOInputs, resolve_ray_tracing_wpo_config};
+    let mut input = FRayTracingWPOInputs {
+        materials_use_world_position_offset: true,
+        evaluate_world_position_offset: true,
+        instanced: true,
+        ..Default::default()
+    };
+    let rigid = resolve_ray_tracing_wpo_config(input, settings);
+    assert!(rigid.has_ray_tracing_representation && !rigid.dynamic_ray_tracing_geometry);
+    input.evaluate_world_position_offset_in_ray_tracing = true;
+    let animated = resolve_ray_tracing_wpo_config(input, settings);
+    let bounds =
+        ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&[[-1., 0., 0.], [1., 0., 0.]]);
+    assert!(animated.evaluate_in_view([2001., 0., 0.], &bounds, settings));
+    assert!(!animated.evaluate_in_view([2002., 0., 0.], &bounds, settings));
+    input.nanite_proxy_mesh = true;
+    assert!(!resolve_ray_tracing_wpo_config(input, settings).dynamic_ray_tracing_geometry);
+    settings.instances_evaluate_wpo = 1;
+    input.supports_per_instance_dynamic_geometry = false;
+    assert!(resolve_ray_tracing_wpo_config(input, settings).per_instance_dynamic_geometry_refused);
+    settings.static_meshes_wpo = 0;
+    let hidden = resolve_ray_tracing_wpo_config(input, settings);
+    assert!(
+        !hidden.has_ray_tracing_representation && !hidden.per_instance_dynamic_geometry_refused
+    );
+}
+
+/// Preserve material remaps when two TLAS transforms share one indexed static mesh.
+fn check_indexed_instances() -> Result<(), String> {
+    use rhi::{
+        FRayTracingGeometryInstance, FRayTracingGeometrySource, FRayTracingSceneBuildParams,
+    };
+    let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]];
+    let indices = [0, 1, 2, 2, 1, 3];
+    let instance = |first_face, x| FRayTracingGeometryInstance {
+        first_face,
+        positions: &positions,
+        indices: &indices,
+        transform: [[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]],
+    };
+    let mut data = render_core::FShaderParameters::default();
+    data.push([0.; 3], 0.);
+    data.push([1.; 3], 4.);
+    for owner in [0u32, 1, 0, 1] {
+        for _ in 0..4 {
+            data.push([0.; 3], 0.);
+        }
+        data.push([0., 0., f32::from_bits(owner)], 0.);
+    }
+    let base = rhi::FRayTracingSceneInstanceId::new(12)
+        .map_err(|e| format!("Create geometry base: {e}"))?;
+    let make = |face_order| rhi::FRHIRayTracingGeometry {
+        dynamic: None,
+        scene_base: base,
+        source: &data,
+        user_data: 4,
+        stride: 5,
+        local: Some(FRayTracingGeometrySource {
+            instances: [instance(0, 3.), instance(2, -7.)].into(),
+            face_order,
+        }),
+        instance_masks: [rhi::FRayTracingInstanceMaskAndFlags::new(true, true, true, true); 2]
+            .into(),
+    };
+    let scene = FRayTracingSceneBuildParams::collect(&[make(&[1, 2, 0, 3])])
+        .map_err(|e| format!("Collect shared indexed geometry: {e}"))?;
+    assert!(scene.vertices.is_empty());
+    assert_eq!(scene.positions, positions);
+    assert!(scene.indices.is_empty());
+    assert_eq!(scene.indices16, [0, 1, 2, 2, 1, 3]);
+    assert_eq!(scene.segments[0].stream, scene.segments[1].stream);
+    let offsets: Vec<_> = scene.instances().map(|(_, m)| m.transform[0][3]).collect();
+    assert_eq!(
+        scene
+            .instances()
+            .map(|(_, m)| m.id.raw())
+            .collect::<Vec<_>>(),
+        [12, 13]
+    );
+    assert_eq!(offsets, [3., -7.]);
+    let lut = scene
+        .shader_table()
+        .map_err(|e| format!("Collect shared mesh hits: {e}"))?;
+    let rows = lut.rows();
+    assert_eq!(rows[0], [4, 2]);
+    assert_eq!(rows[2], [6, 2]);
+    assert_eq!(rows[1], [lut.positions, lut.indices16 * 4 + 1]);
+    assert_eq!(rows[3], rows[1]);
+    assert_eq!(rows[4..8], [[4, 12], [4, 2], [4, 7], [4, 17]]);
+    assert_eq!(
+        &lut.words[lut.indices16 as usize..][..3],
+        &[1 << 16, 2 | (2 << 16), 1 | (3 << 16)]
+    );
+    let mut mixed = make(&[1, 2, 0, 3]);
+    std::sync::Arc::make_mut(&mut mixed.instance_masks)[1].dynamic_geometry = true;
+    mixed.dynamic = Some([[[0.; 3]; 3], [[1.; 3]; 3], [[2.; 3]; 3], [[3.; 3]; 3]].into());
+    let moved = FRayTracingSceneBuildParams::collect(&[mixed])
+        .map_err(|e| format!("Collect rigid and dynamic instances: {e}"))?;
+    assert_eq!(moved.vertices, [[[1.; 3]; 3], [[3.; 3]; 3]]);
+    assert_eq!(moved.indices16, scene.indices16);
+    assert_eq!(
+        moved
+            .instances()
+            .map(|(_, m)| m.transform[0][3])
+            .collect::<Vec<_>>(),
+        [3., 0.]
+    );
+    let mut overflow = make(&[1, 2, 0, 3]);
+    overflow.scene_base = rhi::FRayTracingSceneInstanceId::new(0x00ff_fffe)
+        .map_err(|e| format!("Reserve last valid TLAS entry: {e}"))?;
+    assert!(FRayTracingSceneBuildParams::collect(&[overflow]).is_err());
+    assert!(FRayTracingSceneBuildParams::collect(&[make(&[1, 2, 1, 3])]).is_err());
+    assert!(FRayTracingSceneBuildParams::collect(&[make(&[2, 1, 0, 3])]).is_err());
+    Ok(())
+}
+
 /// Verify interleaved owners, hidden faces, material visibility and local hardware indices.
 fn check_instance_ranges() -> Result<(), String> {
     use rhi::{FRayTracingInstanceMaskAndFlags as Mask, FRayTracingSceneBuildParams};
@@ -383,7 +512,12 @@ fn check_instance_ranges() -> Result<(), String> {
     }
     let mut double = Mask::new(true, true, true, true);
     double.disable_triangle_culling = true;
+    let base = rhi::FRayTracingSceneInstanceId::new(30)
+        .map_err(|e| format!("Create interleaved base: {e}"))?;
     let source = rhi::FRHIRayTracingGeometry {
+        dynamic: None,
+        scene_base: base,
+        local: None,
         source: &data,
         user_data: 1 << 29,
         instance_masks: [
@@ -397,6 +531,13 @@ fn check_instance_ranges() -> Result<(), String> {
     let shared = std::sync::Arc::clone(&source.instance_masks);
     let result = FRayTracingSceneBuildParams::collect(&[source])
         .map_err(|e| format!("Gather interleaved instances: {e}"))?;
+    assert_eq!(
+        result
+            .instances()
+            .map(|(_, m)| m.id.raw())
+            .collect::<Vec<_>>(),
+        [31, 30]
+    );
     assert_eq!(result.segments.len(), 2);
     assert_eq!(result.segments[0].mask, 0x35);
     assert!(result.segments[0].disable_triangle_culling);
@@ -405,8 +546,15 @@ fn check_instance_ranges() -> Result<(), String> {
     let rows = result
         .shader_table()
         .map_err(|e| format!("Read local triangle offsets: {e}"))?;
-    assert_eq!(rows, [[2, 2], [4, 1], [1 << 29, 2], [1 << 29, 12], [0, 7]]);
+    let rows = rows.rows();
+    assert_eq!(rows[0], [4, 2]);
+    assert_eq!(rows[2], [6, 1]);
+    assert_eq!(rows[1][1], u32::MAX);
+    assert_eq!(rows[4..7], [[1 << 29, 2], [1 << 29, 12], [0, 7]]);
     let section = |user_data, instance_masks| rhi::FRHIRayTracingGeometry {
+        dynamic: None,
+        scene_base: base,
+        local: None,
         source: &data,
         user_data,
         instance_masks,
@@ -424,12 +572,14 @@ fn check_instance_ranges() -> Result<(), String> {
     let table = combined
         .shader_table()
         .map_err(|e| format!("Map mixed geometry hits: {e}"))?;
+    let table = table.rows();
+    let headers: Vec<_> = table[..12].iter().step_by(2).copied().collect();
     assert_eq!(
-        table[..6],
-        [[6, 2], [9, 2], [8, 1], [11, 1], [12, 2], [14, 1]]
+        headers,
+        [[12, 2], [15, 2], [14, 1], [17, 1], [18, 2], [20, 1]]
     );
-    assert_eq!(table[table[1][0] as usize + 1], [1 | (1 << 28), 12]);
-    assert_eq!(table[table[3][0] as usize], [1 | (1 << 28), 7]);
+    assert_eq!(table[headers[1][0] as usize + 1], [1 | (1 << 28), 12]);
+    assert_eq!(table[headers[3][0] as usize], [1 | (1 << 28), 7]);
     Ok(())
 }
 
@@ -506,6 +656,7 @@ fn check_render_bounds() -> Result<(), String> {
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
     check_instance_ranges().map_err(|e| format!("Verify DXR instance rows: {e}"))?;
+    check_indexed_instances().map_err(|e| format!("Verify indexed DXR instances: {e}"))?;
     check_render_bounds().map_err(|e| format!("Verify derived bounds: {e}"))?;
     check_clip_history();
     check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;

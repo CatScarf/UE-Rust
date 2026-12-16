@@ -263,6 +263,7 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 
 struct FViewInputs<'a, 'b> {
     surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
+    hardware: ue_engine::scalability::FLumenHardwareRayTracingSettings,
     tracing: ue_engine::scalability::FLumenTracingSettings,
     view: &'a FSceneView,
     opaque: bool,
@@ -383,6 +384,7 @@ impl FSceneRenderer {
         timings: &mut FRenderTimings,
         FViewInputs {
             surface_cache,
+            hardware,
             tracing,
             view,
             opaque,
@@ -1045,11 +1047,7 @@ impl FSceneRenderer {
             .map_err(|e| format!("View constants: {e}"))?;
         pool.upload(layout)
             .map_err(|e| format!("View textures: {e}"))?;
-        let inline = start == 0
-            && view.post_process.lumen_hardware_ray_tracing
-            && !draws
-                .iter()
-                .any(|(_, _, batch, _)| batch.is_some_and(|s| s.is_transient()));
+        let inline = start == 0 && view.post_process.lumen_hardware_ray_tracing;
 
         let mut previous_masks = None;
         for (primitive, (_, _, batch, cast_shadow)) in draws.into_iter().enumerate() {
@@ -1071,10 +1069,17 @@ impl FSceneRenderer {
                         section.is_transient(),
                     )
                     .map_err(|e| format!("Bind ray tracing section {primitive}: {e}"))?;
-                    let id = section.mesh.render_id();
-                    let (_, masks) = previous_masks
+                    let scene_base = state
+                        .surface_cache
+                        .as_ref()
+                        .map(|scene| scene.scene_instance_base(primitive))
+                        .transpose()
+                        .map_err(|e| format!("Resolve hardware draw {primitive}: {e}"))?
+                        .unwrap_or(rhi::FRayTracingSceneInstanceId::INVALID);
+                    let id = (section.mesh.render_id(), scene_base);
+                    let (_, masks, instances) = previous_masks
                         .take()
-                        .filter(|(key, _)| *key == id)
+                        .filter(|(key, _, _)| *key == id)
                         .unwrap_or_else(|| {
                             (
                                 id,
@@ -1082,16 +1087,30 @@ impl FSceneRenderer {
                                     section,
                                     view.surface_override.is_some(),
                                     &ray_culling,
+                                    hardware,
+                                    view.origin.map(f64::from),
                                 ),
+                                ray_tracing_instance_mask::geometry_instances(section),
                             )
                         });
                     layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
+                        scene_base,
+                        dynamic: ray_tracing_instance_mask::dynamic_geometry(
+                            section, &masks, clock,
+                        )
+                        .map_err(|e| format!("Prepare dynamic ray draw {primitive}: {e}"))?,
+                        local: instances
+                            .as_ref()
+                            .map(|instances| rhi::FRayTracingGeometrySource {
+                                instances: std::sync::Arc::clone(instances),
+                                face_order: section.ray_tracing_face_order(),
+                            }),
                         instance_masks: std::sync::Arc::clone(&masks),
                         source: section.geometry(),
                         user_data: binding.user_data(),
                         stride: section.layout().1,
                     });
-                    previous_masks = Some((id, masks));
+                    previous_masks = Some((id, masks, instances));
                 }
                 layout
                     .geometry(section.geometry())
@@ -1294,6 +1313,7 @@ impl FSceneRenderer {
             FViewInputs {
                 tracing: self.quality.lumen_tracing,
                 surface_cache: self.quality.surface_cache,
+                hardware: self.quality.hardware_ray_tracing,
                 view,
                 opaque: base_pass.is_some() && !deferred,
                 clock,
@@ -1371,6 +1391,7 @@ impl FSceneRenderer {
                 timings,
                 FViewInputs {
                     tracing: self.quality.lumen_tracing,
+                    hardware: self.quality.hardware_ray_tracing,
                     surface_cache: self.quality.surface_cache,
                     view: other,
                     opaque: pane.is_some(),

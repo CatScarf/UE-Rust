@@ -1045,6 +1045,23 @@ impl FLumenSceneFrameTemporaries {
         })
     }
 
+    /// Return the base used by the instance-to-card table before visibility compaction.
+    pub(super) fn scene_instance_base(
+        &self,
+        draw: usize,
+    ) -> Result<rhi::FRayTracingSceneInstanceId, String> {
+        let reference = self
+            .scene
+            .primitive_indices
+            .get(draw)
+            .ok_or_else(|| format!("No surface cache entry for draw {draw}"))?;
+        let Some(reference) = reference else {
+            return Ok(rhi::FRayTracingSceneInstanceId::INVALID);
+        };
+        rhi::FRayTracingSceneInstanceId::new(reference.0)
+            .map_err(|e| format!("Bind surface cache base for draw {draw}: {e}"))
+    }
+
     /// Report scheduled work separately from submitted raster draws.
     pub fn planned_pages(&self) -> usize {
         self.renderer.pages.len()

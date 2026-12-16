@@ -40,6 +40,8 @@ pub struct UPrimitiveComponent {
     pub visible: bool,
     pub hidden_in_game: bool,
     pub visible_in_ray_tracing: bool,
+    pub evaluate_world_position_offset: bool,
+    pub evaluate_world_position_offset_in_ray_tracing: bool,
     pub visible_in_reflections: bool,
     pub cast_hidden_shadow: bool,
     pub emissive_light_source: bool,
@@ -62,6 +64,8 @@ impl Default for UPrimitiveComponent {
             visible: true,
             hidden_in_game: false,
             visible_in_ray_tracing: true,
+            evaluate_world_position_offset: true,
+            evaluate_world_position_offset_in_ray_tracing: false,
             visible_in_reflections: true,
             cast_hidden_shadow: false,
             emissive_light_source: false,
@@ -122,6 +126,10 @@ impl UPrimitiveComponent {
                 "bVisible" => &mut self.visible,
                 "bHiddenInGame" => &mut self.hidden_in_game,
                 "bVisibleInRayTracing" => &mut self.visible_in_ray_tracing,
+                "bEvaluateWorldPositionOffset" => &mut self.evaluate_world_position_offset,
+                "bEvaluateWorldPositionOffsetInRayTracing" => {
+                    &mut self.evaluate_world_position_offset_in_ray_tracing
+                }
                 "bVisibleInReflections" => &mut self.visible_in_reflections,
                 "bCastHiddenShadow" => &mut self.cast_hidden_shadow,
                 "bEmissiveLightSource" => &mut self.emissive_light_source,

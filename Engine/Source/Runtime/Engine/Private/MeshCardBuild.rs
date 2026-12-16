@@ -51,6 +51,7 @@ struct FDistanceFieldSource {
 }
 
 pub(crate) struct FAsyncCardRepresentationTask {
+    ray_tracing: crate::mesh::FPositionVertexBuffer,
     segments: Box<[FRayTracingGeometrySegmentFlags]>,
     bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
     render_box: [[f32; 3]; 2],
@@ -88,12 +89,16 @@ impl FCardSource {
     /// Collect the nondegenerate transforms actually submitted by the component.
     pub fn new(
         component: crate::primitive_component::UPrimitiveComponent,
+        instanced: bool,
         path: &str,
         range: std::ops::Range<usize>,
         poses: &[FTransform],
     ) -> Self {
         Self {
-            proxy: component.into(),
+            proxy: FPrimitiveSceneProxy {
+                instanced,
+                ..component.into()
+            },
             path: path.to_owned(),
             range,
             poses: poses
@@ -262,7 +267,9 @@ impl FCardRepresentationAsyncQueue {
         render: &crate::mesh::FStaticMeshRenderData,
         material_flags: Vec<FMeshDataSection>,
         segments: Vec<FRayTracingGeometrySegmentFlags>,
-    ) -> Arc<FAsyncCardRepresentationTask> {
+    ) -> Result<Arc<FAsyncCardRepresentationTask>, String> {
+        let base = mesh;
+        let mesh = render.high_resolution.as_deref().unwrap_or(base);
         let settings = &render.build;
         let mut flags = Vec::with_capacity(material_flags.len());
         let mut opaque = Vec::with_capacity(material_flags.len());
@@ -307,49 +314,51 @@ impl FCardRepresentationAsyncQueue {
                 key.update(&bits.to_le_bytes());
             }
         }
-        let task = self
-            .pending
-            .entry(key.finalize().into())
-            .or_insert_with(|| {
-                let positions = render
-                    .source_positions
-                    .as_deref()
-                    .unwrap_or(&mesh.positions);
-                let [local, bounds] = render.bounds.unwrap_or_else(|| {
-                    [ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(positions); 2]
-                });
-                let faces: Arc<[Triangle]> = mesh
-                    .triangles
-                    .iter()
-                    .map(|face| face.map(|i| positions[i]))
-                    .collect();
-                let flags: Arc<[bool]> = flags.into();
-                let volume_source =
-                    distance_field
-                        .filter(|s| s.resolution_scale > 0.)
-                        .map(|settings| FDistanceFieldSource {
-                            faces: Arc::clone(&faces),
-                            flags: Arc::clone(&flags),
-                            opaque,
-                            settings,
-                        });
-                Arc::new(FAsyncCardRepresentationTask {
-                    segments: segments.into_boxed_slice(),
-                    bounds,
-                    render_box: local.mesh_data_box(),
-                    volume_source: Mutex::new(volume_source),
-                    volume: OnceLock::new(),
-                    source: Mutex::new(Some(FGenerateCardMeshContext {
-                        faces,
-                        flags,
-                        included,
-                        budget,
-                        distance_field,
-                    })),
-                    data: OnceLock::new(),
-                })
+        let key = key.finalize().into();
+        if let Some(task) = self.pending.get(&key) {
+            return Ok(Arc::clone(task));
+        }
+        let ray_tracing = crate::mesh::FPositionVertexBuffer::from_mesh_description(base)
+            .map_err(|e| format!("Prepare local ray tracing LOD for {path}: {e}"))?;
+        let positions = render
+            .source_positions
+            .as_deref()
+            .unwrap_or(&mesh.positions);
+        let [local, bounds] = render.bounds.unwrap_or_else(|| {
+            [ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(positions); 2]
+        });
+        let faces: Arc<[Triangle]> = mesh
+            .triangles
+            .iter()
+            .map(|face| face.map(|i| positions[i]))
+            .collect();
+        let flags: Arc<[bool]> = flags.into();
+        let volume_source = distance_field
+            .filter(|s| s.resolution_scale > 0.)
+            .map(|settings| FDistanceFieldSource {
+                faces: Arc::clone(&faces),
+                flags: Arc::clone(&flags),
+                opaque,
+                settings,
             });
-        Arc::clone(task)
+        let task = Arc::new(FAsyncCardRepresentationTask {
+            ray_tracing,
+            segments: segments.into_boxed_slice(),
+            bounds,
+            render_box: local.mesh_data_box(),
+            volume_source: Mutex::new(volume_source),
+            volume: OnceLock::new(),
+            source: Mutex::new(Some(FGenerateCardMeshContext {
+                faces,
+                flags,
+                included,
+                budget,
+                distance_field,
+            })),
+            data: OnceLock::new(),
+        });
+        self.pending.insert(key, Arc::clone(&task));
+        Ok(task)
     }
 
     /// Resolve each source instance against its original triangle interval after material assignment.
@@ -409,7 +418,9 @@ impl FCardRepresentationAsyncQueue {
         } else {
             Self::segments(&flags)
         };
-        let task = self.task(&source.path, derived, render, flags, segments);
+        let task = self
+            .task(&source.path, mesh, render, flags, segments)
+            .map_err(|e| format!("Prepare mesh representation for {}: {e}", source.path))?;
         let mut first = source.range.start;
         let mut poses = source.poses.into_iter().peekable();
         while let Some(pose) = poses.next() {
@@ -624,6 +635,22 @@ impl FStaticMeshInstance {
                 offset += sources.len();
                 first..offset
             })
+    }
+
+    /// Expose the immutable rendering LOD only for rigid instances with a complete index stream.
+    pub fn ray_tracing_instances(
+        &self,
+    ) -> Option<
+        impl ExactSizeIterator<Item = (usize, &crate::mesh::FPositionVertexBuffer, FTransform)>,
+    > {
+        if self.has_component_motion() || self.card_build.is_empty() {
+            return None;
+        }
+        Some(
+            self.card_build
+                .iter()
+                .map(|build| (build.range.start, &build.task.ray_tracing, build.transform)),
+        )
     }
 
     /// Visit component-specific tracing flags in the same order as the card build ranges.

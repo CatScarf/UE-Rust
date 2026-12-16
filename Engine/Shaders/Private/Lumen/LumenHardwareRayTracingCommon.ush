@@ -5,10 +5,50 @@ static const uint LUMEN_INSTANCE_SHADOW=0x04u;
 static const uint LUMEN_INSTANCE_INDIRECT=0x10u;
 static const uint LUMEN_INSTANCE_REFLECTION=0x20u;
 
-// The TLAS application ID is the first segment, followed by local geometry and triangle indices.
-uint LumenFaceIndex(uint firstSegment,uint geometryIndex,uint primitiveIndex)
+// Resolve a two-slot material contribution independently of the GPU scene instance ID.
+uint LumenSegmentIndex(uint contribution,uint geometryIndex)
 {
-    return LumenTriangleMap[firstSegment+geometryIndex].x+primitiveIndex;
+    return contribution/2u+geometryIndex;
+}
+
+// Follow the segment's payload base after geometry sharing and material sorting.
+uint LumenFaceIndex(uint contribution,uint geometryIndex,uint primitiveIndex)
+{
+    uint segment=LumenSegmentIndex(contribution,geometryIndex);
+    return LumenTriangleMap[2u*segment].x+primitiveIndex;
+}
+
+// Read an aligned or odd-addressed float3 from the inline geometry pool.
+uint3 LumenLoadTriplet(uint word)
+{
+    uint2 lo=LumenTriangleMap[word>>1];
+    uint2 hi=LumenTriangleMap[(word>>1)+1];
+    return (word&1u)!=0 ? uint3(lo.y,hi) : uint3(lo,hi.x);
+}
+
+// Fetch the three indices even when a 16-bit triangle begins in the upper half of a word.
+uint3 LumenTriangleIndices(uint address,uint primitiveIndex)
+{
+    if(address==0xffffffffu)return 3u*primitiveIndex+uint3(0,1,2);
+    if((address&1u)==0)return LumenLoadTriplet((address>>2)+3u*primitiveIndex);
+    uint first=(address>>1)+3u*primitiveIndex;
+    uint word=first>>1;
+    uint2 low=LumenTriangleMap[word>>1];
+    uint2 pair=low;
+    if((word&1u)!=0)pair=uint2(low.y,LumenTriangleMap[(word>>1)+1].x);
+    if((first&1u)!=0)return uint3(pair.x>>16,pair.y&0xffffu,pair.y>>16);
+    return uint3(pair.x&0xffffu,pair.x>>16,pair.y&0xffffu);
+}
+
+// Transform the local geometric normal with the inverse transpose of the instance basis.
+float3 LumenInlineGeometryNormal(uint segment,uint primitiveIndex,float3x3 worldToObject)
+{
+    uint2 buffers=LumenTriangleMap[2u*segment+1u];
+    uint3 indices=LumenTriangleIndices(buffers.y,primitiveIndex);
+    float3 a=asfloat(LumenLoadTriplet(buffers.x+3u*indices.x));
+    float3 b=asfloat(LumenLoadTriplet(buffers.x+3u*indices.y));
+    float3 c=asfloat(LumenLoadTriplet(buffers.x+3u*indices.z));
+    return normalize(mul(cross(c-a,b-a),worldToObject));
 }
 
 // Reuse the original scene material and triangle attributes after hardware traversal.
@@ -75,7 +115,7 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
+        uint index=LumenFaceIndex(query.CandidateInstanceContributionToHitGroupIndex(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
         if(!LumenMinimalRayAnyHitShader(LumenTriangleMap[index].x,true))continue;
         float3 candidatePosition=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
         if(AcceptLumenIntersection(first,index,
@@ -104,7 +144,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     {
         if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
+            uint index=LumenFaceIndex(query.CandidateInstanceContributionToHitGroupIndex(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
             float3 p=origin+direction*query.CandidateTriangleRayT();
             if(AcceptLumenIntersection(first,index,query.CandidateTriangleBarycentrics(),p,direction))
                 query.CommitNonOpaqueTriangleHit();
@@ -112,7 +152,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     }
     if(query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return 0;
     uint primitive;
-    uint index=LumenFaceIndex(query.CommittedInstanceID(),query.CommittedGeometryIndex(),query.CommittedPrimitiveIndex());
+    uint index=LumenFaceIndex(query.CommittedInstanceContributionToHitGroupIndex(),query.CommittedGeometryIndex(),query.CommittedPrimitiveIndex());
     face=LumenTriangleAddress(first,index,primitive);
     float2 bary=query.CommittedTriangleBarycentrics();
     uv=LumenHitUV(face,primitive,bary);
@@ -132,12 +172,14 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
 #if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF
 struct FLumenMinimalRayResult
 {
+    uint sceneInstance;
     uint primitive;
     uint face;
     float distance;
     bool frontFace;
     bool twoSided;
-    bool completed;
+
+    float3 geometryNormal;
 };
 
 struct FRayTracedLightingResult
@@ -193,42 +235,41 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
 {
     FLumenMinimalRayResult result=(FLumenMinimalRayResult)0;
     result.distance=ray.TMax;
-    if(ray.TMin>=ray.TMax)
-    {
-        result.completed=true;
-        return result;
-    }
+    if(ray.TMin>=ray.TMax)return result;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     uint mode=LumenSelfIntersectionMode(policy);
     uint flags=RAY_FLAG_NONE;
     if(mode==LUMEN_SELF_DISABLED && policy!=LUMEN_KEEP_BACK_FACES)
         flags|=RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
-    if(mode==LUMEN_SELF_ANY_HIT && ray.TMin<max(ExposureLuminance.x,ExposureLuminance.y))
+    bool rejectSelf=mode==LUMEN_SELF_ANY_HIT && ray.TMin<max(ExposureLuminance.x,ExposureLuminance.y);
+    if(rejectSelf)
         flags|=RAY_FLAG_FORCE_NON_OPAQUE;
+    else if((asuint(ExposurePercentiles.y)&0x20000000u)!=0)
+        flags|=RAY_FLAG_FORCE_OPAQUE;
     uint mask=policy==LUMEN_CULL_BACK_FACES?LUMEN_INSTANCE_REFLECTION:LUMEN_INSTANCE_INDIRECT;
     query.TraceRayInline(LumenAccelerationStructure,flags,mask,ray);
-    uint maxIterations=asuint(ExposurePercentiles.y)&0x3fffffffu;
-    uint iterations=0;
+    // Inline DXR exposes candidate callbacks, not a hardware traversal iteration counter.
     while(query.Proceed())
     {
-        if(++iterations>maxIterations)
-        {
-            query.Abort();
-            break;
-        }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
+        uint index=LumenFaceIndex(query.CandidateInstanceContributionToHitGroupIndex(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
         if(AcceptLumenMinimalHit(index,query.CandidateTriangleFrontFace(),
                                  query.CandidateTriangleRayT(),policy))
             query.CommitNonOpaqueTriangleHit();
     }
-    result.completed=iterations<=maxIterations;
+
     if(query.CommittedStatus()==COMMITTED_TRIANGLE_HIT)
     {
         uint primitive;
-        uint index=LumenFaceIndex(query.CommittedInstanceID(),query.CommittedGeometryIndex(),query.CommittedPrimitiveIndex());
+        uint contribution=query.CommittedInstanceContributionToHitGroupIndex();
+        uint geometryIndex=query.CommittedGeometryIndex();
+        uint localIndex=query.CommittedPrimitiveIndex();
+        uint index=LumenFaceIndex(contribution,geometryIndex,localIndex);
+        uint segment=LumenSegmentIndex(contribution,geometryIndex);
+        result.geometryNormal=LumenInlineGeometryNormal(segment,localIndex,(float3x3)query.CommittedWorldToObject3x4());
         result.face=LumenTriangleAddress(first,index,primitive);
         result.primitive=primitive;
+        result.sceneInstance=query.CommittedInstanceID();
         result.distance=query.CommittedRayT();
         result.frontFace=query.CommittedTriangleFrontFace();
         result.twoSided=LumenTwoSided(index);
@@ -237,11 +278,9 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
 }
 
 // Quantize the geometric normal before applying the payload's face orientation.
-float3 LumenPayloadNormal(FLumenMinimalRayResult hit,float3 direction)
+float3 LumenPayloadNormal(FLumenMinimalRayResult hit)
 {
-    float3 facing=LumenFaceNormal(hit.face,direction);
-    float3 geometry=hit.frontFace?facing:-facing;
-    float3 decoded=UnpackNormalFromUInt32(PackNormalToUInt32(geometry));
+    float3 decoded=UnpackNormalFromUInt32(PackNormalToUInt32(hit.geometryNormal));
     return hit.frontFace?decoded:-decoded;
 }
 
@@ -267,18 +306,17 @@ FLumenMinimalRayResult RetraceLumenReceiver(uint first,RayDesc ray,FLumenMinimal
 }
 
 // Sample the committed instance using the footprint at the actual intersection distance.
-bool SampleLumenMinimalRayHit(uint first,RayDesc ray,FLumenMinimalRayResult hit,
+bool SampleLumenMinimalRayHit(RayDesc ray,FLumenMinimalRayResult hit,
                              float cone,float minimumSampleDistance,float depthBias,out float3 radiance)
 {
     radiance=0;
     if(!hit.frontFace && !hit.twoSided)return false;
     if(hit.distance<minimumSampleDistance)return true;
-    if(hit.face==0 || Scene[hit.primitive+2].z!=5)return false;
-    uint owner=asuint(Scene[hit.face+4].z);
+    if(hit.sceneInstance==0x00ffffffu)return false;
     float3 position=ray.Origin+ray.Direction*hit.distance;
-    float3 normal=LumenPayloadNormal(hit,ray.Direction);
+    float3 normal=LumenPayloadNormal(hit);
     float footprint=tan(cone)*hit.distance;
-    return ReadCardRadiance((hit.primitive-first)/5,owner,position,normal,footprint,depthBias,radiance);
+    return ReadCardRadiance(hit.sceneInstance,position,normal,footprint,depthBias,radiance);
 }
 
 // Distinguish a geometric miss from a black occluder with no resident lighting sample.
@@ -290,13 +328,13 @@ FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
     FRayTracedLightingResult result=(FRayTracedLightingResult)0;
     result.primitive=hit.primitive;
     result.travel=hit.distance;
-    result.hit=hit.primitive!=0 || !hit.completed;
+    result.hit=hit.primitive!=0;
     result.frontFace=hit.frontFace;
     result.twoSided=hit.twoSided;
-    if(hit.primitive!=0 && hit.completed)
+    if(result.hit)
     {
-        if(hit.face!=0)result.geometryWorldNormal=LumenPayloadNormal(hit,ray.Direction);
-        result.valid=SampleLumenMinimalRayHit(first,ray,hit,cone,minimumSampleDistance,depthBias,result.radiance);
+        if(hit.face!=0)result.geometryWorldNormal=LumenPayloadNormal(hit);
+        result.valid=SampleLumenMinimalRayHit(ray,hit,cone,minimumSampleDistance,depthBias,result.radiance);
     }
     return result;
 }

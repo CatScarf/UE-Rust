@@ -1247,7 +1247,7 @@ impl FBasePass {
         &self,
         list: &ID3D12GraphicsCommandList,
         pipeline: &[ID3D12PipelineState; 2],
-        max_iterations: u32,
+        traversal: rhi::FRHILumenRayTracingSettings,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let Some(cards) = self
@@ -1286,7 +1286,7 @@ impl FBasePass {
                 pipeline,
                 render_target::FCardLightingParameters {
                     constants,
-                    max_iterations,
+                    traversal,
                     count: address(count)?,
                     lights: [
                         address(cards.direct_lights[0])?,

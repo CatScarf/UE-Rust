@@ -415,7 +415,16 @@ pub enum EAvoidSelfIntersectionsMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FLumenHardwareRayTracingSettings {
     pub avoid_self_intersections: EAvoidSelfIntersectionsMode,
+    pub static_meshes_wpo: i32,
+    pub instances_evaluate_wpo: i32,
+    pub nanite_proxies_wpo: bool,
+    pub wpo_culling: bool,
+    wpo_culling_radius: u32,
     pub max_iterations: u32,
+    pub mesh_section_visibility_test: bool,
+    pub force_two_sided_shadows: bool,
+    shadow_ray_bias: u32,
+    shadow_end_bias: u32,
     skip_back_face: u32,
     skip_two_sided: u32,
     min_sample_distance: u32,
@@ -430,7 +439,16 @@ impl Default for FLumenHardwareRayTracingSettings {
     fn default() -> Self {
         Self {
             avoid_self_intersections: Default::default(),
+            static_meshes_wpo: 1,
+            instances_evaluate_wpo: 0,
+            nanite_proxies_wpo: true,
+            wpo_culling: true,
+            wpo_culling_radius: 12000f32.to_bits(),
             max_iterations: 8192,
+            mesh_section_visibility_test: true,
+            force_two_sided_shadows: false,
+            shadow_ray_bias: 1f32.to_bits(),
+            shadow_end_bias: 1f32.to_bits(),
             skip_back_face: 5f32.to_bits(),
             skip_two_sided: 1f32.to_bits(),
             min_sample_distance: 10f32.to_bits(),
@@ -443,6 +461,19 @@ impl Default for FLumenHardwareRayTracingSettings {
 }
 
 impl FLumenHardwareRayTracingSettings {
+    /// Recover the ray tracing evaluation distance in world units.
+    pub fn wpo_culling_radius(self) -> f32 {
+        f32::from_bits(self.wpo_culling_radius)
+    }
+
+    /// Keep the receiver offset nonnegative without clamping the light-end adjustment.
+    pub fn direct_shadow_bias(self) -> [f32; 2] {
+        [
+            f32::from_bits(self.shadow_ray_bias).max(0.),
+            f32::from_bits(self.shadow_end_bias),
+        ]
+    }
+
     /// Return the geometric skip thresholds without conflating them with the sampling cutoff.
     pub fn skip_distances(self) -> [f32; 2] {
         [self.skip_back_face, self.skip_two_sided].map(f32::from_bits)
@@ -475,7 +506,11 @@ impl FLumenHardwareRayTracingSettings {
         name: &str,
         previous: i32,
     ) -> Result<i32, String> {
-        let key = format!("r.Lumen.HardwareRayTracing.{name}");
+        let key = if name.starts_with("r.") {
+            name.to_owned()
+        } else {
+            format!("r.Lumen.HardwareRayTracing.{name}")
+        };
         let values = config.values(section, &key);
         let Some(value) = values.last() else {
             return Ok(previous);
@@ -514,6 +549,73 @@ impl FLumenHardwareRayTracingSettings {
                 _ => EAvoidSelfIntersectionsMode::AnyHit,
             },
             max_iterations: iterations.max(1) as u32,
+            static_meshes_wpo: Self::integer(
+                config,
+                section,
+                "r.RayTracing.Geometry.StaticMeshes.WPO",
+                self.static_meshes_wpo,
+            )
+            .map_err(|e| format!("Read static geometry WPO policy: {e}"))?,
+            instances_evaluate_wpo: Self::integer(
+                config,
+                section,
+                "r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO",
+                self.instances_evaluate_wpo,
+            )
+            .map_err(|e| format!("Read instance WPO policy: {e}"))?,
+            nanite_proxies_wpo: Self::integer(
+                config,
+                section,
+                "r.RayTracing.Geometry.NaniteProxies.WPO",
+                i32::from(self.nanite_proxies_wpo),
+            )
+            .map_err(|e| format!("Read proxy WPO policy: {e}"))?
+                != 0,
+            wpo_culling: Self::integer(
+                config,
+                section,
+                "r.RayTracing.Geometry.StaticMeshes.WPO.Culling",
+                i32::from(self.wpo_culling),
+            )
+            .map_err(|e| format!("Read WPO distance culling: {e}"))?
+                > 0,
+            wpo_culling_radius: FQualityLevels::scalar(
+                config,
+                section,
+                "r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius",
+                self.wpo_culling_radius,
+            )
+            .map_err(|e| format!("Read WPO evaluation radius: {e}"))?,
+            mesh_section_visibility_test: FQualityLevels::number(
+                config,
+                section,
+                "r.Lumen.HardwareRayTracing.MeshSectionVisibilityTest",
+                u32::from(self.mesh_section_visibility_test),
+            )
+            .map_err(|e| format!("Read material section visibility: {e}"))?
+                != 0,
+            force_two_sided_shadows: FQualityLevels::number(
+                config,
+                section,
+                "r.LumenScene.DirectLighting.HardwareRayTracing.ForceTwoSided",
+                u32::from(self.force_two_sided_shadows),
+            )
+            .map_err(|e| format!("Read card shadow sidedness: {e}"))?
+                != 0,
+            shadow_ray_bias: FQualityLevels::scalar(
+                config,
+                section,
+                "r.LumenScene.DirectLighting.HardwareRayTracing.ShadowRayBias",
+                self.shadow_ray_bias,
+            )
+            .map_err(|e| format!("Read card receiver bias: {e}"))?,
+            shadow_end_bias: FQualityLevels::scalar(
+                config,
+                section,
+                "r.LumenScene.DirectLighting.HardwareRayTracing.EndBias",
+                self.shadow_end_bias,
+            )
+            .map_err(|e| format!("Read card light endpoint bias: {e}"))?,
             skip_back_face: scalar(
                 "HardwareRayTracing.SkipBackFaceHitDistance",
                 self.skip_back_face,

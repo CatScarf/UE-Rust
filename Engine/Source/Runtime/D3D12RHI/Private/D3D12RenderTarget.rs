@@ -2638,8 +2638,51 @@ impl FCardCaptureLightingAtlas {
     }
 }
 
+/// Match the direct shadow dispatch's two packed parameter vectors.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters)]
+struct FCardShadowParameters {
+    mesh_section_visibility_test: u32,
+    max_iterations: u32,
+    shadow_ray_bias: f32,
+    force_two_sided: u32,
+    max_trace_distance: f32,
+    end_bias: f32,
+    lights: [u32; 2],
+}
+
+impl FCardShadowParameters {
+    /// Validate the near-field trace interval before binding the hardware shadow permutation.
+    fn new(
+        settings: rhi::FRHILumenRayTracingSettings,
+        max_trace_distance: f32,
+        lights: [u32; 2],
+    ) -> Result<Self, String> {
+        let [shadow_ray_bias, end_bias] = settings.direct_shadow_bias;
+        if !max_trace_distance.is_finite()
+            || max_trace_distance <= 0.
+            || !shadow_ray_bias.is_finite()
+            || !end_bias.is_finite()
+        {
+            return Err(format!(
+                "Invalid trace distance {max_trace_distance} or shadow biases {:?}",
+                settings.direct_shadow_bias
+            ));
+        }
+        Ok(Self {
+            mesh_section_visibility_test: u32::from(settings.mesh_section_visibility_test),
+            max_iterations: settings.max_iterations,
+            shadow_ray_bias: shadow_ray_bias.max(0.),
+            force_two_sided: u32::from(settings.force_two_sided_shadows),
+            max_trace_distance,
+            end_bias,
+            lights,
+        })
+    }
+}
+
 pub(super) struct FCardLightingParameters<'a> {
-    pub max_iterations: u32,
+    pub traversal: rhi::FRHILumenRayTracingSettings,
     pub constants: [u32; 8],
     pub count: u32,
     pub lights: [u32; 2],
@@ -2991,7 +3034,7 @@ impl FCardDirectLightingDispatch {
             count,
             lights,
             slots,
-            max_iterations: _,
+            traversal: _,
         } = parameters;
         if lights[1] > Self::MAX_LIGHTS
             || slots
@@ -3425,21 +3468,22 @@ impl FSurfaceCacheAtlas {
             for layer in &self.images[4..6] {
                 FD3D12DynamicRHI::transition(list, layer, read, write);
             }
+            let shadow = FCardShadowParameters::new(
+                parameters.traversal,
+                self.radiosity.max_trace_distance,
+                lights,
+            )
+            .map_err(|e| format!("Bind card shadow rays: {e}"))?;
             #[allow(unsafe_code)]
-            // SAFETY: The pipeline consumes the deferred scene table retained for this view.
+            // SAFETY: The eight root constants are copied before returning.
             unsafe {
-                let shadow = [
-                    0u32,
-                    parameters.max_iterations,
-                    1.0f32.to_bits(),
-                    0,
-                    self.radiosity.max_trace_distance.to_bits(),
-                    1.0f32.to_bits(),
-                    lights[0],
-                    lights[1],
-                ];
                 list.SetPipelineState(&pipelines[0]);
-                list.SetComputeRoot32BitConstants(14, 8, shadow.as_ptr().cast(), 0);
+                list.SetComputeRoot32BitConstants(
+                    14,
+                    8,
+                    bytemuck::bytes_of(&shadow).as_ptr().cast(),
+                    0,
+                );
             }
             self.direct
                 .record(list, pipelines, parameters, dump)

@@ -4,11 +4,18 @@ use render_core::vertex::FVertexFactory;
 mod command_list;
 #[path = "RHIResources.rs"]
 mod resources;
+pub use command_list::FRayTracingTriangle;
 pub use command_list::{
     ERHIRadiosityBinding, ERHIRadiosityPass, ERHIRadiosityTexture, FRHIRadiosityCommand,
 };
 pub use command_list::{FRHIExternalImage, FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
+pub use command_list::{FRayTracingGeometryInstance, FRayTracingGeometrySource};
+pub use resources::FRayTracingIndexBuffer;
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
+pub use resources::{
+    FRayTracingGeometryBuffer, FRayTracingInstance, FRayTracingSceneInstanceId,
+    FRayTracingVertexRange,
+};
 pub use resources::{
     FRayTracingGeometrySegment, FRayTracingInstanceMaskAndFlags, FRayTracingSceneBuildParams,
 };
@@ -1368,6 +1375,9 @@ pub enum ERHIAvoidSelfIntersectionsMode {
 pub struct FRHILumenRayTracingSettings {
     pub mode: ERHIAvoidSelfIntersectionsMode,
     pub max_iterations: u32,
+    pub mesh_section_visibility_test: bool,
+    pub force_two_sided_shadows: bool,
+    pub direct_shadow_bias: [f32; 2],
     pub skip_distances: [f32; 2],
     pub min_sample_distance: f32,
     pub surface_cache_depth_bias: f32,
@@ -1380,6 +1390,9 @@ impl Default for FRHILumenRayTracingSettings {
         Self {
             mode: ERHIAvoidSelfIntersectionsMode::Automatic,
             max_iterations: 8192,
+            mesh_section_visibility_test: true,
+            force_two_sided_shadows: false,
+            direct_shadow_bias: [1., 1.],
             skip_distances: [5., 1.],
             min_sample_distance: 10.,
             surface_cache_depth_bias: 10.,
@@ -1399,13 +1412,14 @@ impl FRHILumenRayTracingSettings {
             Mode::Automatic if inlined_callbacks => 2,
             Mode::Automatic => 1,
         };
-        if self.max_iterations == 0 || self.max_iterations > 0x3fff_ffff {
+        if self.max_iterations == 0 || self.max_iterations > 0x1fff_ffff {
             return Err(format!(
                 "Lumen traversal limit {} does not fit the root constants",
                 self.max_iterations
             ));
         }
-        Ok(self.max_iterations | (mode << 30))
+        let force_opaque = u32::from(!self.mesh_section_visibility_test) << 29;
+        Ok(self.max_iterations | force_opaque | (mode << 30))
     }
 }
 

@@ -319,6 +319,24 @@ pub struct FPositionVertexBuffer {
 }
 
 impl FPositionVertexBuffer {
+    /// Preserve asset vertex identities and section winding for a resident ray tracing LOD.
+    pub fn from_mesh_description(mesh: &FMeshDescription) -> Result<Self, String> {
+        let mut indices = Vec::with_capacity(mesh.triangles.len() * 3);
+        for &vertex in mesh.triangles.iter().flatten() {
+            if vertex >= mesh.positions.len() {
+                return Err(format!(
+                    "Local vertex {vertex} exceeds position count {}",
+                    mesh.positions.len()
+                ));
+            }
+            indices.push(u32::try_from(vertex).map_err(|e| format!("Local vertex {vertex}: {e}"))?);
+        }
+        Ok(Self {
+            positions: mesh.positions.clone(),
+            indices,
+        })
+    }
+
     /// Merge identical corners without changing triangle order or winding.
     pub fn from_triangles(faces: &[Triangle]) -> Result<Self, String> {
         let mut corners = std::collections::HashMap::with_capacity(faces.len());
@@ -1025,6 +1043,7 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
                         card_sources.push(FCardSource::new(
                             component.primitive,
+                            false,
                             &component.mesh,
                             start..merged.mesh.triangles.len(),
                             &[pose],
@@ -1173,6 +1192,7 @@ impl FStaticMeshScene {
                         if !deforming {
                             card_sources.push(FCardSource::new(
                                 child.primitive,
+                                child.instanced,
                                 &path,
                                 start..merged.mesh.triangles.len(),
                                 poses,
@@ -1382,6 +1402,7 @@ impl FStaticMeshScene {
                             root.as_ref()
                                 .map(|component| component.primitive)
                                 .unwrap_or_default(),
+                            false,
                             &instance.package,
                             0..mesh.triangles.len(),
                             &[FTransform::identity()],

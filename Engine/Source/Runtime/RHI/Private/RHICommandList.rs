@@ -10,7 +10,27 @@ pub enum FRHIScenePart<'a> {
     },
 }
 
+/// Borrow a static mesh LOD in object space for the lifetime of the scene submission.
+#[derive(Clone, Copy)]
+pub struct FRayTracingGeometryInstance<'a> {
+    pub positions: &'a [[f32; 3]],
+    pub indices: &'a [u32],
+    pub first_face: usize,
+    pub transform: [[f32; 4]; 3],
+}
+
+/// Map acceleration structure primitives to the original packed material leaves.
+pub struct FRayTracingGeometrySource<'a> {
+    pub instances: Arc<[FRayTracingGeometryInstance<'a>]>,
+    pub face_order: &'a [usize],
+}
+
+pub type FRayTracingTriangle = [[f32; 3]; 3];
+
 pub struct FRHIRayTracingGeometry<'a> {
+    pub dynamic: Option<Arc<[FRayTracingTriangle]>>,
+    pub scene_base: crate::FRayTracingSceneInstanceId,
+    pub local: Option<FRayTracingGeometrySource<'a>>,
     pub source: &'a FShaderParameters,
     pub user_data: u32,
     pub instance_masks: Arc<[crate::FRayTracingInstanceMaskAndFlags]>,

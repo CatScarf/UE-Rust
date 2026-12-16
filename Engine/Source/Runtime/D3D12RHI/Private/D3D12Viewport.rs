@@ -898,21 +898,13 @@ impl FD3D12DynamicRHI {
                                             inline.and_then(|p| p.card_direct_lighting.as_ref())
                                             && let Some(base) = self.base_pass.as_ref()
                                         {
-                                            let max_iterations = frame
-                                                .map(|f| f.radiance_cache.traversal.max_iterations)
-                                                .unwrap_or_else(|| {
-                                                    rhi::FRHILumenRayTracingSettings::default()
-                                                        .max_iterations
-                                                });
-                                            base.light_cards(
-                                                list,
-                                                pipeline,
-                                                max_iterations,
-                                                &mut dump,
-                                            )
-                                            .map_err(
-                                                |e| format!("Update Lumen direct lighting: {e}"),
-                                            )?;
+                                            let traversal = frame
+                                                .map(|f| f.radiance_cache.traversal)
+                                                .unwrap_or_default();
+                                            base.light_cards(list, pipeline, traversal, &mut dump)
+                                                .map_err(|e| {
+                                                    format!("Update Lumen direct lighting: {e}")
+                                                })?;
                                         }
                                         let capture_pipeline =
                                             self.sky_view_pipeline.as_ref().filter(|_| {

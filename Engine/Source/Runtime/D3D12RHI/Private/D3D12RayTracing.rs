@@ -4,6 +4,9 @@ use std::sync::Weak;
 
 struct FGeometryKey {
     revision: Weak<()>,
+    transforms: Option<Box<[[[f32; 4]; 3]]>>,
+    dynamic: Option<std::sync::Arc<[rhi::FRayTracingTriangle]>>,
+    scene_base: rhi::FRayTracingSceneInstanceId,
     user_data: u32,
     instance_masks: std::sync::Arc<[rhi::FRayTracingInstanceMaskAndFlags]>,
     stride: usize,
@@ -13,7 +16,16 @@ impl FGeometryKey {
     /// Retain the identity and visibility of each immutable input stream.
     fn new(source: &rhi::FRHIRayTracingGeometry<'_>) -> Self {
         Self {
+            dynamic: source.dynamic.clone(),
             revision: source.source.revision(),
+            scene_base: source.scene_base,
+            transforms: source.local.as_ref().map(|local| {
+                local
+                    .instances
+                    .iter()
+                    .map(|instance| instance.transform)
+                    .collect()
+            }),
             user_data: source.user_data,
             instance_masks: std::sync::Arc::clone(&source.instance_masks),
             stride: source.stride,
@@ -23,9 +35,19 @@ impl FGeometryKey {
     /// Compare weak revisions without extending the lifetime of unloaded meshes.
     fn matches(&self, geometry: &rhi::FRHIRayTracingGeometry<'_>) -> bool {
         self.user_data == geometry.user_data
+            && self.dynamic == geometry.dynamic
+            && self.scene_base == geometry.scene_base
             && self.stride == geometry.stride
             && self.revision.ptr_eq(&geometry.source.revision())
             && self.instance_masks == geometry.instance_masks
+            && match (&self.transforms, &geometry.local) {
+                (Some(transforms), Some(source)) => transforms
+                    .iter()
+                    .copied()
+                    .eq(source.instances.iter().map(|instance| instance.transform)),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -55,7 +77,7 @@ struct FScene {
 }
 
 struct FBuild {
-    _vertices: Resource,
+    instance_count: u32,
     builds: Vec<FGeometryBuild>,
     instances: Resource,
     staging: Resource,
@@ -80,30 +102,71 @@ fn upload(rhi: &FD3D12DynamicRHI, bytes: &[u8]) -> Result<Resource, String> {
         .map_err(|e| format!("DXR upload: {e}"))?;
     Ok(resource)
 }
+/// Share the default heap backing both inline attribute reads and AS input streams.
+struct FGeometryBuffers {
+    world: u64,
+    positions: u64,
+    indices: u64,
+    indices16: u64,
+}
 
-/// Select an opaque or alpha-tested vertex range in the shared world-space upload.
-fn triangles(
-    vertices: &Resource,
-    segment: rhi::FRayTracingGeometrySegment,
-) -> D3D12_RAYTRACING_GEOMETRY_DESC {
-    D3D12_RAYTRACING_GEOMETRY_DESC {
-        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        Flags: if segment.opaque {
-            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
-        } else {
-            D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
-        },
-        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
-            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
-                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
-                VertexCount: segment.num_primitives * 3,
-                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE {
-                    StartAddress: address(vertices) + 36 * u64::from(segment.first_primitive),
-                    StrideInBytes: 12,
-                },
-                ..Default::default()
+impl FGeometryBuffers {
+    /// Translate shader word offsets into addresses within the retained scene resource.
+    fn new(resource: &Resource, table: &rhi::FRayTracingGeometryBuffer) -> Self {
+        let base = address(resource);
+        Self {
+            world: base + 4 * u64::from(table.world),
+            positions: base + 4 * u64::from(table.positions),
+            indices: base + 4 * u64::from(table.indices),
+            indices16: base + 4 * u64::from(table.indices16),
+        }
+    }
+
+    /// Bind local indices relative to the position range of their source LOD.
+    fn triangles(
+        &self,
+        segment: rhi::FRayTracingGeometrySegment,
+    ) -> D3D12_RAYTRACING_GEOMETRY_DESC {
+        let mut desc = D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+            VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+            ..Default::default()
+        };
+        desc.VertexBuffer.StrideInBytes = 12;
+        match segment.stream {
+            rhi::FRayTracingVertexRange::World { first_triangle } => {
+                desc.VertexCount = segment.num_primitives * 3;
+                desc.VertexBuffer.StartAddress = self.world + 36 * u64::from(first_triangle);
+            }
+            rhi::FRayTracingVertexRange::Indexed {
+                first_vertex,
+                num_vertices,
+                first_index,
+            } => {
+                desc.VertexBuffer.StartAddress = self.positions + 12 * u64::from(first_vertex);
+                desc.VertexCount = num_vertices;
+                desc.IndexCount = segment.num_primitives * 3;
+                match first_index {
+                    rhi::FRayTracingIndexBuffer::Uint16(first) => {
+                        desc.IndexBuffer = self.indices16 + 2 * u64::from(first);
+                        desc.IndexFormat =
+                            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+                    }
+                    rhi::FRayTracingIndexBuffer::Uint32(first) => {
+                        desc.IndexBuffer = self.indices + 4 * u64::from(first);
+                        desc.IndexFormat = DXGI_FORMAT_R32_UINT;
+                    }
+                }
+            }
+        }
+        D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: if segment.opaque {
+                D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE
+            } else {
+                D3D12_RAYTRACING_GEOMETRY_FLAG_NONE
             },
-        },
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 { Triangles: desc },
+        }
     }
 }
 
@@ -156,24 +219,37 @@ fn storage(
         .map_err(|e| format!("Allocate {bytes} bytes of DXR storage: {e}"))
 }
 
-struct FGeometryBuild {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FGeometryRange {
+    stream: rhi::FRayTracingVertexRange,
+    count: u32,
+    opaque: bool,
+}
+
+struct FInstanceBuild {
+    transform: [[f32; 4]; 3],
+    result_offset: u64,
     first_segment: u32,
+    scene_id: rhi::FRayTracingSceneInstanceId,
     mask: u8,
     flags: D3D12_RAYTRACING_INSTANCE_FLAGS,
+}
+
+struct FGeometryBuild {
     geometries: Box<[D3D12_RAYTRACING_GEOMETRY_DESC]>,
     result_offset: u64,
     scratch_offset: u64,
 }
 
-impl FGeometryBuild {
+impl FInstanceBuild {
     /// Combine per-section visibility while retaining any-hit callbacks for mixed shadow policies.
     fn collect(
-        vertices: &Resource,
+        instance: rhi::FRayTracingInstance,
         first_segment: u32,
         sections: &[rhi::FRayTracingGeometrySegment],
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Vec<FGeometryRange>), String> {
         let first = sections.first().ok_or("Empty ray tracing instance")?;
-        if first_segment > 0xffffff || sections.len() > 0xffffff {
+        if first_segment > 0xffffff / 2 || sections.len() > 0xffffff {
             return Err(format!(
                 "Invalid DXR segment range {first_segment}+{}",
                 sections.len()
@@ -211,21 +287,29 @@ impl FGeometryBuild {
             if mask & shadow != 0 && section.mask & shadow == 0 {
                 section.opaque = false;
             }
-            geometries.push(triangles(vertices, section));
+            geometries.push(FGeometryRange {
+                stream: section.stream,
+                count: section.num_primitives,
+                opaque: section.opaque,
+            });
         }
-        Ok(Self {
-            first_segment,
-            mask,
-            flags,
-            geometries: geometries.into_boxed_slice(),
-            result_offset: 0,
-            scratch_offset: 0,
-        })
+        Ok((
+            Self {
+                first_segment,
+                mask,
+                flags,
+                transform: instance.transform,
+                scene_id: instance.id,
+                result_offset: 0,
+            },
+            geometries,
+        ))
     }
 }
 
 #[derive(Default)]
 struct FGeometryBatch {
+    instances: Vec<FInstanceBuild>,
     builds: Vec<FGeometryBuild>,
     result_bytes: u64,
     scratch_bytes: u64,
@@ -259,44 +343,80 @@ impl FGeometryBatch {
     /// Suballocate BLAS result and scratch ranges in the order consumed by the shader table.
     fn plan(
         device: &ID3D12Device5,
-        vertices: &Resource,
+        vertices: &FGeometryBuffers,
         scene: &rhi::FRayTracingSceneBuildParams,
     ) -> Result<Self, String> {
         let mut batch = Self::default();
-        batch.builds.reserve(scene.geometries().len());
+        batch.instances.reserve(scene.instances().len());
         let mut first_segment = 0u32;
-        for (index, sections) in scene.geometries().enumerate() {
-            let mut build = FGeometryBuild::collect(vertices, first_segment, sections)
-                .map_err(|e| format!("Collect BLAS {index}: {e}"))?;
+        let mut offsets = std::collections::HashMap::new();
+        for (index, (sections, input)) in scene.instances().enumerate() {
+            let (mut instance, ranges) = FInstanceBuild::collect(input, first_segment, sections)
+                .map_err(|e| format!("Collect TLAS instance {index}: {e}"))?;
             first_segment = first_segment
-                .checked_add(build.geometries.len() as u32)
+                .checked_add(ranges.len() as u32)
                 .ok_or("DXR segment index overflow")?;
-            let info = prebuild(device, Self::bottom_inputs(&build.geometries))
-                .map_err(|e| format!("Size BLAS {index}: {e}"))?;
-            let result_offset = reserve_as(&mut batch.result_bytes, info.ResultDataMaxSizeInBytes)
-                .map_err(|e| format!("Reserve BLAS {index}: {e}"))?;
-            let scratch_offset = reserve_as(&mut batch.scratch_bytes, info.ScratchDataSizeInBytes)
-                .map_err(|e| format!("Reserve scratch for BLAS {index}: {e}"))?;
-            build.result_offset = result_offset;
-            build.scratch_offset = scratch_offset;
-            batch.builds.push(build);
+            instance.result_offset = match offsets.entry(ranges) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let offset = batch
+                        .allocate(device, vertices, sections, entry.key())
+                        .map_err(|e| format!("Allocate BLAS for instance {index}: {e}"))?;
+                    *entry.insert(offset)
+                }
+            };
+            batch.instances.push(instance);
         }
         Ok(batch)
     }
 
-    /// Emit one descriptor per instance with its material table base in the application ID.
+    /// Query and reserve a single BLAS for each distinct ordered list of geometry ranges.
+    fn allocate(
+        &mut self,
+        device: &ID3D12Device5,
+        buffers: &FGeometryBuffers,
+        sections: &[rhi::FRayTracingGeometrySegment],
+        ranges: &[FGeometryRange],
+    ) -> Result<u64, String> {
+        let geometries = sections
+            .iter()
+            .zip(ranges)
+            .map(|(&section, range)| {
+                buffers.triangles(rhi::FRayTracingGeometrySegment {
+                    opaque: range.opaque,
+                    ..section
+                })
+            })
+            .collect::<Box<[_]>>();
+        let info = prebuild(device, Self::bottom_inputs(&geometries))
+            .map_err(|e| format!("Size shared BLAS: {e}"))?;
+        let result_offset = reserve_as(&mut self.result_bytes, info.ResultDataMaxSizeInBytes)
+            .map_err(|e| format!("Reserve BLAS result: {e}"))?;
+        let scratch_offset = reserve_as(&mut self.scratch_bytes, info.ScratchDataSizeInBytes)
+            .map_err(|e| format!("Reserve BLAS scratch: {e}"))?;
+        self.builds.push(FGeometryBuild {
+            geometries,
+            result_offset,
+            scratch_offset,
+        });
+        Ok(result_offset)
+    }
+
+    /// Keep the scene index independent of the two shader slots reserved per material.
     fn descriptors(&self, bottom: &Resource) -> Result<Vec<FRayTracingInstanceDescriptor>, String> {
         let base = address(bottom);
-        self.builds
+        self.instances
             .iter()
             .map(|build| {
+                let instance_id = build.scene_id.raw();
                 let acceleration_structure = base
                     .checked_add(build.result_offset)
                     .ok_or("Invalid BLAS address")?;
                 Ok(FRayTracingInstanceDescriptor {
-                    transform: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
-                    instance_id_and_mask: build.first_segment | (u32::from(build.mask) << 24),
-                    contribution_and_flags: (build.flags.0 as u32) << 24,
+                    transform: build.transform,
+                    instance_id_and_mask: instance_id | (u32::from(build.mask) << 24),
+                    contribution_and_flags: (build.first_segment * 2)
+                        | ((build.flags.0 as u32) << 24),
                     acceleration_structure,
                 })
             })
@@ -371,14 +491,14 @@ impl FBuild {
             );
         }
         Self::barrier(list);
-        let top_inputs = FGeometryBatch::top_inputs(&self.instances, self.builds.len() as u32);
+        let top_inputs = FGeometryBatch::top_inputs(&self.instances, self.instance_count);
         Self::submit(commands, top_inputs, address(top), scratch);
         Self::barrier(list);
     }
 }
 
 impl FScene {
-    /// Partition a world-space scene before building its hardware instance stream.
+    /// Build indexed object-space meshes and world-space procedural geometry together.
     fn new(
         rhi: &FD3D12DynamicRHI,
         device: &ID3D12Device5,
@@ -389,8 +509,16 @@ impl FScene {
         if data.segments.is_empty() {
             return Ok(None);
         }
-        let vertices = upload(rhi, bytemuck::cast_slice(&data.vertices))
-            .map_err(|e| format!("Upload DXR vertices: {e}"))?;
+        let table = data
+            .shader_table()
+            .map_err(|e| format!("Pack inline DXR metadata: {e}"))?;
+        let count = table.rows().len() as u32;
+        let bytes = bytemuck::cast_slice(table.rows());
+        let staging = upload(rhi, bytes).map_err(|e| format!("Stage DXR geometry: {e}"))?;
+        let triangles = rhi
+            .buffer(bytes.len(), D3D12_HEAP_TYPE_DEFAULT)
+            .map_err(|e| format!("Allocate DXR geometry: {e}"))?;
+        let vertices = FGeometryBuffers::new(&triangles, &table);
         let batch = FGeometryBatch::plan(device, &vertices, &data)
             .map_err(|e| format!("Plan DXR build: {e}"))?;
         let state = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
@@ -414,19 +542,11 @@ impl FScene {
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         )
         .map_err(|e| format!("Allocate DXR scratch: {e}"))?;
-        let table = data
-            .shader_table()
-            .map_err(|e| format!("Pack inline DXR metadata: {e}"))?;
-        let count = table.len() as u32;
-        let bytes = bytemuck::cast_slice(&table);
-        let staging = upload(rhi, bytes).map_err(|e| format!("Stage DXR shader table: {e}"))?;
-        let triangles = rhi
-            .buffer(bytes.len(), D3D12_HEAP_TYPE_DEFAULT)
-            .map_err(|e| format!("Allocate DXR face table: {e}"))?;
+
         let instance_bytes = u32::try_from(std::mem::size_of_val(descriptors.as_slice()))
             .map_err(|e| format!("Measure DXR instance stream: {e}"))?;
         let pending = Some(FBuild {
-            _vertices: vertices,
+            instance_count: descriptors.len() as u32,
             instances: instances.clone(),
             staging,
             scratch,
@@ -434,7 +554,11 @@ impl FScene {
         });
         let keys = sources.iter().map(FGeometryKey::new).collect();
         tracing::info!(
-            count = data.vertices.len(),
+            world_triangles = data.vertices.len(),
+            indexed_triangles = (data.indices.len() + data.indices16.len()) / 3,
+            index_bytes = data.indices.len() * 4 + data.indices16.len() * 2,
+            indexed_vertices = data.positions.len(),
+            bottom_level_builds = pending.as_ref().map_or(0, |build| build.builds.len()),
             primitives = sources.len(),
             instances = descriptors.len(),
             blas_bytes = batch.result_bytes,

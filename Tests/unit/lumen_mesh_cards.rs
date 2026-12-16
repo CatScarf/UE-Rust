@@ -394,6 +394,7 @@ fn check_instance_ranges() -> Result<(), String> {
         .into(),
         stride: 5,
     };
+    let shared = std::sync::Arc::clone(&source.instance_masks);
     let result = FRayTracingSceneBuildParams::collect(&[source])
         .map_err(|e| format!("Gather interleaved instances: {e}"))?;
     assert_eq!(result.segments.len(), 2);
@@ -404,10 +405,31 @@ fn check_instance_ranges() -> Result<(), String> {
     let rows = result
         .shader_table()
         .map_err(|e| format!("Read local triangle offsets: {e}"))?;
+    assert_eq!(rows, [[2, 2], [4, 1], [1 << 29, 2], [1 << 29, 12], [0, 7]]);
+    let section = |user_data, instance_masks| rhi::FRHIRayTracingGeometry {
+        source: &data,
+        user_data,
+        instance_masks,
+        stride: 5,
+    };
+    let separate = std::sync::Arc::from(shared.as_ref());
+    let combined = FRayTracingSceneBuildParams::collect(&[
+        section(1 << 29, std::sync::Arc::clone(&shared)),
+        section(1 | (1 << 28), shared),
+        section(2, separate),
+    ])
+    .map_err(|e| format!("Collect mixed material instances: {e}"))?;
+    let sizes: Vec<_> = combined.geometries().map(<[_]>::len).collect();
+    assert_eq!(sizes, [2, 2, 1, 1]);
+    let table = combined
+        .shader_table()
+        .map_err(|e| format!("Map mixed geometry hits: {e}"))?;
     assert_eq!(
-        rows,
-        [[2, 2], [4, 1], [1 << 29, 2], [1 << 29, 12], [1 << 29, 7]]
+        table[..6],
+        [[6, 2], [9, 2], [8, 1], [11, 1], [12, 2], [14, 1]]
     );
+    assert_eq!(table[table[1][0] as usize + 1], [1 | (1 << 28), 12]);
+    assert_eq!(table[table[3][0] as usize], [1 | (1 << 28), 7]);
     Ok(())
 }
 
@@ -662,7 +684,18 @@ pub fn run() -> Result<(), String> {
         let mut changed = params;
         changed.enabled = true;
         check_radiosity_graph(changed).map_err(|e| format!("Validate probe graph: {e}"))?;
+        let mut inspection = changed;
+        inspection.capture_hit_distance = true;
+        assert!(inspection.needs_hit_distance());
+        assert_eq!(inspection.probe_occlusion_word(), 1 << 31);
+        assert!(!inspection.compatible_atlas(changed));
+        check_radiosity_graph(inspection)
+            .map_err(|e| format!("Validate inspected probe graph: {e}"))?;
         changed.probe_occlusion_strength = 0.25;
+        assert_eq!(
+            changed.probe_occlusion_word() & 0x7fff_ffff,
+            0.25f32.to_bits()
+        );
         check_radiosity_graph(changed)
             .map_err(|e| format!("Validate occluded probe graph: {e}"))?;
         let mut history = rhi::FRHIRadiosityHistory::default();

@@ -158,6 +158,7 @@ impl FCardProjection {
 }
 
 struct FMeshCardProjection {
+    buffer_index: usize,
     origin: [f64; 3],
     rotation: [f32; 9],
     faces: Vec<FCardProjection>,
@@ -166,6 +167,7 @@ struct FMeshCardProjection {
 impl FMeshCardProjection {
     /// Resolve a mesh from its split world translation, rotation and allocated card span.
     fn decode(
+        buffer_index: usize,
         row: &[u32; 24],
         cards: &[[u32; 28]],
         pages: &std::collections::BTreeMap<usize, Vec<FCardPhysicalPage>>,
@@ -194,6 +196,7 @@ impl FMeshCardProjection {
             faces.push(FCardProjection::decode(record, mapped)?);
         }
         Some(Self {
+            buffer_index,
             origin,
             rotation,
             faces,
@@ -286,8 +289,8 @@ impl FSurfaceCacheLayout {
             }
         }
         let mut result = Self::default();
-        for row in &mesh_data {
-            let Some(mesh) = FMeshCardProjection::decode(row, &cards, &pages) else {
+        for (index, row) in mesh_data.iter().enumerate() {
+            let Some(mesh) = FMeshCardProjection::decode(index, row, &cards, &pages) else {
                 continue;
             };
             result.cards += mesh.faces.len();
@@ -527,6 +530,7 @@ impl FCardVisibility {
 #[derive(Default)]
 struct FSurfaceCorrespondence {
     pairs: Vec<[FCardPhysicalPage; 2]>,
+    owners: std::collections::BTreeMap<usize, FCardOwner>,
     page_indices: std::collections::BTreeMap<usize, usize>,
     common_meshes: usize,
     common_faces: usize,
@@ -570,7 +574,17 @@ impl FSurfaceCorrespondence {
                 }
                 for (x, y) in left_faces.zip(right_faces) {
                     if x.axes == y.axes {
+                        let start = result.pairs.len();
                         result.add_face(x, y);
+                        let owner = FCardOwner {
+                            reference: mesh.buffer_index,
+                            candidate: other.buffer_index,
+                            direction,
+                            origin: mesh.origin,
+                        };
+                        for [page, _] in &result.pairs[start..] {
+                            result.owners.insert(page.index, owner);
+                        }
                     }
                 }
             }
@@ -670,6 +684,9 @@ impl FSurfaceCorrespondence {
                 | "Lumen.Radiosity.TraceRadianceAtlas"
                 | "Lumen.Radiosity.TraceHitDistanceAtlas"
                 | "Lumen.Radiosity.FilteredTraceRadianceAtlas"
+                | "Lumen.Radiosity.ProbeSHRedAtlas"
+                | "Lumen.Radiosity.ProbeSHGreenAtlas"
+                | "Lumen.Radiosity.ProbeSHBlueAtlas"
         )
     }
 
@@ -726,6 +743,9 @@ impl FSurfaceCorrespondence {
                 x.origin = source;
                 y.origin = dest;
                 result.pairs.push([x, y]);
+                if let Some(&owner) = self.owners.get(&x.index) {
+                    result.owners.insert(x.index, owner);
+                }
             }
         }
         eprintln!(
@@ -767,6 +787,10 @@ impl FSurfaceCorrespondence {
                 page.origin = grid.rect(page.origin);
             }
             let [width, height] = grid.rect(a.projection.size);
+            let mut page_error = FCardPageError {
+                extent: [width, height],
+                ..Default::default()
+            };
             for (page, surface) in [(&a, reference), (&b, candidate)] {
                 if page.origin[0] + width > surface.width
                     || page.origin[1] + height > surface.height
@@ -799,8 +823,22 @@ impl FSurfaceCorrespondence {
                         )
                     });
                     result.add(source + x, left, right, ages);
+                    page_error.add([left, right], result.channels, [x, y]);
                 }
             }
+            if page_error.stats.samples > 0 {
+                result
+                    .pages
+                    .push((page_error, [a, b], self.owners.get(&a.index).copied()));
+            }
+        }
+        if name == "Lumen.Radiosity.TraceRadianceAtlas" {
+            result
+                .bind_hit_distances(
+                    [comparison.reference, comparison.candidate],
+                    [reference, candidate],
+                )
+                .map_err(|e| format!("Correlate traced card distances: {e}"))?;
         }
         comparison.layers.push(result.summary(name));
         result
@@ -835,6 +873,15 @@ impl FCardSampleGrid {
         let extent = [surface.width, surface.height];
         let grid = match name {
             "Lumen.Radiosity.NumFramesAccumulatedAtlas" => Self { step: 8, lanes: 1 },
+            "Lumen.Radiosity.ProbeSHRedAtlas"
+            | "Lumen.Radiosity.ProbeSHGreenAtlas"
+            | "Lumen.Radiosity.ProbeSHBlueAtlas" => {
+                let step = physical[0] / extent[0].max(1);
+                if !matches!(step, 1 | 2 | 4 | 8) {
+                    return Err(format!("Invalid probe spacing for {name}: {step}"));
+                }
+                Self { step, lanes: 1 }
+            }
             "Lumen.Radiosity.TraceHitDistanceAtlas"
             | "Lumen.Radiosity.TraceRadianceAtlas"
             | "Lumen.Radiosity.FilteredTraceRadianceAtlas" => {
@@ -926,9 +973,9 @@ impl FCardHistory {
 #[derive(Default)]
 struct FCardHistoryError {
     samples: u64,
-    sum: [[f64; 3]; 2],
-    absolute: [f64; 3],
-    squared: [f64; 3],
+    sum: [[f64; 4]; 2],
+    absolute: [f64; 4],
+    squared: [f64; 4],
 }
 
 impl FCardHistoryError {
@@ -948,13 +995,21 @@ impl FCardHistoryError {
 
     /// Publish means, signed bias and absolute contributions on identical footprints.
     fn summary(&self, ages: [u8; 2], channels: usize, total: f64) -> Value {
+        let mut row = self.metrics(channels, total);
+        row["ReferenceAge"] = ages[0].into();
+        row["CandidateAge"] = ages[1].into();
+        row
+    }
+
+    /// Quantify the signed channel energy without dividing by a zero reference.
+    fn metrics(&self, channels: usize, total: f64) -> Value {
         let n = self.samples as f64;
         let [a, b] = self.sum.map(|s| s.map(|v| v / n));
         let absolute = self.absolute.iter().sum::<f64>();
         let comparisons = n * channels as f64;
-        let ratio: [Option<f64>; 3] = std::array::from_fn(|i| (a[i] != 0.).then(|| b[i] / a[i]));
+        let ratio: [Option<f64>; 4] = std::array::from_fn(|i| (a[i] != 0.).then(|| b[i] / a[i]));
         serde_json::json!({
-            "ReferenceAge":ages[0],"CandidateAge":ages[1],"Samples":self.samples,
+            "Samples":self.samples,
             "Reference":&a[..channels],"Candidate":&b[..channels],
             "CandidateOverReference":&ratio[..channels],
             "Bias":(0..channels).map(|i|b[i]-a[i]).collect::<Vec<_>>(),
@@ -972,6 +1027,148 @@ struct FCardComparison<'a> {
     layers: Vec<Value>,
 }
 
+#[derive(Clone, Copy)]
+struct FCardOwner {
+    reference: usize,
+    candidate: usize,
+    direction: u32,
+    origin: [f64; 3],
+}
+
+#[derive(Default)]
+struct FCardPageError {
+    stats: FCardHistoryError,
+    black: [u64; 4],
+    peak: Option<([usize; 2], f64)>,
+    extent: [usize; 2],
+    distances: [Option<Value>; 2],
+}
+
+impl FCardPageError {
+    /// Separate zero-radiance disagreements from differences between lit samples.
+    fn add(&mut self, values: [[f32; 4]; 2], channels: usize, xy: [usize; 2]) {
+        if values
+            .iter()
+            .any(|v| v[..channels].iter().any(|x| !x.is_finite()))
+        {
+            return;
+        }
+        let [a, b] = values;
+        self.stats.add(a, b, channels);
+        let [l, r] = values.map(|v| usize::from(v[..channels].iter().all(|&x| x == 0.)));
+        self.black[2 * l + r] += 1;
+        let error = a
+            .iter()
+            .zip(b)
+            .take(channels)
+            .map(|(&x, y)| (f64::from(x) - f64::from(y)).abs())
+            .sum::<f64>();
+        if self.peak.is_none_or(|(_, v)| v < error) {
+            self.peak = Some((xy, error));
+        }
+    }
+
+    /// Report the trace distribution without imposing an arbitrary near-hit cutoff.
+    fn distribution(samples: &mut [f32]) -> Value {
+        if samples.is_empty() {
+            return Value::Null;
+        }
+        samples.sort_unstable_by(f32::total_cmp);
+        let quantile = |q: usize| samples[(samples.len() - 1) * q / 100];
+        serde_json::json!({"Count":samples.len(),"Min":samples[0],"P10":quantile(10),
+            "Median":quantile(50),"P90":quantile(90),"Max":samples.last()})
+    }
+
+    /// Gather world distances on exactly the same dispatched rays as the radiance comparison.
+    fn inspect(
+        &self,
+        planes: [&Surface; 2],
+        pages: [FCardPhysicalPage; 2],
+        side: usize,
+        distance: &Surface,
+    ) -> Outcome<Value> {
+        let mut lost = Vec::new();
+        let mut retained = Vec::new();
+        let mut other = Vec::new();
+        let [w, h] = self.extent;
+        for y in 0..h {
+            for x in 0..w {
+                let indices: [usize; 2] = std::array::from_fn(|i| {
+                    let [u, v] = pages[i].origin;
+                    (v + y) * planes[i].width + u + x
+                });
+                if planes
+                    .into_iter()
+                    .zip(indices)
+                    .any(|(s, i)| s.valid_trace.as_ref().is_some_and(|v| !v[i]))
+                {
+                    continue;
+                }
+                let index = indices[side];
+                if distance.valid_trace.as_ref().is_some_and(|v| !v[index]) {
+                    continue;
+                }
+                let t = FSurfaceCorrespondence::sample(distance, index)
+                    .map_err(|e| format!("Read ray distance {index}: {e}"))?[0];
+                if !t.is_finite() || t < 0. {
+                    continue;
+                }
+                let mut lit = [false; 2];
+                let mut valid = true;
+                for i in 0..2 {
+                    let rgb = FSurfaceCorrespondence::sample(planes[i], indices[i])
+                        .map_err(|e| format!("Read ray energy {}: {e}", indices[i]))?;
+                    valid &= rgb[..3].iter().all(|v| v.is_finite());
+                    lit[i] = rgb[..3].iter().any(|&v| v != 0.);
+                }
+                if valid {
+                    match lit {
+                        [true, false] => lost.push(t),
+                        [true, true] => retained.push(t),
+                        _ => other.push(t),
+                    }
+                }
+            }
+        }
+        Ok(
+            serde_json::json!({"ReferenceLitOnly":Self::distribution(&mut lost),
+            "BothLit":Self::distribution(&mut retained),"ReferenceBlack":Self::distribution(&mut other)}),
+        )
+    }
+
+    /// Return the full energy delta so that sparse and large pages rank consistently.
+    fn magnitude(&self) -> f64 {
+        self.stats.absolute.iter().sum()
+    }
+
+    /// Preserve physical coordinates and instance associations alongside aggregate errors.
+    fn report(
+        &self,
+        pages: [FCardPhysicalPage; 2],
+        owner: Option<FCardOwner>,
+        channels: usize,
+        total: f64,
+    ) -> Value {
+        let mut item = self.stats.metrics(channels, total);
+        item["PageIndices"] = pages.map(|p| p.index).into();
+        item["Origins"] = serde_json::json!(pages.map(|p| p.origin));
+        item["Extent"] = self.extent.into();
+        item["PeakOffset"] = self.peak.map(|p| p.0).into();
+        item["ReferenceLitOnly"] = self.black[1].into();
+        item["CandidateLitOnly"] = self.black[2].into();
+        item["BothBlack"] = self.black[3].into();
+        if let Some(id) = owner {
+            item["MeshIndices"] = [id.reference, id.candidate].into();
+            item["Direction"] = id.direction.into();
+            item["WorldOrigin"] = id.origin.into();
+        }
+        if self.distances.iter().any(Option::is_some) {
+            item["HitDistance"] = serde_json::json!(&self.distances);
+        }
+        item
+    }
+}
+
 struct FCardLayerError {
     channels: usize,
     count: u64,
@@ -980,8 +1177,9 @@ struct FCardLayerError {
     depth_coverage: Option<[u64; 4]>,
     coverage: [u64; 4],
     history: std::collections::BTreeMap<[u8; 2], FCardHistoryError>,
-    absolute: [f64; 3],
-    signed: [f64; 3],
+    absolute: [f64; 4],
+    signed: [f64; 4],
+    pages: Vec<(FCardPageError, [FCardPhysicalPage; 2], Option<FCardOwner>)>,
     square: f64,
     peak: (f64, usize),
     preview: Option<Vec<u8>>,
@@ -991,8 +1189,13 @@ impl FCardLayerError {
     /// Allocate a reference-space preview only when a difference directory was requested.
     fn new(name: &str, surface: &Surface, preview: bool) -> Self {
         let channels = match name {
-            "Lumen.SceneDepth" | "Lumen.Radiosity.NumFramesAccumulatedAtlas" => 1,
+            "Lumen.SceneDepth"
+            | "Lumen.Radiosity.NumFramesAccumulatedAtlas"
+            | "Lumen.Radiosity.TraceHitDistanceAtlas" => 1,
             "Lumen.SceneNormal" => 2,
+            "Lumen.Radiosity.ProbeSHRedAtlas"
+            | "Lumen.Radiosity.ProbeSHGreenAtlas"
+            | "Lumen.Radiosity.ProbeSHBlueAtlas" => 4,
             _ => 3,
         };
         Self {
@@ -1003,8 +1206,9 @@ impl FCardLayerError {
             depth_coverage: (name == "Lumen.SceneDepth").then_some([0; 4]),
             coverage: [0; 4],
             history: Default::default(),
-            absolute: [0.; 3],
-            signed: [0.; 3],
+            absolute: [0.; 4],
+            signed: [0.; 4],
+            pages: Vec::new(),
             square: 0.,
             peak: (0., 0),
             preview: preview.then(|| vec![0; surface.width * surface.height * 3]),
@@ -1044,11 +1248,54 @@ impl FCardLayerError {
                 let byte = (delta.abs() * 255.).round().min(255.) as u8;
                 if self.channels == 1 {
                     image[index * 3..index * 3 + 3].fill(byte);
-                } else {
+                } else if channel < 3 {
                     image[index * 3 + channel] = byte;
+                } else {
+                    for component in &mut image[index * 3..index * 3 + 3] {
+                        *component = (*component).max(byte);
+                    }
                 }
             }
         }
+    }
+
+    /// Attach optional distance evidence without treating missing reference planes as zeros.
+    fn bind_hit_distances(&mut self, frames: [&Frame; 2], planes: [&Surface; 2]) -> Outcome<()> {
+        for (i, frame) in frames.into_iter().enumerate() {
+            let Some(distance) = frame
+                .surface("Lumen.Radiosity.TraceHitDistanceAtlas")
+                .map_err(|e| format!("Load distance plane {i}: {e}"))?
+            else {
+                continue;
+            };
+            if [distance.width, distance.height] != [planes[i].width, planes[i].height] {
+                return Err(format!(
+                    "Distance plane {i} does not cover the trace lattice"
+                ));
+            }
+            for (page, pair, _) in &mut self.pages {
+                page.distances[i] = Some(
+                    page.inspect(planes, *pair, i, &distance)
+                        .map_err(|e| format!("Measure hits for page {}: {e}", pair[i].index))?,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Keep a bounded list of the largest contributors in the existing layer report.
+    fn rank_pages(&self, total: f64) -> Vec<Value> {
+        let mut ranked: Vec<_> = self.pages.iter().filter(|p| p.0.magnitude() > 0.).collect();
+        ranked.sort_by(|a, b| {
+            b.0.magnitude()
+                .total_cmp(&a.0.magnitude())
+                .then(a.1[0].index.cmp(&b.1[0].index))
+        });
+        ranked
+            .into_iter()
+            .take(32)
+            .map(|(page, pair, owner)| page.report(*pair, *owner, self.channels, total))
+            .collect()
     }
 
     /// Separate resident page overlap from actual dispatch coverage and history.
@@ -1075,6 +1322,7 @@ impl FCardLayerError {
         }
         serde_json::json!({
             "Name":name,"Channels":self.channels,"Samples":self.count,"NonFinite":self.invalid,
+            "Pages":self.rank_pages(total), "ChannelBias":self.signed[..self.channels].iter().map(|v|v/self.count.max(1) as f64).collect::<Vec<_>>(),
             "Unused":unused,"ReferenceOnly":missing,"CandidateOnly":extra,"Shared":common,
             "MAE":mean(total,self.count),"RMSE":mean(self.square,self.count).map(f64::sqrt),
             "EqualAgeSamples":equal,"EqualAgeMAE":matching,
@@ -1091,6 +1339,7 @@ impl FCardLayerError {
         let mae = self.absolute.iter().sum::<f64>() / n;
         let rmse = (self.square / n).sqrt();
         let bias = self.signed.map(|v| v / self.count as f64);
+        let bias = &bias[..self.channels];
         let x = self.peak.1 % surface.width;
         let y = self.peak.1 / surface.width;
         eprintln!(
@@ -1930,6 +2179,9 @@ impl Frame {
         if matches!(
             name,
             "Lumen.Radiosity.TraceHitDistanceAtlas"
+                | "Lumen.Radiosity.ProbeSHRedAtlas"
+                | "Lumen.Radiosity.ProbeSHGreenAtlas"
+                | "Lumen.Radiosity.ProbeSHBlueAtlas"
                 | "Lumen.Radiosity.FilteredTraceRadianceAtlas"
                 | "Lumen.Radiosity.TraceRadianceAtlas"
         ) && let Some(view) = field.as_mut()

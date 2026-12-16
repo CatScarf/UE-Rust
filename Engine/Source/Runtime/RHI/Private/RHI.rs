@@ -293,6 +293,7 @@ pub struct FRHIRadiosityParameters {
     pub enabled: bool,
     pub filter_kernel: u32,
     pub probe_occlusion_strength: f32,
+    pub capture_hit_distance: bool,
     pub temporal: bool,
     pub max_frames: u32,
     pub jitter_index: i32,
@@ -328,7 +329,7 @@ impl FRHIRadiosityHistory {
             || self.exported.is_some_and(|old| {
                 old.probe_spacing == current.probe_spacing
                     && old.hemisphere_resolution == current.hemisphere_resolution
-                    && (!current.needs_hit_distance() || old.needs_hit_distance())
+                    && (current.probe_occlusion_strength == 0. || old.probe_occlusion_strength > 0.)
             })
     }
 
@@ -358,9 +359,14 @@ impl FRHIRadiosityParameters {
             && self.needs_hit_distance() == next.needs_hit_distance()
     }
 
-    /// Allocate a hit distance per ray only for depth-tested probe interpolation.
+    /// Keep the inspection plane independent of depth weighting in the gather.
     pub fn needs_hit_distance(self) -> bool {
-        self.enabled && self.probe_occlusion_strength > 0.
+        self.enabled && (self.capture_hit_distance || self.probe_occlusion_strength > 0.)
+    }
+
+    /// Reserve the sign bit for the trace write while preserving the interpolation coefficient.
+    pub fn probe_occlusion_word(self) -> u32 {
+        self.probe_occlusion_strength.abs().to_bits() | (u32::from(self.needs_hit_distance()) << 31)
     }
 
     /// Keep the sampling period separate from the temporal integration permutation.

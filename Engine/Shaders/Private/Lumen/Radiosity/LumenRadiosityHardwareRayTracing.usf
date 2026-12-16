@@ -50,5 +50,5 @@ void TraceRadiositySample(uint index)
     uint2 probeCoord=GetRadiosityProbeAtlasCoord(page,tile,inTile);
     uint2 address=probeCoord*HemisphereProbeResolution+rayCoord;
     RWTraceRadianceAtlas[address]=incident/OneOverCachedLightingPreExposure;
-    if(ProbeOcclusionStrength>0)RWTraceHitDistanceAtlas[address]=distanceToHit;
+    if((ViewExtent.y&0x80000000u)!=0)RWTraceHitDistanceAtlas[address]=min(distanceToHit,65504.0f);
 }

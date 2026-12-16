@@ -17,6 +17,7 @@ pub(super) fn parameters(
         probe_spacing: spacing.clamp(1, 8).next_power_of_two(),
         enabled: lighting.radiosity,
         probe_occlusion_strength: lighting.probe_occlusion_strength(),
+        capture_hit_distance: false,
         filter_kernel: lighting.filter_kernel(),
         temporal: lighting.temporal,
         max_frames: lighting.max_frames_accumulated,

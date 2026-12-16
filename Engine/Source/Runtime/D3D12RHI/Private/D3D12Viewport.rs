@@ -682,9 +682,14 @@ impl FD3D12DynamicRHI {
         let hardware = inline.is_some();
         let building = inline.is_some_and(|p| p.building());
         if let Some(pipeline) = inline {
-            dump.begin("Scene/RayTracing/BuildAccelerationStructures", &["Scene"]);
+            let event = if building {
+                "Scene/RayTracing/BuildAccelerationStructures"
+            } else {
+                "Scene/RayTracing/BindAccelerationStructures"
+            };
+            dump.begin(event, &["Scene"]);
             pipeline
-                .record(list)
+                .record(list, &mut dump)
                 .map_err(|e| format!("Submit ray tracing builds: {e}"))?;
             dump.end();
         }

@@ -5,10 +5,10 @@ static const uint LUMEN_INSTANCE_SHADOW=0x04u;
 static const uint LUMEN_INSTANCE_INDIRECT=0x10u;
 static const uint LUMEN_INSTANCE_REFLECTION=0x20u;
 
-// Each geometry is indexed locally; the prefix table follows TLAS descriptor order.
-uint LumenFaceIndex(uint instanceIndex,uint primitiveIndex)
+// The TLAS application ID is the first segment, followed by local geometry and triangle indices.
+uint LumenFaceIndex(uint firstSegment,uint geometryIndex,uint primitiveIndex)
 {
-    return LumenTriangleMap[instanceIndex].x+primitiveIndex;
+    return LumenTriangleMap[firstSegment+geometryIndex].x+primitiveIndex;
 }
 
 // Reuse the original scene material and triangle attributes after hardware traversal.
@@ -75,7 +75,8 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
+        uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
+        if(!LumenMinimalRayAnyHitShader(LumenTriangleMap[index].x,true))continue;
         float3 candidatePosition=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
         if(AcceptLumenIntersection(first,index,
             query.CandidateTriangleBarycentrics(),candidatePosition,ray.Direction))
@@ -103,7 +104,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     {
         if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
+            uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
             float3 p=origin+direction*query.CandidateTriangleRayT();
             if(AcceptLumenIntersection(first,index,query.CandidateTriangleBarycentrics(),p,direction))
                 query.CommitNonOpaqueTriangleHit();
@@ -111,7 +112,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     }
     if(query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return 0;
     uint primitive;
-    uint index=LumenFaceIndex(query.CommittedInstanceIndex(),query.CommittedPrimitiveIndex());
+    uint index=LumenFaceIndex(query.CommittedInstanceID(),query.CommittedGeometryIndex(),query.CommittedPrimitiveIndex());
     face=LumenTriangleAddress(first,index,primitive);
     float2 bary=query.CommittedTriangleBarycentrics();
     uv=LumenHitUV(face,primitive,bary);
@@ -216,7 +217,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
             break;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
+        uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
         if(AcceptLumenMinimalHit(index,query.CandidateTriangleFrontFace(),
                                  query.CandidateTriangleRayT(),policy))
             query.CommitNonOpaqueTriangleHit();
@@ -225,7 +226,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
     if(query.CommittedStatus()==COMMITTED_TRIANGLE_HIT)
     {
         uint primitive;
-        uint index=LumenFaceIndex(query.CommittedInstanceIndex(),query.CommittedPrimitiveIndex());
+        uint index=LumenFaceIndex(query.CommittedInstanceID(),query.CommittedGeometryIndex(),query.CommittedPrimitiveIndex());
         result.face=LumenTriangleAddress(first,index,primitive);
         result.primitive=primitive;
         result.distance=query.CommittedRayT();

@@ -190,6 +190,7 @@ impl FInstanceGroups {
 pub struct FRayTracingSceneBuildParams {
     pub vertices: Vec<[[f32; 3]; 3]>,
     pub segments: Vec<FRayTracingGeometrySegment>,
+    instance_ends: Vec<FSegmentIndex>,
     records: Vec<[u32; 2]>,
 }
 
@@ -209,10 +210,13 @@ impl FRayTracingSceneBuildParams {
             .records
             .try_reserve(estimate)
             .map_err(|e| format!("Reserve face table: {e}"))?;
-        for source in sources {
+        for proxy in sources.chunk_by(|a, b| {
+            !a.instance_masks.is_empty()
+                && std::sync::Arc::ptr_eq(&a.instance_masks, &b.instance_masks)
+        }) {
             scene
-                .append(source)
-                .map_err(|e| format!("Build geometry {:#x}: {e}", source.user_data))?;
+                .append_proxy(proxy)
+                .map_err(|e| format!("Build proxy at {:#x}: {e}", proxy[0].user_data))?;
         }
         Ok(scene)
     }
@@ -235,8 +239,49 @@ impl FRayTracingSceneBuildParams {
         Ok(triangle)
     }
 
-    /// Assign consecutive ranges to the distinct visible section groups of one draw.
-    fn append(&mut self, source: &crate::FRHIRayTracingGeometry<'_>) -> Result<(), String> {
+    /// Yield material segments in the order consumed by each bottom-level structure.
+    pub fn geometries(&self) -> impl ExactSizeIterator<Item = &[FRayTracingGeometrySegment]> {
+        let mut start = 0;
+        self.instance_ends.iter().map(move |end| {
+            let range = &self.segments[start..end.0];
+            start = end.0;
+            range
+        })
+    }
+
+    /// Preserve first-seen owner order and original draw order within each instance.
+    fn append_proxy(&mut self, proxy: &[crate::FRHIRayTracingGeometry<'_>]) -> Result<(), String> {
+        let mut owners = std::collections::HashMap::new();
+        let mut groups: Vec<Vec<FRayTracingGeometrySegment>> = Vec::new();
+        for source in proxy {
+            self.append(source, &mut |owner, segment| {
+                let index = if owner.0 == u32::MAX {
+                    FSegmentIndex(groups.len())
+                } else {
+                    *owners
+                        .entry(owner)
+                        .or_insert_with(|| FSegmentIndex(groups.len()))
+                };
+                if index.0 == groups.len() {
+                    groups.push(Vec::new());
+                }
+                groups[index.0].push(segment);
+            })
+            .map_err(|e| format!("Collect material {:#x}: {e}", source.user_data))?;
+        }
+        for sections in groups {
+            self.segments.extend(sections);
+            self.instance_ends.push(FSegmentIndex(self.segments.len()));
+        }
+        Ok(())
+    }
+
+    /// Retain the original triangle payload order independently from descriptor sorting.
+    fn append(
+        &mut self,
+        source: &crate::FRHIRayTracingGeometry<'_>,
+        emit: &mut impl FnMut(FInstanceIndex, FRayTracingGeometrySegment),
+    ) -> Result<(), String> {
         let (rows, extra) = source.source.bytes().as_chunks::<16>();
         if !extra.is_empty() || !matches!(source.stride, 3 | 5) || rows.len() > u32::MAX as usize {
             return Err(format!(
@@ -252,19 +297,28 @@ impl FRayTracingSceneBuildParams {
                 u32::try_from(self.records.len()).map_err(|e| format!("Primitive offset: {e}"))?;
             let num_primitives =
                 u32::try_from(faces.len()).map_err(|e| format!("Geometry count: {e}"))?;
-            let user_data = if key.opaque {
-                source.user_data & !(1 << 28)
-            } else {
-                source.user_data
-            };
-            self.segments.push(FRayTracingGeometrySegment {
-                first_primitive,
-                num_primitives,
-                mask: key.mask,
-                disable_triangle_culling: key.disable_triangle_culling,
-                reverse_culling: key.reverse_culling,
-                opaque: key.opaque,
-            });
+            let mut user_data = source.user_data;
+            if key.opaque {
+                user_data &= !(1 << 28);
+            }
+            if key.mask
+                & (FRayTracingInstanceMaskAndFlags::OPAQUE_SHADOW
+                    | FRayTracingInstanceMaskAndFlags::NON_OPAQUE_SHADOW)
+                == 0
+            {
+                user_data &= !(1 << 29);
+            }
+            emit(
+                key.owner,
+                FRayTracingGeometrySegment {
+                    first_primitive,
+                    num_primitives,
+                    mask: key.mask,
+                    disable_triangle_culling: key.disable_triangle_culling,
+                    reverse_culling: key.reverse_culling,
+                    opaque: key.opaque,
+                },
+            );
             for face in faces {
                 self.vertices.push(
                     Self::vertices_at(rows, face as usize)
@@ -276,7 +330,7 @@ impl FRayTracingSceneBuildParams {
         Ok(())
     }
 
-    /// Prefix shader records with instance ranges so large scenes need no 24-bit face offset.
+    /// Map the instance's first segment and local geometry index to the full 32-bit face offset.
     pub fn shader_table(&self) -> Result<Vec<[u32; 2]>, String> {
         let elements = self
             .segments

@@ -119,6 +119,8 @@ impl FCardPass {
         source: &rhi::FRHICardCapture,
         previous: Option<Self>,
     ) -> Result<Option<Self>, String> {
+        let mut radiosity = source.radiosity;
+        radiosity.capture_hit_distance = rhi.sample_histories || rhi.dump_path.is_some();
         let tables = [
             source.card_data,
             source.mesh_data,
@@ -138,10 +140,10 @@ impl FCardPass {
             cache.new_physical_atlas = false;
             cache.tables = tables;
             cache.lighting = source.lighting;
-            cache.radiosity = source.radiosity;
+            cache.radiosity = radiosity;
             cache
                 .physical
-                .register_radiosity(&rhi.device, source.radiosity)
+                .register_radiosity(&rhi.device, radiosity)
                 .map_err(|e| format!("Reconfigure retained probe resources: {e}"))?;
             cache.direct_lights = source.direct_lights;
             cache
@@ -176,7 +178,7 @@ impl FCardPass {
                 if atlas.size == source.atlas_size && atlas.compression == source_compression =>
             {
                 atlas
-                    .register_radiosity(&rhi.device, source.radiosity)
+                    .register_radiosity(&rhi.device, radiosity)
                     .map_err(|e| format!("Register capture probe resources: {e}"))?;
                 (atlas, source.reset, false)
             }
@@ -184,7 +186,7 @@ impl FCardPass {
                 render_target::FSurfaceCacheAtlas::new(
                     &rhi.device,
                     source.atlas_size,
-                    source.radiosity,
+                    radiosity,
                     source_compression,
                 )
                 .map_err(|e| format!("Prepare physical card atlas: {e}"))?,
@@ -199,7 +201,7 @@ impl FCardPass {
             lighting: source.lighting,
             direct_lights: source.direct_lights,
             direct_light_slots: source.direct_light_slots.clone(),
-            radiosity: source.radiosity,
+            radiosity,
             diffuse_color_boost: source.diffuse_color_boost,
             new_physical_atlas,
             clear,
@@ -1341,7 +1343,7 @@ impl FBasePass {
             )?,
             update_data: address(updates)?,
             card_tiles: address(tiles)?,
-            probe_occlusion_strength: params.probe_occlusion_strength,
+            probe_occlusion: params.probe_occlusion_word(),
             physical_size: width | (height << 16),
             sampling: params
                 .sampling_word(address(count)?)

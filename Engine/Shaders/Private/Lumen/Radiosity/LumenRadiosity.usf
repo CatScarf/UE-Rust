@@ -45,7 +45,7 @@ void BindRadiosityGrid()
     RadiosityTileSizeInProbes=CardTileSizeInProbes<=2?1:CardTileSizeInProbes;
     HemisphereProbeResolution=(PrimaryExtent.y>>2)&31;
     MaxFramesAccumulated=MeterScene>>3;
-    ProbeOcclusionStrength=asfloat(ViewExtent.y);
+    ProbeOcclusionStrength=asfloat(ViewExtent.y&0x7fffffffu);
     FixedJitterIndex=asint(DeferredPassMode);
     ProbePlaneWeightingDepthScale=ExposureDelta;
     RadiosityFilterKernel=MeterScene&3u;

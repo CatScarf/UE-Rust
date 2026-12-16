@@ -2579,9 +2579,13 @@ impl FCapture {
             }
         } else {
             desc["Desc"] = json!("FRDGBufferDesc");
+            if r.format == "FRayTracingInstanceDescriptor" {
+                desc["Name"] = json!("FRayTracingScene::InstanceBuffer");
+            }
             let stride = match r.format.as_str() {
                 "StructuredFloat4" | "StructuredUint4" => 16,
                 "StructuredUint2" => 8,
+                "FRayTracingInstanceDescriptor" => 64,
                 "FLumenPackedLight" => 144,
                 _ => 4,
             };

@@ -216,6 +216,8 @@ impl FDump {
             let mut bindings = inputs.to_vec();
             bindings.extend([
                 "Lumen.Cards",
+                "FRayTracingScene::InstanceBuffer",
+                "InlineRayTracingBindingData",
                 "Lumen.MeshCards",
                 "Lumen.PageTable",
                 "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
@@ -411,6 +413,30 @@ impl FDump {
                 FCopySource::Buffer(offset),
             )
             .map_err(|e| format!("Read immutable history input {name}: {e}"))
+    }
+
+    /// Read only the active segment headers and primitive records from the GPU-resident table.
+    pub(super) fn shader_records(
+        &mut self,
+        source: &ID3D12Resource,
+        count: u32,
+    ) -> Result<(), String> {
+        let Some(frame) = &mut self.0 else {
+            return Ok(());
+        };
+        let bytes = (count as usize)
+            .checked_mul(8)
+            .ok_or("Ray record size overflow")?;
+        frame
+            .copy(
+                source,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                FResource::new("InlineRayTracingBindingData", "StructuredUint2", [0, 0]),
+                bytes,
+                bytes,
+                FCopySource::Buffer(0),
+            )
+            .map_err(|e| format!("Read {count} inline shader records: {e}"))
     }
 
     /// Copy staged inputs in their post-upload state, including unchanged resident pages.

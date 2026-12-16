@@ -2270,7 +2270,7 @@ pub(super) struct FRadiosityTexelTraceParameters {
     pub page_data: u32,
     pub update_data: u32,
     pub card_tiles: u32,
-    pub probe_occlusion_strength: f32,
+    pub probe_occlusion: u32,
     pub physical_size: u32,
     pub sampling: u32,
     pub max_trace_distance: f32,
@@ -3127,7 +3127,7 @@ impl FSurfaceCacheAtlas {
         .map_err(|e| format!("Allocate radiosity layer {index} at {extent:?}: {e}"))
     }
 
-    /// Allocate visibility distances only when interpolation tests probe occlusion.
+    /// Allocate the distance plane for probe visibility or instrumented traversal.
     fn create_distances(
         device: &ID3D12Device,
         layout: rhi::FRHIRadiosityLayout,
@@ -3531,6 +3531,8 @@ impl FSurfaceCacheAtlas {
         }
         if command.stage == P::Trace {
             inputs.extend([
+                "FRayTracingScene::InstanceBuffer",
+                "InlineRayTracingBindingData",
                 "Lumen.MeshCards",
                 "Lumen.PageTable",
                 "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",

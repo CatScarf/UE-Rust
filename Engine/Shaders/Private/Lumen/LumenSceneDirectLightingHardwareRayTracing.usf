@@ -31,7 +31,7 @@ bool CardShadowOccluded(FLumenSurfaceCacheData receiver,FCardLightSample light)
             return true;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
+        uint index=LumenFaceIndex(query.CandidateInstanceID(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
         uint2 record=LumenTriangleMap[index];
         if(LumenMinimalRayAnyHitShader(record.x,true))
             query.CommitNonOpaqueTriangleHit();

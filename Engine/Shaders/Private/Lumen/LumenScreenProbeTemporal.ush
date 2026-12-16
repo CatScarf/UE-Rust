@@ -45,20 +45,6 @@ float3 LumenHistoryViewport(float2 uv,float depth)
 }
 
 #if UE_EXTERNAL_BRDF
-// Keep the allocated scene buffer distinct from its valid render rectangle.
-float4 LumenSceneBufferSize()
-{
-    float2 size=float2((PrimaryExtent+7u)&~7u);
-    return float4(size,rcp(size));
-}
-
-// Convert NDC to texture coordinates with the stored vertical and horizontal biases.
-float4 LumenSceneScreenScaleBias()
-{
-    float2 halfSize=0.5f*float2(PrimaryExtent)*LumenSceneBufferSize().zw;
-    return float4(halfSize.x,-halfSize.y,halfSize.y,halfSize.x);
-}
-
 // Sample aligned depth without reading padding from the dense scene plane.
 float LumenScenePointDepth(float2 uv,float level)
 {
@@ -69,6 +55,7 @@ float LumenScenePointDepth(float2 uv,float level)
 // Return the previous view's clip coordinates for an opaque point on the current screen.
 float3 ScreenHistoryPosition(float2 ndc,float2 uv,float deviceDepth)
 {
+    if(!HasPreviousProjection())return float3(ndc,deviceDepth);
     return LumenHistoryScreenPosition(ndc,deviceDepth);
 }
 
@@ -82,12 +69,18 @@ uint4 ScreenHistoryRecord(float2 uv)
 // Decode the reversed device depth retained alongside unexposed lighting.
 float ScreenHistoryDepth(float2 uv,float mip)
 {
+    if(!HasPreviousProjection())return LumenScenePointDepth(uv,mip);
     return asfloat(ScreenHistoryRecord(uv).z);
 }
 
 // Expand the previous scene's half-precision RGB before mounted color validation.
 float4 ScreenHistoryColor(float2 uv)
 {
+    if(!HasPreviousProjection())
+    {
+        uint2 pixel=min(uint2(saturate(uv)*LumenSceneBufferSize().xy),PrimaryExtent-1u);
+        return float4(SceneEmission.Load(int3(pixel,0)).rgb,1);
+    }
     uint2 packed=ScreenHistoryRecord(uv).xy;
     return float4(f16tof32(uint3(packed.x&65535u,packed.x>>16,packed.y&65535u)),1);
 }
@@ -99,6 +92,35 @@ float ReflectionHistoryNormalThreshold()
 }
 
 #include "/Engine/Generated/LumenScreenTracing.ush"
+
+// Project the exact receiver texel corner through the original screen ray bias function.
+float3 BiasedScreenRayOrigin(float2 primary,float depth,float3 normal,out float3 translated)
+{
+    float2 uv=primary*LumenSceneBufferSize().zw;
+    translated=LumenTranslatedPosition(uv,depth);
+    float3 start=translated;
+    ApplyScreenSpaceRayBias(start,normal,uv,depth);
+    return start;
+}
+
+// Validate a continuous hit before point sampling previous scene radiance.
+bool SampleLumenScreenHistory(uint2 tracePixel,float2 uv,float deviceZ,float thickness,out float3 lighting)
+{
+    lighting=0;
+    float4 scale=LumenSceneScreenScaleBias();
+    float2 screen=(uv-scale.wz)/scale.xy;
+    float3 previous=ScreenHistoryPosition(screen,uv,deviceZ);
+    float coverage=min(ComputeHitVignetteFromScreenPos(screen),ComputeHitVignetteFromScreenPos(previous.xy));
+    float noise=InterleavedGradientNoise(tracePixel+0.5,LumenViewFrameIndex()&7u);
+    if(coverage<noise)return false;
+    float2 previousUV=previous.xy*scale.xy+scale.wz;
+    float previousZ=ScreenHistoryDepth(previousUV,0);
+    if(!(abs(previousZ-previous.z)<thickness*lerp(0.5,2.0,noise)))return false;
+    float2 inverse=LumenSceneBufferSize().zw;
+    previousUV=clamp(previousUV,0.5*inverse,(float2(PrimaryExtent)-0.5)*inverse);
+    lighting=SampleScreenColor(previousUV).xyz;
+    return true;
+}
 #endif
 
 // Fade the outer fifth of either view before accepting a screen-space hit.
@@ -282,7 +304,7 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive,uint rayInfo)
     float surfaceSpeed=ProbePrimitiveSpeed(size,first,hitPrimitive);
     float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
     float difference=abs(receiverSpeed-surfaceSpeed)/max(depth,100.);
-    if(difference>0.005)
+    if(difference>ExposureDelta)
     {
         uint width=ProbeDirectionWidth();
         uint resolution=(2*width)>>((rayInfo>>12)&15u);

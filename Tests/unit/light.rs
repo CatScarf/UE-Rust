@@ -90,7 +90,7 @@ pub fn scalability() {
         [4., 0.4, 1000., 10_f32.to_radians(), 10., -2.]
     );
     let Ok(layer)=ue_core::config::FConfigFile::parse(
-        b"[SystemSettings]\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionMaxFrames=0\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionFraction=0.25\nr.Lumen.ScreenProbeGather.SpatialFilterMaxRadianceHitAngle=220\nr.Lumen.ScreenProbeGather.MaxRayIntensity=24\n"
+        b"[SystemSettings]\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionMaxFrames=0\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionFraction=0.25\nr.Lumen.ScreenProbeGather.SpatialFilterMaxRadianceHitAngle=220\nr.Lumen.ScreenProbeGather.MaxRayIntensity=24\nr.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.SkipFoliageHits=0\nr.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.FullResDepth=0\nr.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.MaxIterations=96\nr.Lumen.ScreenProbeGather.ScreenTraces.HZBTraversal.NumThicknessStepsToDetermineCertainty=7\nr.Lumen.ScreenProbeGather.Temporal.RelativeSpeedDifferenceToConsiderLightingMoving=0.02\n"
     ) else {panic!("Invalid spatial filter fixture")};
     let mut tuned = settings;
     assert!(tuned.apply_section(&layer, "SystemSettings").is_ok());
@@ -98,6 +98,20 @@ pub fn scalability() {
         tuned.gather.spatial_filter(),
         [0., 0.25, 1000., std::f32::consts::PI, 24., -2.]
     );
+    let defaults = gather.screen_tracing(true);
+    assert!(defaults.full_resolution && defaults.skip_foliage && defaults.enabled);
+    assert_eq!(defaults.certainty_steps, 0);
+    assert!(!gather.screen_tracing(false).enabled);
+    let trace = tuned.gather.screen_tracing(true);
+    assert!(!trace.full_resolution && !trace.skip_foliage);
+    assert_eq!((trace.certainty_steps, trace.iterations), (7, 96));
+    assert_eq!(trace.relative_speed, 0.02);
+    let Ok(sky)=ue_core::config::FConfigFile::parse(b"[SystemSettings]\nr.Lumen.SkylightPrefilterMipBias=17\nr.Lumen.SkylightLeaking.Roughness=0.625\nr.Lumen.SkylightLeaking.ReflectionAverageAlbedo=-1\nr.Lumen.HeightFogOnGI=1\n[Override]\nr.Lumen.HeightFog=0\n") else {panic!("Invalid Lumen sky settings")};
+    assert!(tuned.apply_section(&sky, "SystemSettings").is_ok());
+    assert_eq!(tuned.lumen_tracing.skylight(), [16., 0.625, 0.]);
+    assert!(tuned.lumen_tracing.sample_height_fog_on_gi());
+    assert!(tuned.apply_section(&sky, "Override").is_ok());
+    assert!(!tuned.lumen_tracing.sample_height_fog_on_gi());
     assert_eq!(gather.occlusion(0.25), [0.5, 1., 0.25, 0.7]);
     assert_eq!(
         gather.rough_specular(0.2).map(f32::from_bits),
@@ -208,6 +222,10 @@ pub fn film() {
             lumen_max_trace_distance: Some(4000.),
             lumen_reflection_quality: Some(0.25),
             lumen_reflections_screen_traces: Some(false),
+            lumen_final_gather_screen_traces: Some(false),
+            lumen_skylight_leaking: Some(0.4),
+            lumen_skylight_leaking_tint: Some([0.5, 0.25, 0., 1.]),
+            lumen_full_skylight_leaking_distance: Some(500.),
             ..Default::default()
         },
         ..Default::default()
@@ -225,6 +243,10 @@ pub fn film() {
     assert_eq!(view.histogram_log_max, 6.);
     assert_eq!(view.reflection_method, ue_engine::EReflectionMethod::Lumen);
     assert!(!view.lumen_reflections_screen_traces);
+    assert!(!view.lumen_final_gather_screen_traces);
+    assert_eq!(view.lumen_skylight_leaking, 0.2);
+    assert_eq!(view.lumen_skylight_leaking_tint, [0.75, 0.625, 0.5, 1.]);
+    assert_eq!(view.lumen_full_skylight_leaking_distance, 750.);
     assert_eq!(view.lumen_max_trace_distance, 12000.);
     assert!((view.lumen_max_roughness_to_trace_reflections - 0.6).abs() < 1e-6);
     volume.unbound = true;
@@ -402,7 +424,21 @@ pub fn component() {
 
 /// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
 pub fn dump_gpu() {
-    use render_core::dump_gpu::{FCaptureClock, pixel};
+    use render_core::dump_gpu::{FCaptureClock, FCaptureStability, pixel};
+    let Ok(mut stability) = FCaptureStability::parse("3,1,2,0.75") else {
+        panic!("Invalid presentation limits")
+    };
+    assert_eq!(stability.first_frame(7), Ok(4));
+    let mut frame = [0u8; 12];
+    for i in 0..3 {
+        frame[0] = i * 100;
+        frame[6] = i % 2;
+        frame[7] = i * 100;
+        assert!(stability.observe(&frame, [3, 1], [1, 0, 2, 1]).is_ok());
+    }
+    assert!(stability.ready());
+    frame[6] = 2;
+    assert!(stability.observe(&frame, [3, 1], [1, 0, 2, 1]).is_err());
     let Ok(layout) = render_core::hzb::FHZBLayout::new([1307, 706]) else {
         panic!("Cannot plan an odd-sized depth hierarchy")
     };

@@ -92,6 +92,7 @@ pub(super) fn parameters(
         scene_color_relative_depth_thickness: c.sample_scene_depth,
         scene_color_normal_threshold: c.sample_scene_normal.clamp(0., 180.).to_radians().cos(),
         relative_depth_thickness: c.relative_depth_thickness,
+        screen_minimum_occupancy: c.screen_minimum_occupancy,
         history_depth_thickness: c.history_depth_thickness,
         sampling_bias: c.sampling_bias,
         max_ray_intensity: c.max_ray_intensity.max(0.),

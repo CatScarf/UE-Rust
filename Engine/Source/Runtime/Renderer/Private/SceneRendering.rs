@@ -65,6 +65,8 @@ mod lumen_screen_probe_gather;
 pub mod lumen_sparse_span_array;
 #[path = "Lumen/LumenSurfaceCacheFeedback.rs"]
 pub mod lumen_surface_cache_feedback;
+#[path = "Lumen/LumenTracingUtils.rs"]
+mod lumen_tracing_utils;
 #[path = "PostProcess/PostProcessAA.rs"]
 pub mod post_process_aa;
 #[path = "PostProcess/PostProcessUpscale.rs"]
@@ -261,6 +263,7 @@ use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
 
 struct FViewInputs<'a, 'b> {
     surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
+    tracing: ue_engine::scalability::FLumenTracingSettings,
     view: &'a FSceneView,
     opaque: bool,
     clock: [f32; 2],
@@ -380,6 +383,7 @@ impl FSceneRenderer {
         timings: &mut FRenderTimings,
         FViewInputs {
             surface_cache,
+            tracing,
             view,
             opaque,
             clock,
@@ -553,6 +557,11 @@ impl FSceneRenderer {
             + 2 * lights.len();
         let local_mask_base = if light_masks.is_empty() { 0 } else { offset };
         offset += light_masks.row_count();
+        let sky_parameters = lumen_tracing_utils::FLumenCardTracingParameters::new(view, tracing);
+        let sky_parameters_base = offset;
+        if sh_rows > 0 {
+            offset += sky_parameters.row_count();
+        }
         let shadow_base = offset;
         let local_count = shadows.partition_point(|face| face.cascade.is_none());
         let (local_faces, cascades) = shadows.split_at(local_count);
@@ -754,11 +763,15 @@ impl FSceneRenderer {
                 secondary: second_light,
                 ambient,
                 light_factors: fog_lights,
+                tracing,
             }
             .upload(data);
         }
         if sh_rows > 0 {
             let mut capture = [0.; 9];
+            sky_parameters
+                .bind(&mut capture, sky_parameters_base)
+                .map_err(|e| format!("Bind Lumen card tracing uniforms: {e}"))?;
             if let Some((light, _)) = sky_light
                 && terms & 1 != 0
                 && atmosphere.is_some()
@@ -920,6 +933,9 @@ impl FSceneRenderer {
         }
         bins.upload(data);
         light_masks.upload(data);
+        if sh_rows > 0 {
+            sky_parameters.upload(data);
+        }
 
         for shadow in local_faces {
             let [x, y, resolution] = shadow.rect;
@@ -1238,6 +1254,7 @@ impl FSceneRenderer {
             &mut self.states[0],
             timings,
             FViewInputs {
+                tracing: self.quality.lumen_tracing,
                 surface_cache: self.quality.surface_cache,
                 view,
                 opaque: base_pass.is_some() && !deferred,
@@ -1315,6 +1332,7 @@ impl FSceneRenderer {
                 state,
                 timings,
                 FViewInputs {
+                    tracing: self.quality.lumen_tracing,
                     surface_cache: self.quality.surface_cache,
                     view: other,
                     opaque: pane.is_some(),
@@ -1442,7 +1460,10 @@ impl FSceneRenderer {
                     let [duration, pairs, radius, depth] = repair.unwrap_or_default();
                     let temporal = f32::from(u8::from(gather.temporal_ao()));
                     let clamp = f32::from(u8::from(gather.fast_clamp()));
+                    let trace =
+                        gather.screen_tracing(view.post_process.lumen_final_gather_screen_traces);
                     rhi::FRHIProbeFilter {
+                        screen_trace: lumen_screen_probe_gather::screen_trace_parameters(trace),
                         stochastic: self.quality.stochastic_interpolation,
 
                         history_fix: self.quality.history_fix && repair.is_some(),

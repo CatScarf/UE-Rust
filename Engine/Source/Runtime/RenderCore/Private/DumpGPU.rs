@@ -21,6 +21,167 @@ pub struct FMeteringParameters {
     pub compensation_transform: Option<(f32, [f32; 2])>,
 }
 
+/// Changes in the displayed viewport, in eight-bit channel units.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FFrameDelta {
+    pub mae: f64,
+    pub rmse: f64,
+    pub drift: [f64; 3],
+}
+
+impl FFrameDelta {
+    /// Compare packed presentation pixels while excluding alpha and editor chrome.
+    fn measure(a: &[[u8; 4]], b: &[[u8; 4]]) -> Self {
+        let mut absolute = 0u64;
+        let mut squared = 0u64;
+        let mut bias = [0i64; 3];
+        for (previous, current) in a.iter().zip(b) {
+            for (i, total) in bias.iter_mut().enumerate() {
+                let delta = i64::from(current[2 - i]) - i64::from(previous[2 - i]);
+                *total += delta;
+                absolute += delta.unsigned_abs();
+                squared += (delta * delta) as u64;
+            }
+        }
+        let pixels = a.len() as f64;
+        Self {
+            mae: absolute as f64 / (3. * pixels),
+            rmse: (squared as f64 / (3. * pixels)).sqrt(),
+            drift: bias.map(|sum| sum as f64 / pixels),
+        }
+    }
+
+    /// Require both local stability and bounded channel drift.
+    fn check(self, limits: [f64; 3]) -> Result<(), String> {
+        if self.mae > limits[0]
+            || self.rmse > limits[1]
+            || self.drift.iter().any(|v| v.abs() > limits[2])
+        {
+            return Err(format!("Unsettled viewport {self:?}, limits {limits:?}"));
+        }
+        Ok(())
+    }
+}
+
+/// Validate a terminal sequence of real presentations before starting a GPU capture.
+pub struct FCaptureStability {
+    frames: u64,
+    limits: [f64; 3],
+    extent: Option<([u32; 2], [u32; 4])>,
+    first: Vec<[u8; 4]>,
+    previous: Vec<[u8; 4]>,
+    scratch: Vec<[u8; 4]>,
+    samples: u64,
+}
+
+impl FCaptureStability {
+    /// Parse the preflight length and explicit MAE, RMS and per-channel drift budgets.
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let fields: Vec<_> = input.split(',').collect();
+        let [length, mae, rms, drift] = fields.as_slice() else {
+            return Err("Expected frames,mae,rmse,drift for GPU stability".into());
+        };
+        let frames = length
+            .parse::<u64>()
+            .map_err(|e| format!("Parse stability window: {e}"))?;
+        if frames < 2 {
+            return Err("Stability needs two or more presentations".into());
+        }
+        let mut limits = [0.; 3];
+        for (limit, raw) in limits.iter_mut().zip([mae, rms, drift]) {
+            *limit = raw
+                .parse::<f64>()
+                .map_err(|e| format!("Parse stability limit {raw}: {e}"))?;
+            if !limit.is_finite() || *limit < 0. {
+                return Err(format!("Invalid stability limit {raw}"));
+            }
+        }
+        Ok(Self {
+            frames,
+            limits,
+            extent: None,
+            first: Vec::new(),
+            previous: Vec::new(),
+            scratch: Vec::new(),
+            samples: 0,
+        })
+    }
+
+    /// Reserve a full validation window before the selected capture.
+    pub fn first_frame(&self, target: u64) -> Result<u64, String> {
+        target
+            .checked_sub(self.frames)
+            .filter(|&n| n > 0)
+            .ok_or_else(|| {
+                format!(
+                    "Capture frame {target} must follow {} validation frames",
+                    self.frames
+                )
+            })
+    }
+
+    /// Reject resized, truncated or empty readbacks before collecting a sample.
+    fn crop(&mut self, bytes: &[u8], size: [u32; 2], rect: [u32; 4]) -> Result<(), String> {
+        let [width, height] = size;
+        let [x, y, w, h] = rect;
+        if w == 0 || h == 0 || x > width || y > height || w > width - x || h > height - y {
+            return Err(format!("Invalid presentation region {rect:?} in {size:?}"));
+        }
+        if self.extent.is_some_and(|prev| prev != (size, rect)) {
+            return Err("Presentation region changed during GPU preflight".into());
+        }
+        let (pixels, tail) = bytes.as_chunks::<4>();
+        if !tail.is_empty() || pixels.len() as u64 != u64::from(width) * u64::from(height) {
+            return Err(format!(
+                "Unexpected presentation buffer of {} bytes for {size:?}",
+                bytes.len()
+            ));
+        }
+        self.extent = Some((size, rect));
+        self.scratch.clear();
+        for row in pixels
+            .chunks_exact(width as usize)
+            .skip(y as usize)
+            .take(h as usize)
+        {
+            self.scratch
+                .extend_from_slice(&row[x as usize..(x + w) as usize]);
+        }
+        Ok(())
+    }
+
+    /// Check temporal noise between neighbors and progressive drift from the first sample.
+    pub fn observe(
+        &mut self,
+        bytes: &[u8],
+        size: [u32; 2],
+        rect: [u32; 4],
+    ) -> Result<Option<(FFrameDelta, FFrameDelta)>, String> {
+        self.crop(bytes, size, rect)
+            .map_err(|e| format!("Extract stability sample: {e}"))?;
+        let measured = if self.samples == 0 {
+            self.first.clone_from(&self.scratch);
+            None
+        } else {
+            let step = FFrameDelta::measure(&self.previous, &self.scratch);
+            let span = FFrameDelta::measure(&self.first, &self.scratch);
+            step.check(self.limits)
+                .map_err(|e| format!("Consecutive frames: {e}"))?;
+            span.check(self.limits)
+                .map_err(|e| format!("Since initial frame: {e}"))?;
+            Some((step, span))
+        };
+        std::mem::swap(&mut self.previous, &mut self.scratch);
+        self.samples += 1;
+        Ok(measured)
+    }
+
+    /// Do not accept a partial preflight after an interrupted render loop.
+    pub fn ready(&self) -> bool {
+        self.samples == self.frames
+    }
+}
+
 /// Time source for deterministic GPU captures, independent of renderer wall time.
 pub struct FCaptureClock {
     times: Vec<f32>,

@@ -676,7 +676,7 @@ pub fn reflection_environment(
     group(
         &mut out,
         shared,
-        "float ComputeReflectionCaptureRoughnessFromMip(",
+        "half ComputeReflectionCaptureMipFromRoughness(",
         "// ReflectionStruct.",
     )
     .map_err(|e| format!("Link capture roughness: {e}"))?;
@@ -765,7 +765,7 @@ fn append_sky_lookup(out: &mut Vec<u8>, tracing: &str) -> Result<(), String> {
     for (key, value) in [
         (
             signature,
-            "float3 EvaluateSkyRadiance(float3 Direction, float PrefilterCubemapResolution, float3 SkyColor)",
+            "float3 EvaluateSkyRadiance(float3 Direction, float PrefilterCubemapResolution, float3 SkyColor, float SkylightPrefilterMipBias)",
         ),
         ("ReflectionStruct.SkyLightParameters.y", "1.0f"),
         (
@@ -923,16 +923,21 @@ pub fn lumen_reflection_sampling(
     let composite = FShaderDefinitions::parse(composite)
         .map_err(|e| format!("Index reflection combination: {e}"))?;
     let mut output = Vec::new();
+    output.extend_from_slice(b"\n#define MaxHalfFloat 65504.0f\n");
     common
         .append(
             &mut output,
             &[
                 ("GetScreenTileJitter", &["uint2"]),
+                ("GetMaxHitDistance", &[]),
+                ("PackRayTraceDistance", &["float", "bool"]),
+                ("UnpackRayTraceDistance", &["uint", "float", "bool"]),
                 ("EncodeRayDistance", &["float", "bool"]),
                 ("DecodeRayDistance", &["float", "bool"]),
             ],
         )
         .map_err(|e| format!("Link sample lattice and distance codec: {e}"))?;
+    output.extend_from_slice(b"\n#undef MaxHalfFloat\n");
     materials
         .append(
             &mut output,
@@ -1352,6 +1357,12 @@ pub fn lumen_screen_tracing(
             Some(&["Texture2D", "SamplerState", "float2"]),
         )
         .map_err(|e| format!("Link scene history point sample: {e}"))?;
+    let bias = tracing
+        .definition(
+            "ApplyScreenSpaceRayBias",
+            Some(&["float3", "float3", "float2", "float"]),
+        )
+        .map_err(|e| format!("Link screen ray origin bias: {e}"))?;
     let hit = tracing
         .definition(
             "SampleSceneColorAtHit",
@@ -1359,13 +1370,38 @@ pub fn lumen_screen_tracing(
         )
         .map_err(|e| format!("Link Lumen hit test: {e}"))?;
     let mut source = String::new();
-    for chunk in [vignette, sample, hit] {
+    let mut origin = std::str::from_utf8(bias)
+        .map_err(|e| format!("Decode screen bias function: {e}"))?
+        .to_owned();
+    for (from, to) in [
+        (
+            "View.ScreenPositionScaleBias.xy",
+            "LumenSceneScreenScaleBias().xy",
+        ),
+        (
+            "View.ScreenPositionScaleBias.wz",
+            "LumenSceneScreenScaleBias().wz",
+        ),
+    ] {
+        bind_shader_operand(&mut origin, from, to)
+            .map_err(|e| format!("Bind ray bias projection: {e}"))?;
+    }
+    for chunk in [vignette, sample, origin.as_bytes(), hit] {
         source.push_str(
             std::str::from_utf8(chunk).map_err(|e| format!("Decode screen-space function: {e}"))?,
         );
         source.push('\n');
     }
     for (from, to) in [
+        ("View.BufferSizeAndInvSize.zw", "LumenSceneBufferSize().zw"),
+        (
+            "GetScreenPositionForProjectionType(",
+            "LumenProjectedPosition(",
+        ),
+        (
+            "View.ScreenToTranslatedWorld",
+            "LumenScreenToTranslatedWorld()",
+        ),
         ("SafeSaturate(", "saturate("),
         ("Texture2D Texture, SamplerState Sampler, ", ""),
         (
@@ -2280,9 +2316,16 @@ pub fn lumen_hzb_tracing(common: &[u8], traversal: &[u8]) -> Result<Vec<u8>, Str
         }
         body = body.replace(name, replacement);
     }
-    output.extend_from_slice(b"\n#define HZB_TRACE_INCLUDE_FULL_RES_DEPTH 1\n#define HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH 0\n#define TERMINATE_ON_LOW_OCCUPANCY 0\n");
-    output.extend_from_slice(body.as_bytes());
-    output.extend_from_slice(b"\n#undef HZB_TRACE_INCLUDE_FULL_RES_DEPTH\n#undef HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH\n#undef TERMINATE_ON_LOW_OCCUPANCY\n");
+    // Both depth permutations use the same mounted traversal body.
+    for (entry, full) in [("TraceHZB", 1), ("TraceHZBHalfResolution", 0)] {
+        let defines = format!(
+            "\n#define HZB_TRACE_INCLUDE_FULL_RES_DEPTH {full}\n#define HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH 0\n#define TERMINATE_ON_LOW_OCCUPANCY UE_INLINE_RAY_TRACING\n"
+        );
+        output.extend_from_slice(defines.as_bytes());
+        let permutation = body.replacen("void TraceHZB(", &format!("void {entry}("), 1);
+        output.extend_from_slice(permutation.as_bytes());
+        output.extend_from_slice(b"\n#undef HZB_TRACE_INCLUDE_FULL_RES_DEPTH\n#undef HZB_TRACE_USE_BILINEAR_SAMPLED_DEPTH\n#undef TERMINATE_ON_LOW_OCCUPANCY\n");
+    }
     Ok(output)
 }
 

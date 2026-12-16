@@ -542,9 +542,24 @@ impl FReflectionPass {
             && self.parameters.is_some_and(|p| p.temporal)
     }
 
-    /// Reuse opaque scene color independently of the temporal denoiser permutation.
+    /// Choose the previous opaque input independently of denoiser moment validity.
     fn has_screen_input(&self) -> bool {
         self.use_screen_history && self.previous.is_valid()
+    }
+
+    /// Keep the stochastic frame number on views tracing against the current base pass.
+    fn screen_projection(&self) -> rhi::FRHIClipToPrevClip {
+        self.previous
+            .for_frame(self.has_screen_input(), self.previous.rows[3][3].to_bits())
+    }
+
+    /// Resolve the two input planes consumed by the mounted HZB and inline hit tests.
+    fn screen_inputs(&self) -> [&'static str; 2] {
+        if self.has_screen_input() {
+            ["PreviousSceneColor", "StochasticLighting.DepthHistory"]
+        } else {
+            ["Emissive", "SceneDepth"]
+        }
     }
 
     /// Preserve the last writable history while read-only views use the scratch plane.
@@ -672,10 +687,13 @@ impl FReflectionPass {
         // SAFETY: Each allocation covers the dispatch and the barrier orders trace writes before resolve reads.
         unsafe {
             list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
-            list.SetComputeRoot32BitConstants(12, 16, self.previous.rows.as_ptr().cast(), 0);
             let parameters = self
                 .parameters
                 .ok_or("Missing active reflection parameters")?;
+            let mut projection = self.screen_projection().rows;
+            projection[0][3] = f32::from_bits(parameters.screen_minimum_occupancy);
+            list.SetComputeRoot32BitConstants(12, 16, projection.as_ptr().cast(), 0);
+            let [trace_color, trace_depth] = self.screen_inputs();
             // Keep the trace threshold independent of sampling bias and denoiser history tests.
             list.SetComputeRoot32BitConstant(2, parameters.foliage_roughness.to_bits(), 0);
             let trace_controls = [
@@ -687,7 +705,9 @@ impl FReflectionPass {
             list.SetComputeRoot32BitConstants(14, 4, trace_controls.as_ptr().cast(), 0);
             list.SetComputeRoot32BitConstant(14, parameters.denoiser.smooth_bias.to_bits(), 8);
             list.SetPipelineState(&self.pipeline);
-            let lighting = if self.has_screen_input() {
+            let lighting = if self.has_screen_input()
+                || (inline.is_some() && parameters.world_trace_distance > 0.)
+            {
                 exposure_input
             } else {
                 radiance.GetGPUVirtualAddress()
@@ -699,8 +719,8 @@ impl FReflectionPass {
                 "Scene/Lumen/ReflectionTraceScreen",
                 &[
                     "PreviousEyeAdaptationBuffer",
-                    "PreviousSceneColor",
-                    "StochasticLighting.DepthHistory",
+                    trace_color,
+                    trace_depth,
                     "DeferredLighting",
                     "HZB",
                     "BlueNoiseVec2",
@@ -749,10 +769,8 @@ impl FReflectionPass {
                         2,
                     );
                     // The previous clip transform occupies xyz and the frame index occupies the last word.
-                    let mut previous = self.previous.rows;
-                    let distant = settings
-                        .distant_screen_trace
-                        .filter(|_| self.has_screen_input());
+                    let mut previous = self.screen_projection().rows;
+                    let distant = settings.distant_screen_trace;
                     previous[0][3] = distant.map_or(0., |p| p.start_distance);
                     previous[1][3] = distant.map_or(0., |p| p.max_trace_distance);
                     previous[2][3] = distant.map_or(0., |p| p.depth_threshold);
@@ -762,8 +780,7 @@ impl FReflectionPass {
                         distant.map_or(0, |p| p.step_offset_bias.to_bits()),
                         3,
                     );
-                    let sample_history = settings.sample_scene_color && self.has_screen_input();
-                    let depth_test = if sample_history {
+                    let depth_test = if settings.sample_scene_color {
                         settings.scene_color_relative_depth_thickness.to_bits()
                     } else {
                         0
@@ -784,8 +801,8 @@ impl FReflectionPass {
                         "ReflectionScreen",
                         "HZB",
                         "ReflectionScreenRayData",
-                        "PreviousSceneColor",
-                        "StochasticLighting.DepthHistory",
+                        trace_color,
+                        trace_depth,
                         "SceneDepth",
                         "PreviousEyeAdaptationBuffer",
                         "BlueNoiseVec2",
@@ -801,14 +818,9 @@ impl FReflectionPass {
                 );
                 list.Dispatch(x, y, 4);
                 if inline.is_some() {
-                    list.SetComputeRoot32BitConstants(
-                        12,
-                        16,
-                        self.previous.rows.as_ptr().cast(),
-                        0,
-                    );
                     list.SetComputeRootShaderResourceView(6, probe_input);
                 }
+                list.SetComputeRoot32BitConstants(12, 16, self.previous.rows.as_ptr().cast(), 0);
                 list.SetComputeRoot32BitConstant(14, 0, 11);
                 dump.end();
                 dump.buffer("ReflectionWorld", traces, "ReflectionTrace", extent)

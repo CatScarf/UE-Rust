@@ -10,13 +10,14 @@ use slate_rhi_renderer::FSlateRHIRenderer;
 use std::{env, path::PathBuf};
 use ue_engine::mesh::EMeshView;
 
-use render_core::dump_gpu::FCaptureClock;
+use render_core::dump_gpu::{FCaptureClock, FCaptureStability};
 
 #[derive(Default)]
 struct Options {
     dump_gpu: Option<PathBuf>,
     dump_frame: Option<std::num::NonZeroU64>,
     dump_step: Option<FCaptureClock>,
+    stability: Option<FCaptureStability>,
     capture: Option<PathBuf>,
     on_f9: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -37,6 +38,13 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dx12" => {}
+                "--dump-gpu-stability" if options.stability.is_none() => {
+                    let input = args.next().ok_or("Missing GPU stability window")?;
+                    options.stability = Some(
+                        FCaptureStability::parse(&input)
+                            .map_err(|e| format!("Configure GPU stability: {e}"))?,
+                    );
+                }
                 "--dump-gpu-timing" if options.dump_step.is_none() => {
                     let mut path =
                         PathBuf::from(args.next().ok_or("Missing GPU capture history path")?);
@@ -124,6 +132,14 @@ impl Options {
         }
         if options.dump_frame.is_some() && options.dump_gpu.is_none() {
             return Err("--dump-gpu-frame requires --dump-gpu".into());
+        }
+        if let Some(check) = &options.stability {
+            let target = options
+                .dump_frame
+                .ok_or("GPU stability requires a capture frame")?;
+            check
+                .first_frame(target.get())
+                .map_err(|e| format!("Schedule GPU preflight: {e}"))?;
         }
         if let Some(path) = &options.on_f9 {
             if options.exit_after_frame || options.capture.as_ref() == Some(path) {
@@ -490,6 +506,19 @@ impl<'w> EditorWindow<'w> {
         let warming = options
             .dump_frame
             .is_some_and(|n| self.presented_frames + 1 < n.get());
+        let checking = if let (Some(check), Some(target)) = (&options.stability, options.dump_frame)
+        {
+            let first = check
+                .first_frame(target.get())
+                .map_err(|e| format!("Resolve stability window: {e}"))?;
+            let current = self.presented_frames + 1;
+            if current == target.get() && !check.ready() {
+                return Err("Missing presentation stability samples".into());
+            }
+            current >= first && current <= target.get()
+        } else {
+            false
+        };
         if warming {
             self.scene
                 .backend
@@ -514,7 +543,7 @@ impl<'w> EditorWindow<'w> {
                 &self.editor.world,
                 (w, h),
                 ui,
-                !warming && options.capture.is_some(),
+                checking || (!warming && options.capture.is_some()),
                 &mut timings,
             )
             .map_err(|e| format!("Render failed: {e}"))?;
@@ -531,6 +560,38 @@ impl<'w> EditorWindow<'w> {
                 .record(start.elapsed(), timings.scene, render_time);
         }
         self.presented_frames += 1;
+        if checking {
+            let check = options
+                .stability
+                .as_mut()
+                .ok_or("Missing GPU stability state")?;
+            let view = views
+                .iter()
+                .find(|v| !v.parallel)
+                .ok_or("Missing primary stability view")?;
+            let rect = view.rect;
+            let area = [
+                rect.min.x as u32,
+                rect.min.y as u32,
+                rect.width() as u32,
+                rect.height() as u32,
+            ];
+            let pixels = result
+                .as_deref()
+                .ok_or("Missing presentation stability readback")?;
+            if let Some((step, span)) = check
+                .observe(pixels, [w, h], area)
+                .map_err(|e| format!("Validate frame {}: {e}", self.presented_frames))?
+            {
+                tracing::info!(
+                    frame = self.presented_frames,
+                    ?area,
+                    ?step,
+                    ?span,
+                    "GPU presentation stability"
+                );
+            }
+        }
         if warming {
             window
                 .invalidate()

@@ -951,9 +951,24 @@ impl FD3D12DynamicRHI {
                                             screen_history
                                                 .unwrap_or(scene.device.GetGPUVirtualAddress()),
                                         );
+                                        let trace = frame
+                                            .map(|f| f.probe_filter.screen_trace)
+                                            .unwrap_or_default();
+                                        let projection=screen_probe::FScreenProbeTraceScreenTexturesParameters::new(*rows, trace);
+                                        list.SetComputeRoot32BitConstants(
+                                            12,
+                                            16,
+                                            projection.bytes().as_ptr().cast(),
+                                            0,
+                                        );
                                         list.SetComputeRoot32BitConstant(
                                             14,
-                                            u32::from(screen_history.is_some()),
+                                            trace.relative_speed_threshold,
+                                            8,
+                                        );
+                                        list.SetComputeRoot32BitConstant(
+                                            14,
+                                            trace.for_history(screen_history.is_some()),
                                             11,
                                         );
                                         let primitives =
@@ -1011,6 +1026,18 @@ impl FD3D12DynamicRHI {
                                     );
                                     list.Dispatch(groups_x, groups_y, 1);
                                     if deferred.is_some() {
+                                        list.SetComputeRoot32BitConstants(
+                                            12,
+                                            16,
+                                            rows.as_ptr().cast(),
+                                            0,
+                                        );
+                                        list.SetComputeRoot32BitConstant(14, 0, 8);
+                                        list.SetComputeRoot32BitConstant(
+                                            14,
+                                            u32::from(screen_history.is_some()),
+                                            11,
+                                        );
                                         list.SetComputeRoot32BitConstant(14, 0, 10);
                                     }
                                     dump.end();

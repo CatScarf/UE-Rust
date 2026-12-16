@@ -15,6 +15,7 @@ pub(super) struct FFogView<'a> {
     pub secondary: Option<&'a UDirectionalLightComponent>,
     pub ambient: [f32; 3],
     pub light_factors: usize,
+    pub tracing: ue_engine::scalability::FLumenTracingSettings,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,11 +109,12 @@ impl FFogView<'_> {
     fn visibility(&self) -> u32 {
         let component = self.component;
         u32::from(component.render_in_main_pass)
-            | (u32::from(component.visible_in_reflections) << 1)
+            | (u32::from(component.visible_in_reflections && self.tracing.height_fog) << 1)
             | (u32::from(
                 component.visible_in_real_time_sky_captures && self.capture_height.is_some(),
             ) << 2)
             | (u32::from(component.visible_in_reflection_captures) << 3)
+            | (u32::from(self.tracing.sample_height_fog_on_gi()) << 4)
     }
 
     /// Pack the GPU parameters before the optional spherical harmonic coefficients.

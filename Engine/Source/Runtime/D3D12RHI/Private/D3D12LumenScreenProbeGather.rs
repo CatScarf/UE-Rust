@@ -1,6 +1,30 @@
 pub(super) const HEADER_WORDS: usize = 7;
 const SH_RECORDS: usize = 7;
 
+#[repr(C, align(16))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters)]
+pub(super) struct FScreenProbeTraceScreenTexturesParameters {
+    rows: [[f32; 4]; 4],
+}
+
+impl FScreenProbeTraceScreenTexturesParameters {
+    /// Populate the spare components of the clip transform for the trace dispatch only.
+    pub(super) fn new(
+        mut rows: [[f32; 4]; 4],
+        settings: rhi::FRHIScreenProbeTraceParameters,
+    ) -> Self {
+        rows[0][3] = f32::from_bits(settings.relative_depth_thickness);
+        rows[1][3] = f32::from_bits(settings.history_depth_test_relative_thickness);
+        rows[2][3] = f32::from_bits(settings.hair_bias);
+        Self { rows }
+    }
+
+    /// Expose the complete projection register block for root constant upload.
+    pub(super) fn bytes(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FScreenProbeAtlas {
     pub(super) tiles: [u32; 2],

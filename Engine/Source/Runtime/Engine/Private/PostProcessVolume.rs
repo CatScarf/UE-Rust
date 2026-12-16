@@ -312,8 +312,12 @@ pub struct FPostProcessOverrides {
     pub lumen_scene_lighting_quality: Option<f32>,
     pub lumen_scene_lighting_update_speed: Option<f32>,
     pub lumen_max_trace_distance: Option<f32>,
+    pub lumen_skylight_leaking: Option<f32>,
+    pub lumen_skylight_leaking_tint: Option<[f32; 4]>,
+    pub lumen_full_skylight_leaking_distance: Option<f32>,
     pub lumen_reflection_quality: Option<f32>,
     pub reflection_method: Option<crate::EReflectionMethod>,
+    pub lumen_final_gather_screen_traces: Option<bool>,
     pub lumen_reflections_screen_traces: Option<bool>,
     pub lumen_max_roughness_to_trace_reflections: Option<f32>,
     pub screen_space_reflection_intensity: Option<f32>,
@@ -409,6 +413,16 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if key == "LumenSkylightLeakingTint" {
+                values.lumen_skylight_leaking_tint = Some(
+                    value
+                        .map(|tag| Self::grading_vector(tag.data))
+                        .transpose()
+                        .map_err(|e| format!("Read skylight leaking tint: {e}"))?
+                        .unwrap_or(defaults.lumen_skylight_leaking_tint),
+                );
+                continue;
+            }
             if let Some(index) = Self::grading_index(key) {
                 values.color_grading[index] = Some(
                     value
@@ -488,6 +502,16 @@ impl FPostProcessOverrides {
                 values.reflection_method = Some(method);
                 continue;
             }
+            if key == "LumenFinalGatherScreenTraces" {
+                values.lumen_final_gather_screen_traces = Some(
+                    value
+                        .map(flag)
+                        .transpose()
+                        .map_err(|e| format!("Read final gather screen traces: {e}"))?
+                        .unwrap_or(defaults.lumen_final_gather_screen_traces),
+                );
+                continue;
+            }
             if key == "LumenReflectionsScreenTraces" {
                 values.lumen_reflections_screen_traces = Some(
                     value
@@ -531,6 +555,14 @@ impl FPostProcessOverrides {
                 "LumenSceneLightingUpdateSpeed" => (
                     &mut values.lumen_scene_lighting_update_speed,
                     defaults.lumen_scene_lighting_update_speed,
+                ),
+                "LumenSkylightLeaking" => (
+                    &mut values.lumen_skylight_leaking,
+                    defaults.lumen_skylight_leaking,
+                ),
+                "LumenFullSkylightLeakingDistance" => (
+                    &mut values.lumen_full_skylight_leaking_distance,
+                    defaults.lumen_full_skylight_leaking_distance,
                 ),
                 "LumenMaxTraceDistance" => (
                     &mut values.lumen_max_trace_distance,
@@ -663,6 +695,9 @@ impl FPostProcessOverrides {
         if let Some(method) = self.reflection_method {
             settings.reflection_method = method;
         }
+        if let Some(enabled) = self.lumen_final_gather_screen_traces {
+            settings.lumen_final_gather_screen_traces = enabled;
+        }
         if let Some(enabled) = self.lumen_reflections_screen_traces {
             settings.lumen_reflections_screen_traces = enabled;
         }
@@ -691,6 +726,14 @@ impl FPostProcessOverrides {
             (
                 &mut settings.lumen_max_trace_distance,
                 self.lumen_max_trace_distance,
+            ),
+            (
+                &mut settings.lumen_skylight_leaking,
+                self.lumen_skylight_leaking,
+            ),
+            (
+                &mut settings.lumen_full_skylight_leaking_distance,
+                self.lumen_full_skylight_leaking_distance,
             ),
             (
                 &mut settings.lumen_final_gather_quality,
@@ -777,6 +820,11 @@ impl FPostProcessOverrides {
             (&mut settings.expand_gamut, self.expand_gamut),
         ] {
             if let Some(value) = source {
+                *target += (value - *target) * weight;
+            }
+        }
+        if let Some(tint) = self.lumen_skylight_leaking_tint {
+            for (target, value) in settings.lumen_skylight_leaking_tint.iter_mut().zip(tint) {
                 *target += (value - *target) * weight;
             }
         }

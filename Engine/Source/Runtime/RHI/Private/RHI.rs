@@ -1150,6 +1150,7 @@ pub struct FRHIReflectionParameters {
     pub trace_factor: [u32; 2],
     pub temporal: bool,
     pub relative_depth_thickness: f32,
+    pub screen_minimum_occupancy: u32,
     pub history_depth_thickness: f32,
     pub sampling_bias: f32,
     pub max_ray_intensity: f32,
@@ -1266,7 +1267,24 @@ pub enum ERHIProbeResolution {
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct FRHIScreenProbeTraceParameters {
+    pub traversal: u32,
+    pub relative_depth_thickness: u32,
+    pub history_depth_test_relative_thickness: u32,
+    pub hair_bias: u32,
+    pub relative_speed_threshold: u32,
+}
+
+impl FRHIScreenProbeTraceParameters {
+    /// Preserve the membership of the screen pass when its input history is absent.
+    pub fn for_history(self, history_valid: bool) -> u32 {
+        if history_valid { self.traversal } else { 0 }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct FRHIProbeFilter {
+    pub screen_trace: FRHIScreenProbeTraceParameters,
     pub stochastic: bool,
     pub history_fix: bool,
     pub history_frames: u32,

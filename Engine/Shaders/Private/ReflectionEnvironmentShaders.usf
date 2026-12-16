@@ -11,7 +11,7 @@ SamplerState GlobalPointClampedSampler : register(s1);
 
 static const uint NumMips=8;
 static const int CubeFaceOffset=0;
-static const float SkylightPrefilterMipBias=1.0;
+
 static uint MipIndex;
 static int2 ValidDispatchCoord;
 static int FaceThreadGroupSize;
@@ -80,7 +80,7 @@ void FilterCS(uint3 id)
 }
 
 // Sample the smoke capture with the probe's angular footprint.
-float3 EvaluateSkyRadiance(float3 ray,float side,float3 tint)
+float3 EvaluateSkyRadiance(float3 ray,float side,float3 tint,float SkylightPrefilterMipBias)
 {
     float lod=clamp(NumMips-1-SkylightPrefilterMipBias-log2(max(side,0.00001)),0.,float(NumMips-1));
     return SourceCubemapTexture.SampleLevel(SharedSkyLightCubemapSampler,ray,lod).rgb*tint;
@@ -156,5 +156,43 @@ float3 CacheSkyRadiance(float3 ray,uint side)
     if(rows==0 || environment<9)return 0;
     uint sh=header+1+rows+environment-9;
     float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
-    return EvaluateSkyRadiance(ray,float(side),tint);
+    return EvaluateSkyRadiance(ray,float(side),tint,Scene[sh+8].w);
 }
+
+#if UE_EXTERNAL_BRDF
+// Resolve the optional view record only when a sky capture exists.
+uint SkyLeakingRecord(out float3 tint)
+{
+    tint=0;
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint rows=uint(Scene[header].z);
+    uint environment=uint(Scene[header].w);
+    if(rows==0 || environment<9)return 0;
+    uint sh=header+1+rows+environment-9;
+    tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
+    return uint(Scene[sh+7].w);
+}
+
+// Sample the specular sky chain using the view's leaking roughness.
+float3 ProbeSkyLeaking(float3 direction,float travel)
+{
+    float3 tint;
+    uint address=SkyLeakingRecord(tint);
+    if(address==0)return 0;
+    float4 response=Scene[address];
+    float level=ComputeReflectionCaptureMipFromRoughness(Scene[address+1].x,NumMips-1);
+    float3 sampleColor=SourceCubemapTexture.SampleLevel(SharedSkyLightCubemapSampler,direction,level).rgb;
+    return sampleColor*tint*response.rgb*saturate(travel*response.w);
+}
+
+// Approximate the secondary diffuse bounce with the sky irradiance at the hit normal.
+float3 ReflectedSkyLeaking(float3 normal)
+{
+    float3 tint;
+    uint address=SkyLeakingRecord(tint);
+    if(address==0)return 0;
+    float3 factor=tint*Scene[address].rgb*Scene[address+1].y;
+    if(!any(factor>0))return 0;
+    return GetSkySHDiffuse(normal)*factor;
+}
+#endif

@@ -187,6 +187,7 @@ struct FReflectionRay
 {
     float3 origin;
     float3 screenOrigin;
+    float3 translatedReceiver;
     float3 direction;
     float3 throughput;
     float weight;
@@ -234,8 +235,15 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     float3 position=Scene[0].xyz+ray.depth*axis;
     ray.origin=ShadowOrigin(position,n,ray.direction);
     ray.screenOrigin=ScreenRayOrigin(position,n,ray.depth);
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0)
+    {
+        float2 primary=min(coord+0.5,float2(PrimaryExtent)-1.0);
+        ray.screenOrigin=BiasedScreenRayOrigin(primary,ray.depth,n,ray.translatedReceiver);
+    }
+#endif
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-    ray.origin=position;
+    ray.origin=Scene[0].xyz+ray.translatedReceiver;
 #endif
     ray.throughput=EnvBRDF(f0,ray.roughness,saturate(dot(n,v)))*albedo.a;
     return ray;
@@ -302,12 +310,14 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
         float3 translated=(ray.Origin-Scene[0].xyz)+ray.Direction*distanceToHit;
         reusedSceneColor=SampleSceneColorAtHit(translated,result.geometryWorldNormal,pixel,asfloat(DeferredPassMode),radiance);
     }
-    if(!hit && PreviousRight.w>0 && HasPreviousProjection())
+    if(!hit && PreviousRight.w>0)
     {
         hit=ReflectionDistantScreenTrace(ray.Origin-Scene[0].xyz,ray.Direction,pixel,radiance);
         reusedSceneColor=hit;
     }
     if(!hit)radiance=ReflectionSkyMiss(header,ray.Direction);
+    if(result.hit && !reusedSceneColor && ProbeSpacing>0)
+        radiance+=ReflectedSkyLeaking(result.geometryWorldNormal);
     if(!reusedSceneColor && ((uint)Scene[header].w%9u)!=0)
     {
         uint fog=header+1+(uint)Scene[header].z;
@@ -331,19 +341,21 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
     float2 hitPixel;
     uint iterations=ReflectionTraceFlags&255;
 #if UE_EXTERNAL_BRDF
-    if(iterations>0 && ReflectionTraceDistance>0 && DeferredPassMode!=0 && HasPreviousProjection())
+    if(iterations>0 && ReflectionTraceDistance>0)
     {
-        FLumenScreenTrace screen=TraceLumenScreen(ray.screenOrigin,ray.direction,
-            ReflectionTraceDistance,iterations,ExposurePercentiles.x);
+        FLumenScreenTraceParameters settings=(FLumenScreenTraceParameters)0;
+        settings.iterations=iterations;
+        settings.thickness=ExposurePercentiles.x;
+        settings.fullResolution=true;
+        settings.minimumOccupancy=asuint(PreviousEye.w);
+        float limit=0;
+        bool useCache=false;
+        UnpackRayTraceDistance(PackRayTraceDistance(ReflectionTraceDistance,false),limit,useCache);
+        FLumenScreenTrace screen=TraceLumenScreen(ray.screenOrigin,ray.direction,limit,settings);
         if(!screen.started)return false;
-        float3 position=ray.screenOrigin;
-#if UE_INLINE_RAY_TRACING
-        position=ray.origin;
-#endif
         if(screen.hit)
         {
-            bool retained=ReadScreenHitAtDepth(tracePixel,screen.hitUVz.xy*ViewExtent,
-                ScreenLinearDepth(screen.tileZ),ExposurePercentiles.y,incoming);
+            bool retained=SampleLumenScreenHistory(tracePixel,screen.hitUVz.xy,screen.tileZ,ExposurePercentiles.y,incoming);
             if(!retained)
             {
                 screen.hit=false;
@@ -351,7 +363,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
                 incoming=0;
             }
         }
-        travel=LumenScreenDistance(position,screen.hitUVz,ReflectionTraceDistance,
+        travel=LumenScreenDistance(ray.translatedReceiver,screen.hitUVz,ReflectionTraceDistance,
             !screen.hit && !screen.uncertain);
         if(!screen.hit)return false;
         float maximum=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
@@ -537,11 +549,13 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
         float3 incoming;
         float distanceToHit;
         bool valid=TraceReflection(ray,id.xy,incoming,distanceToHit);
-        SceneOutput[2*area+index]=asuint(float2(ReflectionHitDistance(distanceToHit,valid),ray.weight>0?ray.depth:0));
+        float storedDistance=ReflectionHitDistance(distanceToHit,valid);
+        SceneOutput[2*area+index]=asuint(float2(storedDistance,ray.weight>0?ray.depth:0));
         uint2 encoded=EncodeSceneColor(ReflectionRadianceStorage(incoming));
         encoded.y|=valid?0x30000u:0;
         SceneOutput[index]=encoded;
-        pending=!valid && ray.weight>0 && ReflectionTraceDistance>0;
+        pending=!valid && ray.weight>0 && ReflectionTraceDistance>0
+            && ray.depth>0 && storedDistance<=ReflectionTraceDistance;
     }
     AppendReflectionRays(pending,index,direction,lane);
     GroupMemoryBarrierWithGroupSync();

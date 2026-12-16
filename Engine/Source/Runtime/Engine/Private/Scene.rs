@@ -86,6 +86,7 @@ pub struct FLumenReflectionSettings {
     pub distant_max_trace_distance: f32,
     pub distant_step_offset_bias: f32,
     pub screen_iterations: u32,
+    pub screen_minimum_occupancy: u32,
     pub relative_depth_thickness: f32,
     pub history_depth_thickness: f32,
     pub sample_scene_color: i32,
@@ -135,6 +136,7 @@ impl Default for FLumenReflectionSettings {
             distant_max_trace_distance: 200000.,
             distant_step_offset_bias: 0.,
             screen_iterations: 50,
+            screen_minimum_occupancy: 0,
             relative_depth_thickness: 0.005,
             history_depth_thickness: 0.005,
             sample_scene_color: 1,
@@ -205,6 +207,12 @@ impl FLumenReflectionSettings {
             "DistantScreenTraces.StepOffsetBias",
             self.distant_step_offset_bias,
         )?;
+        self.screen_minimum_occupancy = c
+            .integer(
+                "HierarchicalScreenTraces.MinimumOccupancy",
+                self.screen_minimum_occupancy as i32,
+            )?
+            .max(0) as u32;
         self.screen_iterations = c
             .integer(
                 "HierarchicalScreenTraces.MaxIterations",
@@ -340,8 +348,12 @@ pub struct FPostProcessSettings {
     pub lumen_scene_lighting_quality: f32,
     pub lumen_scene_lighting_update_speed: f32,
     pub lumen_max_trace_distance: f32,
+    pub lumen_skylight_leaking: f32,
+    pub lumen_skylight_leaking_tint: [f32; 4],
+    pub lumen_full_skylight_leaking_distance: f32,
     pub lumen_reflection_quality: f32,
     pub reflection_method: EReflectionMethod,
+    pub lumen_final_gather_screen_traces: bool,
     pub lumen_reflections_screen_traces: bool,
     pub lumen_max_roughness_to_trace_reflections: f32,
     pub screen_space_reflection_intensity: f32,
@@ -396,8 +408,12 @@ impl Default for FPostProcessSettings {
             lumen_scene_lighting_quality: 1.,
             lumen_scene_lighting_update_speed: 1.,
             lumen_max_trace_distance: 20000.,
+            lumen_skylight_leaking: 0.,
+            lumen_skylight_leaking_tint: [1.; 4],
+            lumen_full_skylight_leaking_distance: 1000.,
             lumen_reflection_quality: 1.,
             reflection_method: EReflectionMethod::default(),
+            lumen_final_gather_screen_traces: true,
             lumen_reflections_screen_traces: true,
             lumen_max_roughness_to_trace_reflections: 0.4,
             screen_space_reflection_intensity: 100.,

@@ -935,10 +935,75 @@ impl FVolumetricFogSettings {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FLumenTracingSettings {
+    prefilter_mip_bias: u32,
+    leaking_roughness: u32,
+    reflection_average_albedo: u32,
+    pub height_fog: bool,
+    pub height_fog_on_gi: bool,
+}
+
+impl Default for FLumenTracingSettings {
+    /// Initialize sky and fog controls before applying scalability and project layers.
+    fn default() -> Self {
+        Self {
+            prefilter_mip_bias: 1f32.to_bits(),
+            leaking_roughness: 0.3f32.to_bits(),
+            reflection_average_albedo: 0.25f32.to_bits(),
+            height_fog: true,
+            height_fog_on_gi: false,
+        }
+    }
+}
+
+impl FLumenTracingSettings {
+    /// Bind sky reflection controls without discarding the original values between layers.
+    pub fn skylight(self) -> [f32; 3] {
+        [
+            f32::from_bits(self.prefilter_mip_bias).clamp(0., 16.),
+            f32::from_bits(self.leaking_roughness),
+            f32::from_bits(self.reflection_average_albedo).max(0.),
+        ]
+    }
+
+    /// Resolve the independent global and diffuse fog switches at sampling time.
+    pub fn sample_height_fog_on_gi(self) -> bool {
+        self.height_fog && self.height_fog_on_gi
+    }
+
+    /// Accumulate view-independent Lumen controls in configuration precedence order.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let scalar = |name: &str, value: u32| {
+            FQualityLevels::scalar(config, section, name, value)
+                .map_err(|e| format!("Resolve {name}: {e}"))
+        };
+        let enabled = |name: &str, value: bool| {
+            FQualityLevels::number(config, section, name, value.into())
+                .map(|v| v > 0)
+                .map_err(|e| format!("Resolve {name}: {e}"))
+        };
+        Ok(Self {
+            prefilter_mip_bias: scalar(
+                "r.Lumen.SkylightPrefilterMipBias",
+                self.prefilter_mip_bias,
+            )?,
+            leaking_roughness: scalar("r.Lumen.SkylightLeaking.Roughness", self.leaking_roughness)?,
+            reflection_average_albedo: scalar(
+                "r.Lumen.SkylightLeaking.ReflectionAverageAlbedo",
+                self.reflection_average_albedo,
+            )?,
+            height_fog: enabled("r.Lumen.HeightFog", self.height_fog)?,
+            height_fog_on_gi: enabled("r.Lumen.HeightFogOnGI", self.height_fog_on_gi)?,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FQualityLevels {
     pub volumetric_fog: FVolumetricFogSettings,
     pub surface_cache: FSurfaceCacheSettings,
     pub hardware_ray_tracing: FLumenHardwareRayTracingSettings,
+    pub lumen_tracing: FLumenTracingSettings,
     pub keep_cached_probes: u32,
     pub radiance_cache_force_full_update: bool,
     pub temporary_atlas_downsample_factor: u32,
@@ -976,6 +1041,7 @@ impl Default for FQualityLevels {
             volumetric_fog: Default::default(),
             surface_cache: FSurfaceCacheSettings::default(),
             hardware_ray_tracing: Default::default(),
+            lumen_tracing: Default::default(),
             keep_cached_probes: 8,
             radiance_cache_force_full_update: false,
             temporary_atlas_downsample_factor: 6,
@@ -1008,9 +1074,37 @@ impl Default for FQualityLevels {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FScreenProbeTraceSettings {
+    pub enabled: bool,
+    pub full_resolution: bool,
+    pub skip_foliage: bool,
+    pub skip_hair: bool,
+    pub skip_unlit: bool,
+    pub iterations: u32,
+    pub certainty_steps: u32,
+    pub minimum_occupancy: u32,
+    pub thickness: f32,
+    pub history_thickness: f32,
+    pub hair_bias: f32,
+    pub relative_speed: f32,
+}
+
 /// Store the exact finite scalar values so a configuration change invalidates view histories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FScreenProbeGatherSettings {
+    screen_traces: bool,
+    trace_full_resolution: bool,
+    skip_foliage: bool,
+    skip_hair: bool,
+    skip_unlit: bool,
+    trace_iterations: u32,
+    trace_thickness: u32,
+    trace_history_thickness: u32,
+    trace_certainty_steps: u32,
+    trace_minimum_occupancy: u32,
+    trace_hair_bias: u32,
+    trace_relative_speed: u32,
     slices: u32,
     steps: u32,
     reject_fraction: u32,
@@ -1047,6 +1141,18 @@ impl Default for FScreenProbeGatherSettings {
     fn default() -> Self {
         Self {
             slices: 2,
+            screen_traces: true,
+            trace_full_resolution: true,
+            skip_foliage: true,
+            skip_hair: false,
+            skip_unlit: false,
+            trace_iterations: 50,
+            trace_thickness: 0.02f32.to_bits(),
+            trace_history_thickness: 0.005f32.to_bits(),
+            trace_certainty_steps: 4,
+            trace_minimum_occupancy: 0,
+            trace_hair_bias: 2f32.to_bits(),
+            trace_relative_speed: 0.005f32.to_bits(),
             steps: 3,
             reject_fraction: 0.3_f32.to_bits(),
             reject_power: 1_f32.to_bits(),
@@ -1158,7 +1264,57 @@ impl FScreenProbeGatherSettings {
             )?,
             spatial_hit_angle: scalar("SpatialFilterMaxRadianceHitAngle", self.spatial_hit_angle)?,
             ray_intensity: scalar("MaxRayIntensity", self.ray_intensity)?,
+            screen_traces: integer("ScreenTraces", u32::from(self.screen_traces))? != 0,
+            trace_full_resolution: integer(
+                "ScreenTraces.HZBTraversal.FullResDepth",
+                u32::from(self.trace_full_resolution),
+            )? != 0,
+            skip_foliage: integer(
+                "ScreenTraces.HZBTraversal.SkipFoliageHits",
+                u32::from(self.skip_foliage),
+            )? != 0,
+            skip_hair: integer(
+                "ScreenTraces.HZBTraversal.SkipHairHits",
+                u32::from(self.skip_hair),
+            )? != 0,
+            skip_unlit: integer(
+                "ScreenTraces.HZBTraversal.SkipUnlitHits",
+                u32::from(self.skip_unlit),
+            )? != 0,
+            trace_iterations: integer(
+                "ScreenTraces.HZBTraversal.MaxIterations",
+                self.trace_iterations,
+            )?,
+            trace_thickness: scalar(
+                "ScreenTraces.HZBTraversal.RelativeDepthThickness",
+                self.trace_thickness,
+            )?,
+            trace_history_thickness: scalar(
+                "ScreenTraces.HZBTraversal.HistoryDepthTestRelativeThickness",
+                self.trace_history_thickness,
+            )?,
+            trace_certainty_steps: integer(
+                "ScreenTraces.HZBTraversal.NumThicknessStepsToDetermineCertainty",
+                self.trace_certainty_steps,
+            )?,
+            trace_minimum_occupancy: integer(
+                "ScreenTraces.MinimumOccupancy",
+                self.trace_minimum_occupancy,
+            )?,
+            trace_hair_bias: scalar("ScreenTraces.HairBias", self.trace_hair_bias)?,
+            trace_relative_speed: scalar(
+                "Temporal.RelativeSpeedDifferenceToConsiderLightingMoving",
+                self.trace_relative_speed,
+            )?,
         };
+        if settings.trace_iterations > 4095
+            || settings.trace_certainty_steps > 255
+            || settings.trace_minimum_occupancy > 127
+        {
+            return Err(format!(
+                "Screen probe traversal limits exceed shader parameter capacity in [{section}]"
+            ));
+        }
         if settings.slices == 0
             || settings.steps == 0
             || f32::from_bits(settings.reject_fraction) <= 0.
@@ -1171,6 +1327,28 @@ impl FScreenProbeGatherSettings {
             ));
         }
         Ok(settings)
+    }
+
+    /// Resolve trace permutations independently from the availability of previous scene color.
+    pub fn screen_tracing(self, enabled: bool) -> FScreenProbeTraceSettings {
+        FScreenProbeTraceSettings {
+            enabled: self.screen_traces && enabled,
+            full_resolution: self.trace_full_resolution,
+            skip_foliage: self.skip_foliage,
+            skip_hair: self.skip_hair,
+            skip_unlit: self.skip_unlit,
+            iterations: self.trace_iterations,
+            certainty_steps: if self.skip_foliage {
+                0
+            } else {
+                self.trace_certainty_steps
+            },
+            minimum_occupancy: self.trace_minimum_occupancy,
+            thickness: f32::from_bits(self.trace_thickness),
+            history_thickness: f32::from_bits(self.trace_history_thickness),
+            hair_bias: f32::from_bits(self.trace_hair_bias),
+            relative_speed: f32::from_bits(self.trace_relative_speed),
+        }
     }
 
     /// Resolve trace composition and the three neighborhood passes in shader order.
@@ -1405,6 +1583,7 @@ impl FQualityLevels {
                 volumetric_fog: self.volumetric_fog,
                 surface_cache: self.surface_cache,
                 hardware_ray_tracing: self.hardware_ray_tracing,
+                lumen_tracing: self.lumen_tracing,
                 keep_cached_probes: self.keep_cached_probes,
                 radiance_cache_force_full_update: self.radiance_cache_force_full_update,
                 temporary_atlas_downsample_factor: self.temporary_atlas_downsample_factor,
@@ -1527,6 +1706,10 @@ impl FQualityLevels {
             self.radiance_cache_max_frames_accumulated,
         )
         .map_err(|e| format!("Read radiance cache history length: {e}"))?;
+        self.lumen_tracing = self
+            .lumen_tracing
+            .layered(config, section)
+            .map_err(|e| format!("Configure Lumen sky and fog: {e}"))?;
         self.hardware_ray_tracing = self
             .hardware_ray_tracing
             .layered(config, section)

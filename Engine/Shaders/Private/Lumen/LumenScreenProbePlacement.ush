@@ -2,6 +2,8 @@ static const float MinimumProbeInterpolationWeight=0.01;
 groupshared uint ProbeReceiverNormal;
 groupshared float ProbeReceiverDepth;
 groupshared uint ProbeBackfaceDiffuse;
+groupshared uint ProbeShadingModel;
+groupshared float2 ProbePrimaryPosition;
 
 // Encode the downsampled normal into the two UNORM channels consumed by tracing.
 uint PackReceiverNormal(float3 normal)
@@ -211,6 +213,8 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry,out float2 primary)
     ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
     ProbeRoughness=receiver.roughness;
     ProbeBackfaceDiffuse=receiver.backfaceDiffuse?1u:0u;
+    ProbeShadingModel=receiver.shadingModel;
+    ProbePrimaryPosition=primary;
     ReceiverId=receiver.primitive;
     return tile;
 }

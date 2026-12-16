@@ -3,6 +3,30 @@ use rhi::{FRHIBasePass, FRHIIndexedGeometry, FRHIMaterialShader, FRHIProbeHistor
 use std::sync::{Arc, Weak};
 use ue_engine::FSceneView;
 
+/// Select the HZB permutation and encode the dispatch controls without narrowing depth thresholds.
+pub(super) fn screen_trace_parameters(
+    settings: ue_engine::scalability::FScreenProbeTraceSettings,
+) -> rhi::FRHIScreenProbeTraceParameters {
+    let traversal = if settings.enabled && settings.iterations > 0 {
+        1 | (u32::from(settings.full_resolution) << 1)
+            | (u32::from(settings.skip_foliage) << 2)
+            | (u32::from(settings.skip_hair) << 3)
+            | (u32::from(settings.skip_unlit) << 4)
+            | (settings.iterations << 5)
+            | (settings.certainty_steps << 17)
+            | (settings.minimum_occupancy << 25)
+    } else {
+        0
+    };
+    rhi::FRHIScreenProbeTraceParameters {
+        traversal,
+        relative_depth_thickness: settings.thickness.to_bits(),
+        history_depth_test_relative_thickness: settings.history_thickness.to_bits(),
+        hair_bias: settings.hair_bias.to_bits(),
+        relative_speed_threshold: settings.relative_speed.to_bits(),
+    }
+}
+
 /// Fit the bordered directional atlas and its adaptive rows within the D3D12 texture limit.
 pub(super) fn resolution(
     view: &FSceneView,

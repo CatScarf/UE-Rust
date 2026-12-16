@@ -220,6 +220,26 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
         self.settings.captures_per_frame as usize * if self.settings.fast_camera { 2 } else { 1 }
     }
 
+    /// Bound page processing separately from request selection and primitive admission.
+    pub fn tile_capture_limit(&self) -> usize {
+        if self.settings.freeze {
+            0
+        } else if self.settings.recapture_every_frame {
+            i32::MAX as usize
+        } else {
+            self.captures_per_frame()
+        }
+    }
+
+    /// Test the component box without applying the per-instance projected-size threshold.
+    pub fn instance_range_visible(
+        &self,
+        info: &crate::lumen_scene::FLumenPrimitiveGroupCullingInfo,
+        origins: &[[f64; 3]],
+    ) -> bool {
+        info.distance_squared(origins) <= self.max_distance * self.max_distance
+    }
+
     /// Cull the primitive before asking the mesh card builder to resolve its faces.
     pub fn primitive_distance_squared(
         &self,
@@ -397,6 +417,7 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
 use crate::lumen_scene_card_capture::FCardPageRenderData;
 
 pub struct FLumenCardRenderer {
+    pub(super) settings: ue_engine::scalability::FSurfaceCacheSettings,
     origins: Vec<[f64; 3]>,
     pub(super) feedback: crate::lumen_surface_cache_feedback::FLumenSurfaceCacheFeedback,
     high_mips:
@@ -406,6 +427,8 @@ pub struct FLumenCardRenderer {
     captures_per_frame: usize,
     refresh_fraction: f32,
     pub(super) frame: u32,
+    pub(super) initial_capture: bool,
+    tile_capture_limit: usize,
     sharing: crate::lumen_scene::FLumenCardSharingInfoMap,
     pending: Vec<FSurfaceCacheRequest>,
     last_capture: ue_core::binary_heap::FBinaryHeap<u32>,
@@ -781,7 +804,10 @@ impl FLumenCardRenderer {
     fn begin_update(&mut self) {
         self.page_owners.consolidate();
         self.dirty_pages.clear();
-        self.frame = self.frame.wrapping_add(1).max(1);
+        self.initial_capture = false;
+        if !self.settings.update_frame_frozen() {
+            self.frame = self.frame.wrapping_add(1).max(1);
+        }
         self.pages.clear();
         self.capture_texels = 0;
     }
@@ -793,9 +819,23 @@ impl FLumenCardRenderer {
         origins: &[[f64; 3]],
         task: &FLumenSurfaceCacheUpdateMeshCardsTask,
     ) -> Result<(), String> {
+        self.settings = task.settings;
+        self.request_budget = task.settings.captures_per_frame as usize;
+        self.captures_per_frame = task.captures_per_frame();
+        self.tile_capture_limit = task.tile_capture_limit();
+        self.refresh_fraction = task.settings.capture_refresh_fraction();
+        self.capture_size = Self::capture_size(
+            self.atlas_size,
+            task.settings.capture_factor as f32,
+            task.max_resolution,
+        )
+        .map(|n| n * PHYSICAL_PAGE_SIZE);
         self.origins.clear();
         self.origins.extend_from_slice(origins);
         self.begin_update();
+        if self.tile_capture_limit == 0 {
+            return Ok(());
+        }
         self.update_surface_cache_mesh_cards(meshes, origins, task)
             .map_err(|e| format!("Update locked mip visibility: {e}"))?;
         self.capture_pending(meshes)
@@ -811,6 +851,9 @@ impl FLumenCardRenderer {
 
     /// Schedule pending locked pages before assigning spare capacity to recaptures.
     fn capture_pending(&mut self, meshes: &[FLumenMeshCards]) -> Result<(), String> {
+        if self.tile_capture_limit == 0 {
+            return Ok(());
+        }
         let cards: Vec<_> = meshes.iter().flat_map(|mesh| &mesh.cards).collect();
         if cards.len() != self.locked_mips.len() {
             return Err("Surface cache topology changed during capture".into());
@@ -873,7 +916,7 @@ impl FLumenCardRenderer {
                 self.lock(cards[request.card_index], request, temporary)
                     .map_err(|e| format!("Allocate surface mip: {e}"))?;
             }
-            if self.pages.len() + sparse.len() >= self.captures_per_frame {
+            if self.pages.len() + sparse.len() >= self.tile_capture_limit {
                 break;
             }
         }
@@ -1002,15 +1045,15 @@ impl FLumenCardRenderer {
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
         let fraction = self.refresh_fraction;
-        if fraction <= 0. || self.captures_per_frame == 0 {
+        if fraction <= 0. || self.tile_capture_limit == 0 {
             return Ok(());
         }
         let area = self.capture_size[0] * self.capture_size[1];
         let mut texels =
             ((area as f32 * fraction) as u32).max(PHYSICAL_PAGE_SIZE * PHYSICAL_PAGE_SIZE);
-        let count = ((self.captures_per_frame as f32 * fraction) as usize)
-            .clamp(1, self.captures_per_frame);
-        let remaining = self.captures_per_frame.saturating_sub(self.pages.len());
+        let count = ((self.tile_capture_limit as f32 * fraction) as usize)
+            .clamp(1, self.tile_capture_limit);
+        let remaining = self.tile_capture_limit.saturating_sub(self.pages.len());
         for _ in 0..count.min(remaining) {
             let Some((index, frame)) = self.last_capture.top() else {
                 break;
@@ -1087,8 +1130,11 @@ impl FLumenCardRenderer {
             origins: origins.to_vec(),
             high_mips: Default::default(),
             unlocked: Default::default(),
+            settings: task.settings,
             request_budget: task.settings.captures_per_frame as usize,
             captures_per_frame: task.captures_per_frame(),
+            tile_capture_limit: task.tile_capture_limit(),
+            initial_capture: true,
             refresh_fraction: task.settings.capture_refresh_fraction(),
             frame: 1,
             sharing: Default::default(),
@@ -1105,9 +1151,11 @@ impl FLumenCardRenderer {
             atlas_size,
             capture_size: size.map(|n| n * PHYSICAL_PAGE_SIZE),
         };
-        renderer
-            .allocate_pending(meshes, &cards, &mut temporary)
-            .map_err(|e| format!("Schedule initial card captures: {e}"))?;
+        if renderer.tile_capture_limit > 0 {
+            renderer
+                .allocate_pending(meshes, &cards, &mut temporary)
+                .map_err(|e| format!("Schedule initial card captures: {e}"))?;
+        }
         Ok(renderer)
     }
 
@@ -1124,7 +1172,7 @@ impl FLumenCardRenderer {
         let mut mip = loop {
             let candidate = FLumenSurfaceMipMap::new(card, level, 0)
                 .map_err(|e| format!("Card {card_index} level {level}: {e}"))?;
-            while !self.atlas.is_space_available(&candidate, false) {
+            while level == request.res_level && !self.atlas.is_space_available(&candidate, false) {
                 if !self
                     .evict_oldest_allocation(2)
                     .map_err(|e| format!("Make space for locked card {card_index}: {e}"))?
@@ -1151,7 +1199,9 @@ impl FLumenCardRenderer {
         });
         let copy = if invalidated {
             None
-        } else if previous.is_some_and(|old| level <= old.allocation_level) {
+        } else if self.settings.allow_downsample_from_self
+            && previous.is_some_and(|old| level <= old.allocation_level)
+        {
             Some((card_index, false))
         } else {
             self.sharing

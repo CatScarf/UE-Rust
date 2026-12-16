@@ -25,6 +25,7 @@ pub(crate) struct FAsyncCardRepresentationTask {
 }
 
 pub(crate) struct FMeshCardBuild {
+    component_end: bool,
     proxy: FPrimitiveSceneProxy,
     opaque_or_masked: bool,
     task: Arc<FAsyncCardRepresentationTask>,
@@ -195,7 +196,8 @@ impl FCardRepresentationAsyncQueue {
         }
         let resource = Arc::<str>::from(source.path.as_str());
         let mut first = source.range.start;
-        for pose in source.poses {
+        let mut poses = source.poses.into_iter().peekable();
+        while let Some(pose) = poses.next() {
             let range = first..first + count;
             let flags = Self::material_flags(
                 instance,
@@ -205,6 +207,7 @@ impl FCardRepresentationAsyncQueue {
             let task = self.task(&source.path, mesh, budget, flags);
             let opaque_or_masked = Self::is_opaque_or_masked(instance, &range);
             instance.card_build.push(FMeshCardBuild {
+                component_end: poses.peek().is_none(),
                 proxy: source.proxy,
                 resource: resource.clone(),
                 opaque_or_masked,
@@ -328,6 +331,18 @@ impl FStaticMeshInstance {
             .transform_by(source.transform)
             .scaled(source.proxy.bounds_scale);
         Some((source.proxy, bounds))
+    }
+
+    /// Keep source component spans intact after flattening sections into a shared draw.
+    pub fn mesh_card_components(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let mut offset = 0;
+        self.card_build
+            .split_inclusive(|source| source.component_end)
+            .map(move |sources| {
+                let first = offset;
+                offset += sources.len();
+                first..offset
+            })
     }
 
     /// Visit component-specific tracing flags in the same order as the card build ranges.

@@ -668,6 +668,7 @@ impl FSurfaceCorrespondence {
                 | "Lumen.SceneFinalLighting"
                 | "Lumen.Radiosity.NumFramesAccumulatedAtlas"
                 | "Lumen.Radiosity.TraceRadianceAtlas"
+                | "Lumen.Radiosity.TraceHitDistanceAtlas"
                 | "Lumen.Radiosity.FilteredTraceRadianceAtlas"
         )
     }
@@ -834,7 +835,9 @@ impl FCardSampleGrid {
         let extent = [surface.width, surface.height];
         let grid = match name {
             "Lumen.Radiosity.NumFramesAccumulatedAtlas" => Self { step: 8, lanes: 1 },
-            "Lumen.Radiosity.TraceRadianceAtlas" | "Lumen.Radiosity.FilteredTraceRadianceAtlas" => {
+            "Lumen.Radiosity.TraceHitDistanceAtlas"
+            | "Lumen.Radiosity.TraceRadianceAtlas"
+            | "Lumen.Radiosity.FilteredTraceRadianceAtlas" => {
                 let probes = frame
                     .radiosity_extent("Lumen.Radiosity.ProbeSHRedAtlas")
                     .map_err(|e| format!("Read probe grid for {name}: {e}"))?;
@@ -1925,7 +1928,9 @@ impl Frame {
         }
         if matches!(
             name,
-            "Lumen.Radiosity.FilteredTraceRadianceAtlas" | "Lumen.Radiosity.TraceRadianceAtlas"
+            "Lumen.Radiosity.TraceHitDistanceAtlas"
+                | "Lumen.Radiosity.FilteredTraceRadianceAtlas"
+                | "Lumen.Radiosity.TraceRadianceAtlas"
         ) && let Some(view) = field.as_mut()
         {
             let mask = self

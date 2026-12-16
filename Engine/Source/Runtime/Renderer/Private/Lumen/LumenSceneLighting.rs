@@ -8,8 +8,7 @@ use ue_engine::FSceneView;
 const CARD_TILE_SIZE: u32 = 8;
 const HISTOGRAM_SIZE: usize = 16;
 const GROUP_SIZE: usize = 64;
-const FIRST_CLIPMAP_EXTENT: f32 = 2500.;
-const FRUSTUM_DISTANCE: f32 = 500.;
+
 type Vector = [f32; 3];
 
 /// Compute an ordered three-component projection.
@@ -41,9 +40,8 @@ impl FPlane {
     }
 
     /// Reject an axis-aligned translated box beyond the priority margin.
-    fn near(&self, center: Vector, extent: Vector) -> bool {
-        dot(self.normal, center) + self.w
-            <= dot(self.normal.map(f32::abs), extent) + FRUSTUM_DISTANCE
+    fn near(&self, center: Vector, extent: Vector, margin: f32) -> bool {
+        dot(self.normal, center) + self.w <= dot(self.normal.map(f32::abs), extent) + margin
     }
 }
 
@@ -113,7 +111,13 @@ impl FCardPageBounds {
     }
 
     /// Weight the nearest oriented box distance and the union of padded frusta.
-    fn update_speed(&self, card: &FLumenCard, views: &[FLumenViewOrigin]) -> f32 {
+    fn update_speed(
+        &self,
+        card: &FLumenCard,
+        views: &[FLumenViewOrigin],
+        settings: ue_engine::scalability::FSurfaceCacheSettings,
+    ) -> f32 {
+        let margin = settings.lighting.frustum_distance();
         let axes = card.world_axes;
         let rows: [Vector; 3] = from_fn(|i| from_fn(|j| axes[j][i]));
         let world_extent = rows.map(|row| dot(row.map(f32::abs), self.extent));
@@ -128,12 +132,14 @@ impl FCardPageBounds {
             let translated = from_fn(|i| {
                 world_offset[i] + (card.world_origin[i] - f64::from(view.origin[i])) as f32
             });
-            near |= view
-                .planes
-                .iter()
-                .all(|plane| plane.near(translated, world_extent));
+            near |= margin >= 0.
+                && view
+                    .planes
+                    .iter()
+                    .all(|plane| plane.near(translated, world_extent, margin));
         }
-        let speed = (1. + (distance * FIRST_CLIPMAP_EXTENT.recip()).max(0.)).recip();
+        let speed =
+            (1. + (distance * settings.scene_view.clipmap_extent().recip()).max(0.)).recip();
         if near { 2. * speed } else { speed }
     }
 }
@@ -292,11 +298,12 @@ impl FLumenSceneLighting {
             if tiles == 0 {
                 continue;
             }
-            let speed = if renderer.prioritize_high_resolution(id) {
-                4.0
-            } else {
-                FCardPageBounds::new(card, page).update_speed(card, views)
-            };
+            let speed =
+                if renderer.settings.lighting.feedback && renderer.prioritize_high_resolution(id) {
+                    4.
+                } else {
+                    FCardPageBounds::new(card, page).update_speed(card, views, renderer.settings)
+                };
             let priorities = history.priorities(renderer.frame, speed);
             for (context, bucket) in self.contexts.iter_mut().zip(priorities) {
                 context.histogram[bucket] += tiles;
@@ -327,8 +334,20 @@ impl FLumenSceneLighting {
         if views.is_empty() || !speed.is_finite() {
             return Err("Invalid surface lighting view parameters".into());
         }
-        for (context, factor) in self.contexts.iter_mut().zip([32., 64.]) {
-            context.reset(renderer.atlas_size, factor, speed);
+        let lighting = renderer.settings.lighting;
+        let factors = [
+            lighting.direct_update_factor,
+            lighting.indirect_update_factor,
+        ];
+        for (context, factor) in self.contexts.iter_mut().zip(factors) {
+            if lighting.force_full_update {
+                context.reset(renderer.atlas_size, 1., 1.);
+            } else {
+                context.reset(renderer.atlas_size, factor as f32, speed);
+            }
+            if renderer.settings.freeze {
+                context.max_tiles = 0;
+            }
         }
         self.histogram(renderer, meshes, views)
             .map_err(|e| format!("Build Lumen page histogram: {e}"))?;
@@ -339,13 +358,15 @@ impl FLumenSceneLighting {
             if tiles == 0 {
                 continue;
             }
-            if !indirect_history_valid {
+            if !indirect_history_valid && !renderer.settings.update_frame_frozen() {
                 history.last[1] = 0;
             }
             let byte = self.packed[id / 4] >> (8 * (id % 4));
             for (channel, context) in self.contexts.iter_mut().enumerate() {
                 let bucket = (byte >> (4 * channel)) & 15;
-                if context.allocate(id as u32, bucket, tiles) {
+                if context.allocate(id as u32, bucket, tiles)
+                    && !renderer.settings.update_frame_frozen()
+                {
                     history.last[channel] = renderer.frame;
                     history.temporal[channel] = history.temporal[channel].wrapping_add(1);
                 }

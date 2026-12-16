@@ -785,6 +785,31 @@ fn append_sky_lookup(out: &mut Vec<u8>, tracing: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Guard both mounted history blocks without placing group barriers inside a branch.
+fn link_radiosity_history(source: &str) -> Result<String, String> {
+    const GUARD: &str = "#if TEMPORAL_ACCUMULATION";
+    let mut result = String::with_capacity(source.len());
+    let mut remaining = source;
+    for section in ["tile age", "radiance"] {
+        let (before, body) = remaining
+            .split_once(GUARD)
+            .ok_or_else(|| format!("Missing temporal {section} guard"))?;
+        let (guarded, after) = body
+            .split_once("#endif")
+            .ok_or_else(|| format!("Incomplete temporal {section} block"))?;
+        if guarded.contains("#if") || guarded.contains("GroupMemoryBarrier") {
+            return Err(format!("Unsupported temporal {section} control flow"));
+        }
+        result.push_str(before);
+        result.push_str("#if TEMPORAL_ACCUMULATION\nif(RadiosityTemporalEnabled){\n");
+        result.push_str(guarded);
+        result.push_str("\n}\n#endif");
+        remaining = after;
+    }
+    result.push_str(remaining);
+    Ok(result)
+}
+
 /// Assemble the active card filtering and interpolation permutations from the shader mount.
 pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String> {
     let common =
@@ -799,16 +824,27 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
         ),
         (
             "void UnswizzleRadiosityTileIndex(",
-            "float2 CosineSampleHemisphereInverseFast(",
-        ),
-        (
-            "#define PROBE_HEMISPHERE_HEMI_OCTAHEDRON",
             "float CalculateProbeVisibility(",
         ),
     ] {
         group(&mut output, common, start, end)
             .map_err(|e| format!("Resolve radiosity common block {start}: {e}"))?;
     }
+    let signature = "float CalculateProbeVisibility(";
+    let (_, tail) = common
+        .split_once(signature)
+        .ok_or("Missing probe visibility signature")?;
+    let (args, body) = tail
+        .split_once('{')
+        .ok_or("Missing probe visibility arguments")?;
+    let (body, _) = body
+        .split_once("\n}")
+        .ok_or("Incomplete probe visibility function")?;
+    output.extend_from_slice(signature.as_bytes());
+    output.extend_from_slice(args.as_bytes());
+    output.extend_from_slice(b"{\n    if(ProbeOcclusionStrength<=0)return 1.0f;\n");
+    output.extend_from_slice(body.as_bytes());
+    output.extend_from_slice(b"\n}\n");
     group(
         &mut output,
         kernels,
@@ -819,12 +855,28 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
     let spatial = compute_kernel(kernels, "LumenRadiositySpatialFilterProbeRadiance")
         .map_err(|e| format!("Load spatial filter: {e}"))?;
     output.extend_from_slice(spatial.as_bytes());
-    output.push(b'\n');
+    output.extend_from_slice(b"\n#undef FILTERING_KERNEL_SIZE\n#define FILTERING_KERNEL_SIZE 2\n");
+    output.extend_from_slice(
+        spatial
+            .replace(
+                "LumenRadiositySpatialFilterProbeRadiance",
+                "LumenRadiositySpatialFilterWide",
+            )
+            .as_bytes(),
+    );
+    output.extend_from_slice(b"\n#undef FILTERING_KERNEL_SIZE\n#define FILTERING_KERNEL_SIZE 1\n");
     let convert = compute_kernel(kernels, "LumenRadiosityConvertToSH")
         .map_err(|e| format!("Load SH projection: {e}"))?;
     if !convert.contains("TraceRadianceAtlas[") {
         return Err("Missing radiance source for SH projection".into());
     }
+    // Keep the native projection loop in each variant so the unfiltered route needs no copy.
+    output.extend_from_slice(
+        convert
+            .replace("LumenRadiosityConvertToSH", "LumenRadiosityConvertRawToSH")
+            .as_bytes(),
+    );
+    output.push(b'\n');
     output.extend_from_slice(
         convert
             .replace("TraceRadianceAtlas[", "FilteredTraceRadianceAtlas[")
@@ -844,6 +896,8 @@ pub fn lumen_radiosity(common: &[u8], kernels: &[u8]) -> Result<Vec<u8>, String>
     if !integrate.contains(tile) {
         return Err("Missing indirect page list for radiosity integration".into());
     }
+    let integrate =
+        link_radiosity_history(&integrate).map_err(|e| format!("Bind radiosity history: {e}"))?;
     output.extend_from_slice(
         integrate
             .replace(tile, "LoadIndirectTile(CardTileIndex)")

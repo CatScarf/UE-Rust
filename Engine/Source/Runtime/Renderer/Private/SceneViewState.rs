@@ -21,6 +21,8 @@ struct History {
 #[derive(Default)]
 pub struct FSceneViewState {
     frame_index: u32,
+    pub(crate) global_distance_field:
+        crate::global_distance_field::FGlobalDistanceFieldViewStateData,
     pub(crate) prev_frame_view_info: Option<FPreviousViewInfo>,
     pub(crate) surface_cache: Option<crate::lumen_mesh_cards::FLumenSceneFrameTemporaries>,
     pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,

@@ -3,6 +3,9 @@ Texture2D<float3> FilteredTraceRadianceAtlas : register(t36);
 Texture2D<float4> RadiosityProbeSHRedAtlas : register(t37);
 Texture2D<float4> RadiosityProbeSHGreenAtlas : register(t38);
 Texture2D<float4> RadiosityProbeSHBlueAtlas : register(t39);
+Texture2D<float> TraceHitDistanceAtlas : register(t51);
+RWTexture2D<float> RWTraceHitDistanceAtlas : register(u25);
+static float ProbeOcclusionStrength;
 
 RWTexture2D<float3> RWRadiosityAtlas : register(u6);
 RWTexture2D<unorm float> RWRadiosityNumFramesAccumulatedAtlas : register(u7);
@@ -21,10 +24,12 @@ static uint RadiosityTileSizeInProbes;
 static uint HemisphereProbeResolution;
 static uint NumTracesPerProbe;
 static uint2 RadiosityAtlasSize;
-static const int FixedJitterIndex=-1;
+static int FixedJitterIndex;
+static uint RadiosityFilterKernel;
+static bool RadiosityTemporalEnabled;
 static uint MaxFramesAccumulated;
 static const uint ViewIndex=0;
-static const float ProbePlaneWeightingDepthScale=-100.0;
+static float ProbePlaneWeightingDepthScale;
 
 // Decode the compact dispatch header without replacing the view's reflection constants.
 void BindRadiosityGrid()
@@ -39,7 +44,12 @@ void BindRadiosityGrid()
     CardTileSizeInProbes=uint(CARD_TILE_SIZE)>>ProbeSpacingInCardTexelsDivideShift;
     RadiosityTileSizeInProbes=CardTileSizeInProbes<=2?1:CardTileSizeInProbes;
     HemisphereProbeResolution=(PrimaryExtent.y>>2)&31;
-    MaxFramesAccumulated=ViewExtent.y;
+    MaxFramesAccumulated=MeterScene>>3;
+    ProbeOcclusionStrength=asfloat(ViewExtent.y);
+    FixedJitterIndex=asint(DeferredPassMode);
+    ProbePlaneWeightingDepthScale=ExposureDelta;
+    RadiosityFilterKernel=MeterScene&3u;
+    RadiosityTemporalEnabled=(MeterScene&4u)!=0;
     NumTracesPerProbe=HemisphereProbeResolution*HemisphereProbeResolution;
     RadiosityAtlasSize=uint2(Surface_PhysicalAtlasSize);
     DiffuseColorBoost=asfloat(IntegrateProbes);
@@ -75,6 +85,8 @@ FRadiosityTileData GetRadiosityTile(uint index)
 #define FILTERING_KERNEL_SIZE 1
 #define FILTERING_PLANE_WEIGHTING 1
 #define INTERPOLATION_PLANE_WEIGHTING 1
+#define FILTERING_PROBE_OCCLUSION 1
+#define INTERPOLATION_PROBE_OCCLUSION 1
 #ifndef TEMPORAL_ACCUMULATION
 #define TEMPORAL_ACCUMULATION 1
 #endif
@@ -111,7 +123,10 @@ void FilterRadiosityCS(uint3 id:SV_DispatchThreadID)
     BindRadiosityGrid();
     uint index=id.x+id.y*(65535u*64u);
     if(ActiveRadiosityProbe(index/NumTracesPerProbe))
-        LumenRadiositySpatialFilterProbeRadiance(index);
+    {
+        if(RadiosityFilterKernel==2)LumenRadiositySpatialFilterWide(index);
+        else LumenRadiositySpatialFilterProbeRadiance(index);
+    }
 }
 
 // Project each valid hemisphere onto two-band spherical harmonics.
@@ -121,7 +136,11 @@ void ConvertRadiosityCS(uint3 id:SV_DispatchThreadID)
 {
     BindRadiosityGrid();
     uint index=id.x+id.y*(65535u*64u);
-    if(ActiveRadiosityProbe(index))LumenRadiosityConvertToSH(index);
+    if(ActiveRadiosityProbe(index))
+    {
+        if(RadiosityFilterKernel==0)LumenRadiosityConvertRawToSH(index);
+        else LumenRadiosityConvertToSH(index);
+    }
 }
 
 // Assign the whole card tile to a single group for synchronized history updates.

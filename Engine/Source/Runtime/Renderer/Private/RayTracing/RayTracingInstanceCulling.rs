@@ -24,6 +24,24 @@ pub struct FRayTracingCullingParameters {
 
 impl FRayTracingCullingParameters {
     pub const CULLING_RADIUS: f32 = 30000.;
+    /// Resolve the console culling mode and primitive distance controls for this view.
+    pub fn from_settings(
+        view: &FSceneView,
+        settings: ue_engine::scalability::FLumenSceneViewSettings,
+    ) -> Self {
+        let mode = match settings.culling_mode {
+            0 => ECullingMode::Disabled,
+            1 => ECullingMode::BehindCameraByDistanceAndSolidAngle,
+            2 => ECullingMode::DistanceAndSolidAngle,
+            _ => ECullingMode::DistanceOrSolidAngle,
+        };
+        Self {
+            radius: settings.culling_radius(),
+            use_distance_to_box: settings.use_distance_to_box,
+            cull_min_draw_distance: settings.use_min_draw_distance,
+            ..Self::new(view, mode, settings.culling_angle())
+        }
+    }
 
     /// Initialize ray instance tests from the view before applying primitive visibility flags.
     pub fn new(view: &FSceneView, mode: ECullingMode, angle_degrees: f32) -> Self {

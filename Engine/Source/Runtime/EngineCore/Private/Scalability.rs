@@ -90,9 +90,277 @@ impl FEyeAdaptationSettings {
     }
 }
 
+/// Registered settings shared by ray tracing and Lumen card culling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FLumenSceneViewSettings {
+    pub num_clipmaps: u32,
+    pub fast_camera: bool,
+    pub update_view_origin: bool,
+    pub culling_mode: u32,
+    pub use_distance_to_box: bool,
+    pub use_min_draw_distance: bool,
+    clipmap_extent: u32,
+    velocity_decay: u32,
+    culling_radius: u32,
+    culling_angle: u32,
+}
+
+impl Default for FLumenSceneViewSettings {
+    /// Seed global field and ray tracing options before applying device profiles.
+    fn default() -> Self {
+        Self {
+            num_clipmaps: 4,
+            fast_camera: false,
+            update_view_origin: true,
+            culling_mode: 3,
+            use_distance_to_box: true,
+            use_min_draw_distance: true,
+            clipmap_extent: 2500f32.to_bits(),
+            velocity_decay: 0.7f32.to_bits(),
+            culling_radius: 30000f32.to_bits(),
+            culling_angle: 1f32.to_bits(),
+        }
+    }
+}
+
+impl FLumenSceneViewSettings {
+    /// Decode the radius of the innermost Lumen clipmap.
+    pub fn clipmap_extent(self) -> f32 {
+        f32::from_bits(self.clipmap_extent)
+    }
+
+    /// Decode the fraction of accumulated translation retained after one second.
+    pub fn velocity_decay(self) -> f32 {
+        f32::from_bits(self.velocity_decay)
+    }
+
+    /// Read the common near-field distance for hardware tracing and card captures.
+    pub fn culling_radius(self) -> f32 {
+        f32::from_bits(self.culling_radius)
+    }
+
+    /// Return the projected-radius threshold in degrees.
+    pub fn culling_angle(self) -> f32 {
+        f32::from_bits(self.culling_angle)
+    }
+
+    /// Apply view controls at the same precedence as surface cache settings.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let count = |name: &str, value: u32| {
+            FQualityLevels::number(config, section, name, value)
+                .map_err(|e| format!("Read view setting {name}: {e}"))
+        };
+        let flag = |name: &str, value: bool| count(name, u32::from(value)).map(|v| v != 0);
+        let scalar = |name: &str, value: u32| {
+            FQualityLevels::scalar(config, section, name, value)
+                .map_err(|e| format!("Read view scalar {name}: {e}"))
+        };
+        let result = Self {
+            num_clipmaps: count("r.AOGlobalDistanceField.NumClipmaps", self.num_clipmaps)?,
+            fast_camera: flag("r.AOGlobalDistanceField.FastCameraMode", self.fast_camera)?,
+            update_view_origin: flag("r.LumenScene.UpdateViewOrigin", self.update_view_origin)?,
+            culling_mode: count("r.RayTracing.Culling", self.culling_mode)?.min(3),
+            use_distance_to_box: flag(
+                "r.RayTracing.Culling.UseDistanceToBox",
+                self.use_distance_to_box,
+            )?,
+            use_min_draw_distance: flag(
+                "r.RayTracing.Culling.UseMinDrawDistance",
+                self.use_min_draw_distance,
+            )?,
+            clipmap_extent: scalar("r.LumenScene.GlobalSDF.ClipmapExtent", self.clipmap_extent)?,
+            velocity_decay: scalar(
+                "r.AOGlobalDistanceField.CameraPositionVelocityOffsetDecay",
+                self.velocity_decay,
+            )?,
+            culling_radius: scalar("r.RayTracing.Culling.Radius", self.culling_radius)?,
+            culling_angle: scalar("r.RayTracing.Culling.Angle", self.culling_angle)?,
+        };
+        if result.clipmap_extent() <= 0. || result.velocity_decay() < 0. {
+            return Err(format!(
+                "Invalid global distance field extent or velocity decay in [{section}]"
+            ));
+        }
+        Ok(result)
+    }
+}
+
+/// Lighting budgets and transport settings read at card update time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FLumenSceneLightingSettings {
+    pub direct_update_factor: u32,
+    pub indirect_update_factor: u32,
+    pub force_full_update: bool,
+    pub feedback: bool,
+    pub radiosity: bool,
+    pub probe_spacing: u32,
+    pub hemisphere_resolution: u32,
+    pub temporal: bool,
+    pub max_frames_accumulated: u32,
+    pub fixed_jitter_index: i32,
+    pub spatial_filter: bool,
+    pub kernel_size: u32,
+    pub plane_weighting: bool,
+    pub probe_occlusion: bool,
+    probe_occlusion_strength: u32,
+    frustum_distance: u32,
+    max_ray_intensity: u32,
+    ray_bias: u32,
+    normal_bias: u32,
+    plane_depth_scale: u32,
+}
+
+impl Default for FLumenSceneLightingSettings {
+    /// Start from the renderer defaults before scalability and project overrides.
+    fn default() -> Self {
+        Self {
+            direct_update_factor: 32,
+            indirect_update_factor: 64,
+            force_full_update: false,
+            feedback: true,
+            radiosity: true,
+            probe_spacing: 4,
+            hemisphere_resolution: 4,
+            temporal: true,
+            max_frames_accumulated: 4,
+            fixed_jitter_index: -1,
+            spatial_filter: true,
+            kernel_size: 1,
+            plane_weighting: true,
+            probe_occlusion: false,
+            probe_occlusion_strength: 0.5f32.to_bits(),
+            frustum_distance: 500f32.to_bits(),
+            max_ray_intensity: 40f32.to_bits(),
+            ray_bias: 0.1f32.to_bits(),
+            normal_bias: 0.1f32.to_bits(),
+            plane_depth_scale: (-100f32).to_bits(),
+        }
+    }
+}
+
+impl FLumenSceneLightingSettings {
+    /// Return the page priority margin with negative values disabling the frustum test.
+    pub fn frustum_distance(self) -> f32 {
+        f32::from_bits(self.frustum_distance)
+    }
+
+    /// Bound the radiance of a single ray in pre-exposed units.
+    pub fn max_ray_intensity(self) -> f32 {
+        f32::from_bits(self.max_ray_intensity).clamp(0., 1000000.)
+    }
+
+    /// Return the near distance and normal displacement for hardware radiosity.
+    pub fn trace_bias(self) -> [f32; 2] {
+        [self.ray_bias, self.normal_bias].map(f32::from_bits)
+    }
+
+    /// Return zero for the permutation that does not allocate hit-distance storage.
+    pub fn probe_occlusion_strength(self) -> f32 {
+        if self.probe_occlusion {
+            f32::from_bits(self.probe_occlusion_strength).clamp(0., 1.)
+        } else {
+            0.
+        }
+    }
+
+    /// A zero exponent admits every plane when rejection is disabled.
+    pub fn plane_depth_scale(self) -> f32 {
+        if self.plane_weighting {
+            f32::from_bits(self.plane_depth_scale)
+        } else {
+            0.
+        }
+    }
+
+    /// Resolve the spatial pass permutation before allocating its output.
+    pub fn filter_kernel(self) -> u32 {
+        if self.spatial_filter {
+            self.kernel_size.min(2)
+        } else {
+            0
+        }
+    }
+
+    /// Resolve the signed temporal override independently from unsigned quality counts.
+    fn jitter_index(self, config: &FConfigFile, section: &str) -> Result<i32, String> {
+        let key = "r.LumenScene.Radiosity.Temporal.FixedJitterIndex";
+        let values = config.values(section, key);
+        let Some(value) = values.last() else {
+            return Ok(self.fixed_jitter_index);
+        };
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .parse::<i32>()
+            .map_err(|e| format!("Read [{section}] {key}={value}: {e}"))
+    }
+
+    /// Merge lighting variables without dropping inherited quality values.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let count = |name: &str, previous: u32| {
+            let key = format!("r.LumenScene.{name}");
+            FQualityLevels::number(config, section, &key, previous)
+                .map_err(|e| format!("Load {key}: {e}"))
+        };
+        let flag = |name: &str, value: bool| count(name, u32::from(value)).map(|v| v != 0);
+        let scalar = |name: &str, previous: u32| {
+            let key = format!("r.LumenScene.{name}");
+            FQualityLevels::scalar(config, section, &key, previous)
+                .map_err(|e| format!("Load {key}: {e}"))
+        };
+        let settings = Self {
+            direct_update_factor: count("DirectLighting.UpdateFactor", self.direct_update_factor)?,
+            indirect_update_factor: count("Radiosity.UpdateFactor", self.indirect_update_factor)?,
+            force_full_update: flag("Lighting.ForceLightingUpdate", self.force_full_update)?,
+            feedback: flag("Lighting.Feedback", self.feedback)?,
+            frustum_distance: scalar(
+                "Lighting.MaxDistanceFromFrustumToPrioritize",
+                self.frustum_distance,
+            )?,
+            radiosity: flag("Radiosity", self.radiosity)?,
+            probe_spacing: count("Radiosity.ProbeSpacing", self.probe_spacing)?,
+            hemisphere_resolution: count(
+                "Radiosity.HemisphereProbeResolution",
+                self.hemisphere_resolution,
+            )?,
+            temporal: flag("Radiosity.Temporal", self.temporal)?,
+            max_frames_accumulated: count(
+                "Radiosity.Temporal.MaxFramesAccumulated",
+                self.max_frames_accumulated,
+            )?,
+            fixed_jitter_index: self
+                .jitter_index(config, section)
+                .map_err(|e| format!("Resolve radiosity jitter: {e}"))?,
+            spatial_filter: flag("Radiosity.SpatialFilterProbes", self.spatial_filter)?,
+            kernel_size: count("Radiosity.SpatialFilterProbes.KernelSize", self.kernel_size)?,
+            plane_weighting: flag("Radiosity.ProbePlaneWeighting", self.plane_weighting)?,
+            probe_occlusion: flag("Radiosity.ProbeOcclusion", self.probe_occlusion)?,
+            probe_occlusion_strength: scalar(
+                "Radiosity.ProbeOcclusionStrength",
+                self.probe_occlusion_strength,
+            )?,
+            plane_depth_scale: scalar(
+                "Radiosity.SpatialFilterProbes.PlaneWeightingDepthScale",
+                self.plane_depth_scale,
+            )?,
+            max_ray_intensity: scalar("Radiosity.MaxRayIntensity", self.max_ray_intensity)?,
+            ray_bias: scalar("Radiosity.HardwareRayTracing.Bias", self.ray_bias)?,
+            normal_bias: scalar("Radiosity.HardwareRayTracing.NormalBias", self.normal_bias)?,
+        };
+        if settings.temporal && settings.max_frames_accumulated == 0 {
+            return Err(format!("Invalid radiosity jitter period in [{section}]"));
+        }
+        Ok(settings)
+    }
+}
+
 /// Preserve floating-point scalability values as bits for exact view history comparisons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FSurfaceCacheSettings {
+    pub scene_view: FLumenSceneViewSettings,
+    pub lighting: FLumenSceneLightingSettings,
     pub compress: u32,
     pub atlas_size: u32,
     pub captures_per_frame: u32,
@@ -103,6 +371,10 @@ pub struct FSurfaceCacheSettings {
     pub ortho_min_resolution: u32,
     pub fast_camera: bool,
     pub allow_card_sharing: bool,
+    pub allow_downsample_from_self: bool,
+    pub recapture_every_frame: bool,
+    pub freeze: bool,
+    pub freeze_update_frame: bool,
     capture_refresh_fraction: u32,
     texel_density_scale: u32,
     max_texel_density: u32,
@@ -115,6 +387,8 @@ impl Default for FSurfaceCacheSettings {
     /// Start from the registered values before loading scalability and project overrides.
     fn default() -> Self {
         Self {
+            scene_view: FLumenSceneViewSettings::default(),
+            lighting: FLumenSceneLightingSettings::default(),
             compress: 1,
             atlas_size: 4096,
             captures_per_frame: 300,
@@ -125,6 +399,10 @@ impl Default for FSurfaceCacheSettings {
             ortho_min_resolution: 1,
             fast_camera: false,
             allow_card_sharing: true,
+            allow_downsample_from_self: true,
+            recapture_every_frame: false,
+            freeze: false,
+            freeze_update_frame: false,
             capture_refresh_fraction: 0.125f32.to_bits(),
             texel_density_scale: 100f32.to_bits(),
             max_texel_density: 0.2f32.to_bits(),
@@ -136,6 +414,20 @@ impl Default for FSurfaceCacheSettings {
 }
 
 impl FSurfaceCacheSettings {
+    /// Hold both the frame clock and per-page timestamps under either freeze mode.
+    pub fn update_frame_frozen(self) -> bool {
+        self.freeze || self.freeze_update_frame
+    }
+
+    /// Retain physical pages until their address space or sharing policy changes.
+    pub fn retains_pages(self, next: Self) -> bool {
+        !next.recapture_every_frame
+            && self.compress == next.compress
+            && self.atlas_size == next.atlas_size
+            && self.allow_card_sharing == next.allow_card_sharing
+            && self.allow_downsample_from_self == next.allow_downsample_from_self
+    }
+
     /// Initialize a capture policy without loading a project or scalability group.
     pub fn for_camera(fast_camera: bool) -> Self {
         Self {
@@ -204,6 +496,14 @@ impl FSurfaceCacheSettings {
         Ok(Self {
             fast_camera,
             ortho_min_resolution,
+            lighting: self
+                .lighting
+                .layered(config, section)
+                .map_err(|e| format!("Resolve surface cache lighting: {e}"))?,
+            scene_view: self
+                .scene_view
+                .layered(config, section)
+                .map_err(|e| format!("Load Lumen view settings: {e}"))?,
             compress: count("Compress", self.compress)?,
             atlas_size: count("AtlasSize", self.atlas_size)?,
             captures_per_frame: count("CardCapturesPerFrame", self.captures_per_frame)?,
@@ -212,6 +512,17 @@ impl FSurfaceCacheSettings {
             card_min_resolution: count("CardMinResolution", self.card_min_resolution)?,
             card_max_resolution: count("CardMaxResolution", self.card_max_resolution)?,
             allow_card_sharing: count("AllowCardSharing", u32::from(self.allow_card_sharing))? != 0,
+            allow_downsample_from_self: count(
+                "AllowCardDownsampleFromSelf",
+                u32::from(self.allow_downsample_from_self),
+            )? != 0,
+            recapture_every_frame: count(
+                "RecaptureEveryFrame",
+                u32::from(self.recapture_every_frame),
+            )? != 0,
+            freeze: count("Freeze", u32::from(self.freeze))? != 0,
+            freeze_update_frame: count("FreezeUpdateFrame", u32::from(self.freeze_update_frame))?
+                != 0,
             capture_refresh_fraction: scalar(
                 "CardCaptureRefreshFraction",
                 self.capture_refresh_fraction,

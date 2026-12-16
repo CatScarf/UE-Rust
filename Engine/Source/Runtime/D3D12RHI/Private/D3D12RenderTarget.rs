@@ -26,6 +26,7 @@ pub(super) struct FSceneTextures {
     rtv_stride: usize,
     srv_stride: u64,
     surface_cache: Option<[ID3D12Resource; 13]>,
+    radiosity_hit_distance: Option<ID3D12Resource>,
     compressed_surface_cache: bool,
 }
 
@@ -237,7 +238,7 @@ impl FSkyLightCapture {
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::DISPLAY_SLOT + 8;
+    const BASE: u32 = FSceneTextures::RADIOSITY_HIT_SLOT + 2;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -360,6 +361,7 @@ impl FSkyLightCapture {
 impl FSceneTextures {
     const GRADING_SLOT: u32 = 55;
     const DISPLAY_SLOT: u32 = Self::GRADING_SLOT + 2;
+    const RADIOSITY_HIT_SLOT: u32 = Self::DISPLAY_SLOT + 8;
 
     /// Publish compute output and shader inputs in the shared deferred descriptor heap.
     fn init_display_views(&self, device: &ID3D12Device) {
@@ -932,6 +934,7 @@ impl FSceneTextures {
                 .map_err(|e| format!("Create scene sky targets: {e}"))?,
             shadow: None,
             surface_cache: None,
+            radiosity_hit_distance: None,
             compressed_surface_cache: false,
             color,
             images,
@@ -1087,6 +1090,7 @@ impl FSceneTextures {
         atlas: Option<&FSurfaceCacheAtlas>,
     ) {
         self.surface_cache = atlas.map(|a| a.images.clone());
+        self.radiosity_hit_distance = atlas.and_then(|a| a.hit_distance.clone());
         self.compressed_surface_cache = atlas.is_some_and(FSurfaceCacheAtlas::is_compressed);
         #[allow(unsafe_code)]
         // SAFETY: The deferred heap retains the complete atlas set, including null views for empty scenes.
@@ -1182,6 +1186,20 @@ impl FSceneTextures {
                 None,
                 Some(&view),
                 history,
+            );
+            let mut hit = self.srv.GetCPUDescriptorHandleForHeapStart();
+            hit.ptr += Self::RADIOSITY_HIT_SLOT as usize * self.srv_stride as usize;
+            let mut read = Self::depth_view();
+            read.Format = DXGI_FORMAT_R16_FLOAT;
+            device.CreateShaderResourceView(self.radiosity_hit_distance.as_ref(), Some(&read), hit);
+            hit.ptr += self.srv_stride as usize;
+            let mut write = uav;
+            write.Format = DXGI_FORMAT_R16_FLOAT;
+            device.CreateUnorderedAccessView(
+                self.radiosity_hit_distance.as_ref(),
+                None,
+                Some(&write),
+                hit,
             );
         }
     }
@@ -1543,6 +1561,9 @@ impl FSceneTextures {
         };
         if let Some(shadow) = &self.shadow {
             shadow.transition(list, read)
+        }
+        if let Some(hit) = &self.radiosity_hit_distance {
+            FD3D12DynamicRHI::transition(list, hit, before, after);
         }
         if let Some(layers) = &self.surface_cache {
             for (index, layer) in layers.iter().enumerate() {
@@ -3026,6 +3047,7 @@ pub(super) struct FSurfaceCacheAtlas {
     pub(super) radiosity: rhi::FRHIRadiosityParameters,
     pub(super) size: [u32; 2],
     images: [ID3D12Resource; 13],
+    hit_distance: Option<ID3D12Resource>,
     rtv: ID3D12DescriptorHeap,
     stride: usize,
 }
@@ -3143,9 +3165,25 @@ impl FSurfaceCacheAtlas {
             layer(5)?,
             layer(6)?,
         ];
+        let hit_distance = if radiosity.needs_hit_distance() {
+            Some(
+                FSceneTextures::create_image(
+                    device,
+                    layout.rays,
+                    DXGI_FORMAT_R16_FLOAT,
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                        | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+                .map_err(|e| {
+                    format!("Allocate radiosity hit distances at {:?}: {e}", layout.rays)
+                })?,
+            )
+        } else {
+            None
+        };
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            NumDescriptors: images.len() as u32,
+            NumDescriptors: images.len() as u32 + u32::from(hit_distance.is_some()),
             Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
             NodeMask: 0,
         };
@@ -3157,7 +3195,7 @@ impl FSurfaceCacheAtlas {
                 .map_err(|e| format!("Create physical card targets: {e}"))?;
             let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
             let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
-            for (index, image) in images.iter().enumerate() {
+            for (index, image) in images.iter().chain(hit_distance.iter()).enumerate() {
                 if !compressed || !(1..=3).contains(&index) {
                     device.CreateRenderTargetView(image, None, slot);
                 }
@@ -3169,6 +3207,7 @@ impl FSurfaceCacheAtlas {
             .map_err(|e| format!("Create card light queues: {e}"))?;
         let dispatch = FCardRadiosityDispatch::new(device, layout)
             .map_err(|e| format!("Create radiosity work queue: {e}"))?;
+
         Ok(Self {
             compression,
             shadow: FCardTileShadowAtlas::new(device, size)
@@ -3176,6 +3215,7 @@ impl FSurfaceCacheAtlas {
             size,
             radiosity,
             images,
+            hit_distance,
             direct,
             dispatch,
             rtv,
@@ -3207,6 +3247,15 @@ impl FSurfaceCacheAtlas {
             list.SetGraphicsRoot32BitConstants(2, 7, constants.as_ptr().cast(), 0);
             FCardCopyPipeline::set_viewport(list, [w, h]);
             let mut target = self.rtv.GetCPUDescriptorHandleForHeapStart();
+            if clear && self.hit_distance.is_some() {
+                let mut hit = target;
+                hit.ptr += self.images.len() * self.stride;
+                list.ClearRenderTargetView(
+                    hit,
+                    &[self.radiosity.max_trace_distance.min(65504.); 4],
+                    None,
+                );
+            }
             for (layer, state) in pipeline.layers.iter().enumerate() {
                 if self.is_compressed() && layer != 0 {
                     target.ptr += self.stride;
@@ -3354,7 +3403,11 @@ impl FSurfaceCacheAtlas {
             (
                 "LumenScene/Radiosity/ConvertToSH",
                 &[
-                    "Lumen.Radiosity.FilteredTraceRadianceAtlas",
+                    if self.radiosity.filter_kernel == 0 {
+                        "Lumen.Radiosity.TraceRadianceAtlas"
+                    } else {
+                        "Lumen.Radiosity.FilteredTraceRadianceAtlas"
+                    },
                     "Lumen.SurfaceCache.Normal",
                 ][..],
                 &[
@@ -3383,12 +3436,37 @@ impl FSurfaceCacheAtlas {
             ),
         ];
         for (pipeline, (name, inputs, outputs, slot)) in pipelines.iter().zip(stages) {
+            if slot == 0 && self.radiosity.filter_kernel == 0 {
+                continue;
+            }
+            const HIT: &str = "Lumen.Radiosity.TraceHitDistanceAtlas";
+            let trace_hit = self.hit_distance.as_ref().filter(|_| slot == 3);
+            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             if tiles != 0 {
-                dump.begin(name, inputs);
+                if self.hit_distance.is_some() && matches!(slot, 0 | 4) && dump.active() {
+                    let mut sources = inputs.to_vec();
+                    sources.push(HIT);
+                    dump.begin(name, &sources);
+                } else {
+                    dump.begin(name, inputs);
+                }
                 self.transition_radiosity(list, outputs, true);
+                if let Some(hit) = trace_hit {
+                    FD3D12DynamicRHI::transition(list, hit, read, write);
+                }
                 self.dispatch.execute(list, pipeline, slot);
+                if let Some(hit) = trace_hit {
+                    FD3D12DynamicRHI::transition(list, hit, write, read);
+                }
                 self.transition_radiosity(list, outputs, false);
                 dump.end();
+            }
+            if let Some(hit) = trace_hit
+                && tiles != 0
+            {
+                dump.texture(HIT, hit, read)
+                    .map_err(|e| format!("Capture radiosity hit distance: {e}"))?;
             }
             for &(index, label) in outputs {
                 dump.texture(

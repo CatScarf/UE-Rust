@@ -42,6 +42,12 @@ r.LumenScene.SurfaceCache.CardMaxResolution=256
 r.LumenScene.SurfaceCache.CardCapturesPerFrame=1
 r.LumenScene.SurfaceCache.CardCaptureRefreshFraction=0
 r.LumenScene.SurfaceCache.Compress=2
+r.LumenScene.SurfaceCache.AllowCardDownsampleFromSelf=0
+r.LumenScene.Radiosity.ProbeOcclusion=1
+r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
+r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
+r.LumenScene.Radiosity.SpatialFilterProbes=1
+r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
 ",
     )
     .map_err(|e| format!("Parse surface quality settings: {e}"))?;
@@ -58,6 +64,17 @@ r.LumenScene.SurfaceCache.Compress=2
             quality.surface_cache,
         );
     assert_eq!(task.captures_per_frame(), 1);
+    let settings = quality.surface_cache;
+    assert!(!settings.allow_downsample_from_self);
+    assert_eq!(settings.lighting.filter_kernel(), 2);
+    assert_eq!(settings.lighting.fixed_jitter_index, -1);
+    assert_eq!(settings.lighting.probe_occlusion_strength(), 0.625);
+    let mut next = settings;
+    next.lighting.max_frames_accumulated = 8;
+    next.capture_factor = 16;
+    assert!(settings.retains_pages(next));
+    next.allow_downsample_from_self = true;
+    assert!(!settings.retains_pages(next));
     let meshes = std::slice::from_ref(mesh);
     let mut cache = FLumenCardRenderer::capture_with_task(meshes, &[origin], &task, 1.)
         .map_err(|e| format!("Create reduced surface cache: {e}"))?;
@@ -72,6 +89,23 @@ r.LumenScene.SurfaceCache.Compress=2
         .advance(meshes)
         .map_err(|e| format!("Check disabled refresh: {e}"))?;
     assert!(cache.pages.is_empty());
+    let mut frozen = task;
+    frozen.settings.freeze = true;
+    assert_eq!(frozen.tile_capture_limit(), 0);
+    let retained = cache.resident_pages();
+    cache
+        .advance_view(meshes, &[origin], &frozen)
+        .map_err(|e| format!("Freeze surface residency: {e}"))?;
+    assert_eq!(cache.resident_pages(), retained);
+    assert!(cache.pages.is_empty());
+    frozen.settings.freeze = false;
+    frozen.settings.freeze_update_frame = true;
+    assert!(frozen.settings.update_frame_frozen());
+    assert_eq!(frozen.tile_capture_limit(), 1);
+    cache
+        .advance_view(meshes, &[origin], &frozen)
+        .map_err(|e| format!("Resume capture with fixed clock: {e}"))?;
+    assert_eq!(cache.resident_pages(), retained);
     use rhi::ESurfaceCacheCompression;
     let mode = ESurfaceCacheCompression::from_setting(quality.surface_cache.compress);
     assert_eq!(
@@ -96,6 +130,7 @@ r.LumenScene.SurfaceCache.Compress=2
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
     propagate_global_lighting_changes();
+    check_clipmap_camera();
     let [a, b, c, d] = [
         [-20., -20., 0.],
         [20., -20., 0.],
@@ -123,6 +158,17 @@ pub fn run() -> Result<(), String> {
     let task = renderer::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::new(
         30000., 1., 1., false,
     );
+    let mut cluster = group;
+    let mut sibling = FTransform::identity();
+    sibling.scale = [0.001; 3];
+    let source = ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&[a, b, c, d]);
+    use renderer::lumen_scene::FLumenPrimitiveGroupCullingInfo as CullingInfo;
+    assert!(!CullingInfo::track_primitive_instance(
+        source, sibling, false
+    ));
+    assert!(!task.instance_range_visible(&cluster, &[[0.; 3]]));
+    cluster.include_instance(&CullingInfo::instance_bounds(source, 1., sibling, false));
+    assert!(task.instance_range_visible(&cluster, &[[0.; 3]]));
     assert_eq!(
         task.primitive_distance_squared(&group, &[transform.translation], false),
         Some(0.)
@@ -189,7 +235,25 @@ pub fn run() -> Result<(), String> {
             probe_spacing: spacing,
             hemisphere_resolution: 4,
             max_trace_distance: 20000.,
+            temporal: true,
+            max_frames: 4,
+            jitter_index: -1,
+            filter_kernel: 2,
+            ..Default::default()
         };
+        assert_eq!(params.temporal_period(false), 1);
+        let mut changed = params;
+        changed.enabled = true;
+        changed.probe_occlusion_strength = 0.25;
+        assert!(!params.compatible_atlas(changed));
+        let mut tuning = changed;
+        tuning.probe_occlusion_strength = 0.75;
+        tuning.temporal = false;
+        assert!(changed.compatible_atlas(tuning));
+        tuning.hemisphere_resolution *= 2;
+        assert!(!changed.compatible_atlas(tuning));
+        assert_eq!(params.temporal_period(true), 4);
+        assert_eq!(params.filter_constants(true), [38, u32::MAX]);
         let layout = params
             .layout([128, 256])
             .map_err(|e| format!("Plan probe atlas: {e}"))?;
@@ -281,6 +345,36 @@ pub fn run() -> Result<(), String> {
         return Err("Lumen atlas page leak".into());
     }
     Ok(())
+}
+
+/// Exercise clipmap growth, camera drift and frozen origins without creating a device.
+fn check_clipmap_camera() {
+    use renderer::global_distance_field::{
+        FGlobalDistanceFieldViewStateData, num_global_distance_field_clipmaps,
+    };
+    let mut settings = ue_engine::scalability::FLumenSceneViewSettings::default();
+    assert_eq!(num_global_distance_field_clipmaps(settings, 20000.), 4);
+    assert_eq!(num_global_distance_field_clipmaps(settings, 40000.), 5);
+    assert_eq!(num_global_distance_field_clipmaps(settings, 80000.), 6);
+    let mut data = FGlobalDistanceFieldViewStateData::default();
+    assert_eq!(
+        data.update(settings, [0.; 3], 0., 20000., false)
+            .max_card_distance,
+        20000.
+    );
+    settings.fast_camera = true;
+    let moved = data.update(settings, [50000., 0., 0.], 1., 20000., true);
+    assert_eq!(moved.origin, [80000., 0., 0.]);
+    assert_eq!(moved.max_card_distance, settings.culling_radius());
+    settings.update_view_origin = false;
+    let frozen = data.update(settings, [50000., 0., 0.], 2., 20000., false);
+    assert_eq!(data.update(settings, [0.; 3], 3., 20000., false), frozen);
+    settings.update_view_origin = true;
+    settings.fast_camera = false;
+    assert_eq!(
+        data.update(settings, [0.; 3], 4., 20000., false).origin,
+        [0.; 3]
+    );
 }
 
 /// Check visibility, emissive group admission and distance versus angular culling.

@@ -248,6 +248,7 @@ impl FDump {
             DXGI_FORMAT_R11G11B10_FLOAT => ("PF_FloatR11G11B10", 4),
             DXGI_FORMAT_R8_UNORM => ("PF_G8", 1),
             DXGI_FORMAT_R16_UNORM => ("PF_G16", 2),
+            DXGI_FORMAT_R16_FLOAT => ("PF_R16F", 2),
             DXGI_FORMAT_R16_UINT => ("PF_R16_UINT", 2),
             DXGI_FORMAT_R8G8_UNORM => ("PF_R8G8", 2),
             DXGI_FORMAT_R16G16_UNORM => ("PF_G16R16", 4),

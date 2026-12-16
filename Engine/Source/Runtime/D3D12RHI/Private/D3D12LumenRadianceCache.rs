@@ -534,8 +534,13 @@ impl FRadianceCache {
                     .map_err(|e| format!("Convolve probe environment: {e}"))?;
             }
             if let Some((base, pipelines)) = schedule.radiosity {
-                base.light_radiosity(list, pipelines, dump)
+                base.light_radiosity(list, pipelines, tracing.min_surface_cache_distance, dump)
                     .map_err(|e| format!("Render Lumen radiosity: {e}"))?;
+                // Restore cache traversal limits before allocating and tracing probes.
+                tracing.bind(list);
+                list.SetComputeRoot32BitConstant(14, 0, 8);
+                list.SetComputeRoot32BitConstant(14, 0, 10);
+                list.SetComputeRoot32BitConstant(14, 0, 11);
                 list.SetPipelineState(inline.unwrap_or(&self.pipeline));
             }
             let placement_groups = [(grid.uniform as u32).div_ceil(64), 1];

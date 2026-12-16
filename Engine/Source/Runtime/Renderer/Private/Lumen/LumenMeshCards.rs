@@ -402,9 +402,18 @@ struct FLumenPrimitiveGroup {
     valid: bool,
 }
 
+struct FInstanceRange {
+    groups: std::ops::Range<usize>,
+    bounds: crate::lumen_scene::FLumenPrimitiveGroupCullingInfo,
+    visible: bool,
+    visit: bool,
+}
+
 #[derive(Default)]
 pub(super) struct FLumenSceneData {
     groups: Vec<FLumenPrimitiveGroup>,
+    single_groups: Vec<usize>,
+    instance_ranges: Vec<FInstanceRange>,
     sharing_resources: BTreeMap<(std::sync::Arc<str>, Vec<String>), u32>,
     additions: crate::lumen_scene_rendering::FLumenSurfaceCacheCullPrimitivesTask,
     instances: Vec<FLumenMeshCards>,
@@ -441,37 +450,7 @@ impl FLumenSceneData {
                         has_ray_tracing_representation: !batch.is_empty() && !batch.is_transient(),
                         ..Default::default()
                     };
-                    let sources = mesh.mesh_card_bounds().zip(mesh.mesh_card_proxies());
-                    for (instance, ((bounds, transform), (proxy, opaque_or_masked))) in
-                        sources.enumerate()
-                    {
-                        let group = scene.instance_indices.len();
-                        scene.instance_indices.push(u32::MAX);
-                        if !opaque_or_masked || !proxy.visible_in_lumen_scene(tracing) {
-                            continue;
-                        }
-                        let Some(info) =
-                            crate::lumen_scene::FLumenPrimitiveGroupCullingInfo::from_instance(
-                                bounds,
-                                proxy.bounds_scale,
-                                transform,
-                                proxy.emissive_light_source,
-                            )
-                        else {
-                            continue;
-                        };
-                        scene.groups.push(FLumenPrimitiveGroup {
-                            lighting_channel_mask: proxy.lighting_channel_mask,
-                            info,
-                            draw: draw_index,
-                            instance,
-                            slot: group,
-                            mesh_cards: None,
-                            first_card: 0,
-                            surface_cache_revision: mesh.surface_cache_revision(),
-                            valid: true,
-                        });
-                    }
+                    scene.collect_component_groups(mesh, draw_index, tracing);
                     *slot.insert(offset)
                 }
             };
@@ -479,10 +458,12 @@ impl FLumenSceneData {
                 .map_err(|e| format!("Bind Lumen hit group: {e}"))?;
             scene.primitive_indices.push(Some(reference));
         }
-        scene.update_surface_cache_primitives(task, origins);
-        scene
-            .add_mesh_cards(draws, task)
-            .map_err(|e| format!("Populate initial Lumen scene: {e}"))?;
+        if task.tile_capture_limit() > 0 {
+            scene.update_surface_cache_primitives(task, origins);
+            scene
+                .add_mesh_cards(draws, task)
+                .map_err(|e| format!("Populate initial Lumen scene: {e}"))?;
+        }
         Ok(scene)
     }
 
@@ -524,6 +505,69 @@ impl FLumenSceneData {
         Ok(())
     }
 
+    /// Keep instance lookup in draw order while scheduling primitive and instance work separately.
+    fn collect_component_groups(
+        &mut self,
+        mesh: &ue_engine::mesh::FStaticMeshInstance,
+        draw: usize,
+        tracing: ue_engine::primitive_scene_proxy::FLumenPrimitiveTracing,
+    ) {
+        use crate::lumen_scene::FLumenPrimitiveGroupCullingInfo as CullingInfo;
+        let mut sources = mesh.mesh_card_bounds().zip(mesh.mesh_card_proxies());
+        for component in mesh.mesh_card_components() {
+            let first = self.groups.len();
+            let multiple = component.len() > 1;
+            let mut eligible = false;
+            for (instance, ((bounds, transform), (proxy, opaque))) in
+                component.zip(sources.by_ref())
+            {
+                let slot = self.instance_indices.len();
+                self.instance_indices.push(u32::MAX);
+                if !opaque || !proxy.visible_in_lumen_scene(tracing) {
+                    continue;
+                }
+                eligible |= CullingInfo::track_primitive_instance(
+                    bounds,
+                    transform,
+                    proxy.emissive_light_source,
+                );
+                let info = CullingInfo::instance_bounds(
+                    bounds,
+                    proxy.bounds_scale,
+                    transform,
+                    proxy.emissive_light_source,
+                );
+                self.groups.push(FLumenPrimitiveGroup {
+                    lighting_channel_mask: proxy.lighting_channel_mask,
+                    info,
+                    draw,
+                    instance,
+                    slot,
+                    mesh_cards: None,
+                    first_card: 0,
+                    surface_cache_revision: mesh.surface_cache_revision(),
+                    valid: true,
+                });
+            }
+            if !eligible {
+                self.groups.truncate(first);
+            } else if multiple {
+                let mut bounds = self.groups[first].info;
+                for group in &self.groups[first + 1..] {
+                    bounds.include_instance(&group.info);
+                }
+                self.instance_ranges.push(FInstanceRange {
+                    groups: first..self.groups.len(),
+                    bounds,
+                    visible: false,
+                    visit: false,
+                });
+            } else {
+                self.single_groups.push(first);
+            }
+        }
+    }
+
     /// Keep dormant mesh records for re-entry but drop their shader lookup and locked pages.
     fn update_surface_cache_primitives(
         &mut self,
@@ -532,7 +576,18 @@ impl FLumenSceneData {
     ) -> bool {
         self.additions = Default::default();
         let mut removed = 0;
-        for (index, group) in self.groups.iter().enumerate() {
+        for range in &mut self.instance_ranges {
+            let previous = range.visible;
+            range.visible = task.instance_range_visible(&range.bounds, origins);
+            range.visit = previous || range.visible;
+        }
+        let members = self
+            .instance_ranges
+            .iter()
+            .filter(|range| range.visit)
+            .flat_map(|range| range.groups.clone());
+        for index in self.single_groups.iter().copied().chain(members) {
+            let group = &self.groups[index];
             if !group.valid {
                 continue;
             }
@@ -546,6 +601,15 @@ impl FLumenSceneData {
                 let old = std::mem::replace(&mut self.instance_indices[group.slot], u32::MAX);
                 self.instances[old as usize].active = false;
                 removed += 1;
+            }
+        }
+        if removed == task.settings.removes_per_frame {
+            for range in &mut self.instance_ranges {
+                if range.visit && !range.visible {
+                    range.visible = self.groups[range.groups.clone()]
+                        .iter()
+                        .any(|group| self.instance_indices[group.slot] != u32::MAX);
+                }
             }
         }
         removed != 0 || self.additions.has_requests()
@@ -626,7 +690,7 @@ pub(crate) struct FLumenSceneFrameTemporaries {
     previous_cards: std::sync::Arc<[u8]>,
     previous_page_table: std::sync::Arc<[u8]>,
     ids: Vec<Option<FPrimitiveCardKey>>,
-    origin: Vector,
+    card_view: crate::global_distance_field::FLumenSceneView,
     detail: f32,
     parallel: bool,
     radiosity: rhi::FRHIRadiosityParameters,
@@ -643,41 +707,51 @@ impl FLumenSceneFrameTemporaries {
         draws: impl Iterator<Item = Option<FStaticMeshBatch<'b>>> + Clone,
         view: &ue_engine::FSceneView,
         surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
+        card_view: crate::global_distance_field::FLumenSceneView,
     ) -> Result<&'a Self, String> {
-        let origin = view.origin;
-        let detail = view.post_process.lumen_scene_detail;
-        let radiosity = crate::lumen_radiosity::parameters(view);
+        let detail = view.post_process.lumen_scene_detail.clamp(0.125, 8.);
+        let radiosity = crate::lumen_radiosity::parameters(view, surface_cache.lighting);
         let ids = draws.clone().map(|draw| {
             draw.filter(|b| !b.is_empty() && !b.is_transient())
                 .map(FPrimitiveCardKey::new)
         });
         let reuse = state.as_ref().is_some_and(|cache| {
-            cache.surface_cache == surface_cache
+            cache.surface_cache.retains_pages(surface_cache)
                 && cache.parallel == view.parallel
-                && cache.radiosity == radiosity
+                && cache.radiosity.compatible_atlas(radiosity)
                 && cache.ids.iter().copied().eq(ids.clone())
         });
-        let origins = [origin.map(f64::from)];
+        let origins = [card_view.origin];
         let task =
             crate::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::from_settings(
-                crate::ray_tracing_instance_culling::FRayTracingCullingParameters::CULLING_RADIUS,
+                card_view.max_card_distance,
                 detail,
                 1.,
                 view.parallel,
                 surface_cache,
             );
         if reuse && let Some(cache) = state.as_mut() {
-            cache
-                .scene
-                .invalidate_surface_cache_for_primitives(draws.clone(), &mut cache.renderer)
-                .map_err(|e| format!("Update surface material revisions: {e}"))?;
-            let moved = cache.origin != origin || cache.detail != detail;
-            let changed = cache.scene.update_surface_cache_primitives(&task, &origins);
-            cache
-                .scene
-                .add_mesh_cards(draws, &task)
-                .map_err(|e| format!("Advance primitive admission: {e}"))?;
-            if moved || changed {
+            if task.tile_capture_limit() > 0 {
+                cache
+                    .scene
+                    .invalidate_surface_cache_for_primitives(draws.clone(), &mut cache.renderer)
+                    .map_err(|e| format!("Update surface material revisions: {e}"))?;
+            }
+            let moved = cache.card_view != card_view || cache.detail != detail;
+            let settings_changed = cache.surface_cache != surface_cache;
+            cache.radiosity = radiosity;
+            cache.surface_cache = surface_cache;
+            let changed = if task.tile_capture_limit() > 0 {
+                let changed = cache.scene.update_surface_cache_primitives(&task, &origins);
+                cache
+                    .scene
+                    .add_mesh_cards(draws, &task)
+                    .map_err(|e| format!("Advance primitive admission: {e}"))?;
+                changed
+            } else {
+                false
+            };
+            if moved || changed || settings_changed {
                 cache
                     .renderer
                     .advance_view(&cache.scene.instances, &origins, &task)
@@ -688,7 +762,7 @@ impl FLumenSceneFrameTemporaries {
                     .advance(&cache.scene.instances)
                     .map_err(|e| format!("Advance locked Lumen pages: {e}"))?;
             }
-            cache.origin = origin;
+            cache.card_view = card_view;
             cache.detail = detail;
         } else {
             let scene = FLumenSceneData::collect(
@@ -707,7 +781,7 @@ impl FLumenSceneFrameTemporaries {
             .map_err(|e| format!("Prepare near-field captures: {e}"))?;
             *state = Some(Self {
                 ids: ids.collect(),
-                origin,
+                card_view,
                 detail,
                 radiosity,
                 surface_cache,
@@ -735,7 +809,7 @@ impl FLumenSceneFrameTemporaries {
                 &cache.scene.instances,
                 &[camera],
                 view.post_process.lumen_scene_lighting_update_speed,
-                reuse && cache.renderer.frame > 2,
+                reuse && cache.radiosity.enabled && cache.renderer.frame > 2,
             )
             .map_err(|e| format!("Schedule surface lighting: {e}"))?;
         Ok(cache)
@@ -748,54 +822,56 @@ impl FLumenSceneFrameTemporaries {
         base: usize,
         diffuse_color_boost: f32,
     ) -> Result<rhi::FRHICardCapture, String> {
-        let mut sections = vec![Vec::new(); self.scene.instances.len()];
-        for (i, section) in pass.sections.iter().enumerate() {
-            if section.card_shader.is_none() {
-                continue;
-            }
-            let Some(primitive) = section.primitive.checked_sub(1) else {
-                continue;
-            };
-            let id = *self
-                .scene
-                .primitive_indices
-                .get(primitive as usize)
-                .ok_or_else(|| format!("No Lumen primitive {primitive} for section {i}"))?;
-            let Some(reference) = id else {
-                continue;
-            };
-            for span in &section.card_ranges {
-                let offset = (reference.first_instance as usize)
-                    .checked_add(span.instance)
-                    .ok_or("Lumen source offset overflow")?;
-                let &mesh = self.scene.instance_indices.get(offset).ok_or_else(|| {
-                    format!(
-                        "No card instance {} for primitive {primitive}",
-                        span.instance
-                    )
-                })?;
-                if let Some(group) = sections.get_mut(mesh as usize) {
-                    group.push(rhi::FRHICardDraw {
-                        section: i,
-                        first: span.first,
-                        count: span.count,
-                    });
+        let mut pages = Vec::with_capacity(self.renderer.pages.len());
+        if !self.renderer.pages.is_empty() {
+            let mut sections = vec![Vec::new(); self.scene.instances.len()];
+            for (i, section) in pass.sections.iter().enumerate() {
+                if section.card_shader.is_none() {
+                    continue;
+                }
+                let Some(primitive) = section.primitive.checked_sub(1) else {
+                    continue;
+                };
+                let id = *self
+                    .scene
+                    .primitive_indices
+                    .get(primitive as usize)
+                    .ok_or_else(|| format!("No Lumen primitive {primitive} for section {i}"))?;
+                let Some(reference) = id else {
+                    continue;
+                };
+                for span in &section.card_ranges {
+                    let offset = (reference.first_instance as usize)
+                        .checked_add(span.instance)
+                        .ok_or("Lumen source offset overflow")?;
+                    let &mesh = self.scene.instance_indices.get(offset).ok_or_else(|| {
+                        format!(
+                            "No card instance {} for primitive {primitive}",
+                            span.instance
+                        )
+                    })?;
+                    if let Some(group) = sections.get_mut(mesh as usize) {
+                        group.push(rhi::FRHICardDraw {
+                            section: i,
+                            first: span.first,
+                            count: span.count,
+                        });
+                    }
                 }
             }
-        }
-        let owners: Vec<_> = self
-            .scene
-            .instances
-            .iter()
-            .enumerate()
-            .flat_map(|(index, mesh)| std::iter::repeat_n(index, mesh.cards.len()))
-            .collect();
-        let mut pages = Vec::with_capacity(self.renderer.pages.len());
-        for page in &self.renderer.pages {
-            let owner = *owners
-                .get(page.card_index)
-                .ok_or_else(|| format!("Card {} has no owner", page.card_index))?;
-            pages.push(page.draw(pass, &sections[owner]));
+            let owners: Vec<_> = self
+                .scene
+                .instances
+                .iter()
+                .enumerate()
+                .flat_map(|(index, mesh)| std::iter::repeat_n(index, mesh.cards.len()))
+                .collect();
+            for page in &self.renderer.pages {
+                let owner = *owners
+                    .get(page.card_index)
+                    .ok_or_else(|| format!("Card {} has no owner", page.card_index))?;
+                pages.push(page.draw(pass, &sections[owner]));
+            }
         }
         let instance_start = base + self.scene.primitive_indices.len().div_ceil(4);
         let mesh_start = instance_start + self.scene.instance_indices.len().div_ceil(4);
@@ -821,7 +897,7 @@ impl FLumenSceneFrameTemporaries {
             page_table: [page_start + 4 * count, 2 * count],
             primitive_map: [base, self.scene.primitive_indices.len()],
             instance_map: [instance_start, self.scene.instance_indices.len()],
-            reset: self.renderer.frame == 1,
+            reset: self.renderer.initial_capture,
             size: self.renderer.capture_size,
             atlas_size: self.renderer.atlas_size,
             pages,

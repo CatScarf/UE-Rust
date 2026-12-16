@@ -360,6 +360,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             "/Engine/Private/OctahedralCommon.ush",
             &[
                 ("HemiOctahedronToUnitVector", &["float2"][..]),
+                ("UnitVectorToHemiOctahedron", &["float3"][..]),
                 ("UnitVectorToOctahedron", &["float3"][..]),
                 ("OctahedralMapWrapBorder", &["uint2", "uint", "uint"][..]),
                 ("OctahedronToUnitVector", &["float2"][..]),

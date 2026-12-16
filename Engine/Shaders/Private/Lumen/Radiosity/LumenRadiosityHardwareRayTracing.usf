@@ -8,7 +8,7 @@ uint RadiosityPrimitiveStart()
 }
 
 // Read outgoing radiance at the hit footprint or use the convolved environment on a miss.
-float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone)
+float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone,out float distanceToHit)
 {
     uint first=RadiosityPrimitiveStart();
     RayDesc ray;
@@ -17,7 +17,10 @@ float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone
     ray.TMin=ExposureLogRange.x;
     ray.TMax=asfloat(ProbeSpacing);
     FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone,AdaptationSpeed.x,true);
+    distanceToHit=ray.TMax;
     if(!result.hit)return CacheSkyRadiance(direction,HemisphereProbeResolution);
+    float3 hit=ray.Origin+ray.Direction*result.travel;
+    distanceToHit=length(receiver.WorldPosition-hit);
     return result.radiance;
 }
 
@@ -30,13 +33,14 @@ void TraceRadiositySample(uint index)
     FRadiosityTexel receiver=GetRadiosityTexelFromRadiosityTile(tileIndex,inTile);
     if(!receiver.bInsideAtlas)return;
     float3 incident=0;
+    float distanceToHit=asfloat(ProbeSpacing);
     if(receiver.bValid)
     {
         float3 direction;
         float cone,pdf;
         GetRadiosityRay(receiver,receiver.CardCoord/ProbeSpacingInCardTexels,rayCoord,
                          direction,cone,pdf);
-        incident=RadiosityRayLighting(receiver,direction,cone);
+        incident=RadiosityRayLighting(receiver,direction,cone,distanceToHit);
         float peak=max(max(incident.r,incident.g),incident.b);
         float limit=AdaptationSpeed.y/LightingPreExposure();
         if(peak>limit)incident*=limit/peak;
@@ -44,5 +48,7 @@ void TraceRadiositySample(uint index)
     FRadiosityTileData tile=GetRadiosityTile(tileIndex);
     FLumenCardPageData page=GetLumenCardPageData(tile.CardPageIndex);
     uint2 probeCoord=GetRadiosityProbeAtlasCoord(page,tile,inTile);
-    RWTraceRadianceAtlas[probeCoord*HemisphereProbeResolution+rayCoord]=incident/OneOverCachedLightingPreExposure;
+    uint2 address=probeCoord*HemisphereProbeResolution+rayCoord;
+    RWTraceRadianceAtlas[address]=incident/OneOverCachedLightingPreExposure;
+    if(ProbeOcclusionStrength>0)RWTraceHitDistanceAtlas[address]=distanceToHit;
 }

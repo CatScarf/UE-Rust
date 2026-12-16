@@ -136,6 +136,8 @@ impl FCardPass {
                 cache.new_physical_atlas = false;
                 cache.tables = tables;
                 cache.lighting = source.lighting;
+                cache.radiosity = source.radiosity;
+                cache.physical.radiosity = source.radiosity;
                 cache.direct_lights = source.direct_lights;
                 cache
                     .direct_light_slots
@@ -166,11 +168,12 @@ impl FCardPass {
             .map_err(|e| format!("Bind capture views: {e}"))?;
         let source_compression = atlas.compression;
         let (physical, clear, new_physical_atlas) = match retained {
-            Some(atlas)
+            Some(mut atlas)
                 if atlas.size == source.atlas_size
-                    && atlas.radiosity == source.radiosity
+                    && atlas.radiosity.compatible_atlas(source.radiosity)
                     && atlas.compression == source_compression =>
             {
+                atlas.radiosity = source.radiosity;
                 (atlas, source.reset, false)
             }
             _ => (
@@ -1290,6 +1293,7 @@ impl FBasePass {
         &self,
         list: &ID3D12GraphicsCommandList,
         pipelines: &ray_tracing::FRadiosityPipelines,
+        minimum_distance: f32,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let Some(cards) = self
@@ -1304,7 +1308,11 @@ impl FBasePass {
         let [updates, words] = cards.lighting[0];
         let [tiles, scheduled] = cards.lighting[9];
         // A cleared atlas has no previous bounce for the first gather.
-        let count = if cards.clear { 0 } else { scheduled };
+        let count = if cards.clear || !cards.radiosity.enabled {
+            0
+        } else {
+            scheduled
+        };
         if !rows.is_multiple_of(7) || !words.is_multiple_of(4) || count > words / 4 * 256 {
             return Err(format!(
                 "Inconsistent radiosity page table: {count} tiles for {words} words"
@@ -1319,7 +1327,7 @@ impl FBasePass {
             address(first + rows)?,
             address(updates)?,
             address(tiles)?,
-            if pipelines.temporal { 4 } else { 1 },
+            params.probe_occlusion_strength.to_bits(),
             width | (height << 16),
             params
                 .sampling_word(address(count)?)
@@ -1327,6 +1335,14 @@ impl FBasePass {
             params.max_trace_distance.to_bits(),
             cards.diffuse_color_boost.to_bits(),
         ];
+        let ray = params.ray_constants(minimum_distance);
+        let filter = params.filter_constants(pipelines.temporal);
+        #[allow(unsafe_code)]
+        // SAFETY: These disjoint ranges fit b6 and leave the eye history flag at word nine intact.
+        unsafe {
+            list.SetComputeRoot32BitConstants(14, 5, ray.as_ptr().cast(), 4);
+            list.SetComputeRoot32BitConstants(14, 2, filter.as_ptr().cast(), 10);
+        }
         cards
             .physical
             .update_radiosity(list, &pipelines.stages, constants, address(count)?, dump)

@@ -591,9 +591,11 @@ dependencies = [
 name = "niagara"
 version = "0.1.0"
 dependencies = [
+ "bumpalo",
  "core-uobject",
  "rhi",
  "slotmap",
+ "smallvec",
  "ue-core",
  "ue-engine",
 ]

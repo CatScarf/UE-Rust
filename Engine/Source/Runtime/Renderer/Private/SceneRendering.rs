@@ -4,6 +4,8 @@ mod base_pass;
 pub mod fog_rendering;
 #[path = "Froxel/FroxelGridUtils.rs"]
 pub mod froxel_grid_utils;
+#[path = "GlobalDistanceField.rs"]
+pub mod global_distance_field;
 #[path = "LightRendering.rs"]
 mod light_rendering;
 #[path = "SceneCore.rs"]
@@ -550,6 +552,10 @@ impl FSceneRenderer {
         ray_scene
             .update(&candidates)
             .map_err(|e| format!("Build ray tracing scene: {e}"))?;
+        let ray_culling = ray_tracing_instance_culling::FRayTracingCullingParameters::from_settings(
+            view,
+            surface_cache.scene_view,
+        );
         if start == 0
             && (ray_scene.row_count() == 0 || !view.post_process.lumen_hardware_ray_tracing)
         {
@@ -557,11 +563,19 @@ impl FSceneRenderer {
         }
         if ray_scene.row_count() != 0 && view.post_process.lumen_hardware_ray_tracing && start == 0
         {
+            let card_view = state.global_distance_field.update(
+                surface_cache.scene_view,
+                view.origin.map(f64::from),
+                clock[0],
+                view.post_process.lumen_scene_view_distance,
+                ray_culling.mode != ray_tracing_instance_culling::ECullingMode::Disabled,
+            );
             let scene = lumen_mesh_cards::FLumenSceneFrameTemporaries::prepare(
                 &mut state.surface_cache,
                 draws.iter().map(|(_, _, batch)| *batch),
                 view,
                 surface_cache,
+                card_view,
             )
             .map_err(|e| format!("Prepare Lumen mesh cards: {e}"))?;
             timings.planned_card_pages += scene.planned_pages();
@@ -971,11 +985,7 @@ impl FSceneRenderer {
             && !draws
                 .iter()
                 .any(|(_, _, batch)| batch.is_some_and(|s| s.is_transient()));
-        let ray_culling = ray_tracing_instance_culling::FRayTracingCullingParameters::new(
-            view,
-            ray_tracing_instance_culling::ECullingMode::DistanceOrSolidAngle,
-            1.,
-        );
+
         for (primitive, (_, _, batch)) in draws.into_iter().enumerate() {
             if let Some(section) = batch
                 && !section.is_empty()

@@ -21,22 +21,47 @@ impl FLumenPrimitiveGroupCullingInfo {
         transform: ue_core::transform::FTransform,
         emissive_light_source: bool,
     ) -> Option<Self> {
-        let scaled: [f64; 3] =
+        Self::track_primitive_instance(bounds, transform, emissive_light_source)
+            .then(|| Self::instance_bounds(bounds, bounds_scale, transform, emissive_light_source))
+    }
+
+    /// Admit the entire primitive if any component instance passes this area threshold.
+    pub fn track_primitive_instance(
+        bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
+        transform: ue_core::transform::FTransform,
+        emissive_light_source: bool,
+    ) -> bool {
+        let [x, y, z]: [f64; 3] =
             std::array::from_fn(|i| 2. * bounds.box_extent[i] * transform.scale[i].abs());
-        let [x, y, z] = scaled;
         let area = (y * z).max(x * z).max(x * y) as f32;
-        if area <= crate::lumen_mesh_cards::min_surface_area(emissive_light_source) {
-            return None;
-        }
+        area > crate::lumen_mesh_cards::min_surface_area(emissive_light_source)
+    }
+
+    /// Derive world bounds for one member of an already admitted component.
+    pub fn instance_bounds(
+        bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
+        bounds_scale: f32,
+        transform: ue_core::transform::FTransform,
+        emissive_light_source: bool,
+    ) -> Self {
         let [min, max] = bounds
             .transform_by(transform)
             .scaled(bounds_scale)
             .render_bounds();
-        Some(Self {
+        Self {
             min,
             max,
             emissive_light_source,
-        })
+        }
+    }
+
+    /// Union the per-instance world boxes for the first culling stage.
+    pub fn include_instance(&mut self, other: &Self) {
+        for axis in 0..3 {
+            self.min[axis] = self.min[axis].min(other.min[axis]);
+            self.max[axis] = self.max[axis].max(other.max[axis]);
+        }
+        self.emissive_light_source |= other.emissive_light_source;
     }
 
     /// Return the distance to the nearest point on the box over all camera origins.

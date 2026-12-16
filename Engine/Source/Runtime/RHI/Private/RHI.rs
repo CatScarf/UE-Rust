@@ -284,6 +284,15 @@ impl FRHICardPage {
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct FRHIRadiosityParameters {
+    pub enabled: bool,
+    pub filter_kernel: u32,
+    pub probe_occlusion_strength: f32,
+    pub temporal: bool,
+    pub max_frames: u32,
+    pub jitter_index: i32,
+    pub trace_bias: [f32; 2],
+    pub max_ray_intensity: f32,
+    pub plane_depth_scale: f32,
     pub probe_spacing: u32,
     pub hemisphere_resolution: u32,
     pub max_trace_distance: f32,
@@ -302,6 +311,50 @@ pub struct FRHIRadiosityLayout {
 }
 
 impl FRHIRadiosityParameters {
+    /// Check the persistent probe grid and optional hit plane independently of shader weights.
+    pub fn compatible_atlas(self, next: Self) -> bool {
+        self.enabled == next.enabled
+            && self.probe_spacing == next.probe_spacing
+            && self.hemisphere_resolution == next.hemisphere_resolution
+            && self.needs_hit_distance() == next.needs_hit_distance()
+    }
+
+    /// Allocate a hit distance per ray only for depth-tested probe interpolation.
+    pub fn needs_hit_distance(self) -> bool {
+        self.enabled && self.probe_occlusion_strength > 0.
+    }
+
+    /// Keep the sampling period separate from the temporal integration permutation.
+    pub fn temporal_period(self, typed_uav: bool) -> u32 {
+        if typed_uav && self.temporal {
+            self.max_frames.max(1)
+        } else {
+            1
+        }
+    }
+
+    /// Bind the spatial kernel, history switch and signed jitter index as independent words.
+    pub fn filter_constants(self, typed_uav: bool) -> [u32; 2] {
+        [
+            self.filter_kernel
+                | (u32::from(typed_uav && self.temporal) << 2)
+                | (self.temporal_period(typed_uav) << 3),
+            self.jitter_index as u32,
+        ]
+    }
+
+    /// Preserve the surface cache minimum distance between the two ray transport passes.
+    pub fn ray_constants(self, minimum_distance: f32) -> [u32; 5] {
+        [
+            self.trace_bias[0],
+            self.trace_bias[1],
+            minimum_distance,
+            self.max_ray_intensity,
+            self.plane_depth_scale,
+        ]
+        .map(f32::to_bits)
+    }
+
     /// Derive all atlas extents and dispatch limits from the same sampling lattice.
     pub fn layout(self, physical: [u32; 2]) -> Result<FRHIRadiosityLayout, String> {
         let spacing = self.probe_spacing;
@@ -309,6 +362,12 @@ impl FRHIRadiosityParameters {
         if !matches!(spacing, 1 | 2 | 4 | 8)
             || !(1..=16).contains(&side)
             || !self.max_trace_distance.is_finite()
+            || self.filter_kernel > 2
+            || self.max_frames > u32::MAX >> 3
+            || !(0.0..=1.0).contains(&self.probe_occlusion_strength)
+            || !self.trace_bias.iter().all(|v| v.is_finite())
+            || !self.plane_depth_scale.is_finite()
+            || !self.max_ray_intensity.is_finite()
             || self.max_trace_distance <= 0.0
             || physical
                 .iter()

@@ -117,12 +117,17 @@ pub mod chaos_marshalling_manager;
 pub mod collision_constraint_allocator;
 #[path = "../../Public/Chaos/Collision/CollisionConstraintFlags.rs"]
 pub mod collision_constraint_flags;
+#[path = "../../Public/Chaos/Collision/CollisionContext.rs"]
+pub mod collision_context;
 #[path = "../../Public/Chaos/Collision/CollisionFilter.rs"]
 pub mod collision_filter;
 #[path = "../../Public/Chaos/Collision/CollisionKeys.rs"]
 pub mod collision_keys;
 #[path = "../../Public/Chaos/Collision/CollisionPruning.rs"]
 pub mod collision_pruning;
+#[path = "../../Public/Chaos/Collision/CollisionVisitor.rs"]
+pub mod collision_visitor;
+
 #[path = "../../Public/Chaos/Collision/ContactPoint.rs"]
 pub mod contact_point;
 #[path = "Collision/ContactPointsMiscShapes.rs"]

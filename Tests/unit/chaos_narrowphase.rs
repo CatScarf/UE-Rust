@@ -6,11 +6,13 @@ use chaos::basic_broad_phase::FBasicBroadPhase;
 use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
 use chaos::capsule_triangle_contact_point::construct_capsule_triangle_one_shot_manifold2;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
+use chaos::collision_context::{FCollisionContext, FCollisionDetectorSettings};
 use chaos::collision_filter::{FParticleCollisionFilter, particle_pair_broad_phase_filter};
 use chaos::collision_keys::{FCollisionParticlePairKey, FCollisionShapePairKey};
 use chaos::collision_pruning::{
     FParticleEdgeCollisionPruner, FParticleMeshCollisionPruner, FParticleSubSurfaceCollisionPruner,
 };
+use chaos::collision_visitor::{ECollisionVisitorFlags, ECollisionVisitorResult};
 use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
@@ -763,6 +765,55 @@ fn collision_filter_and_pruning() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify collision detector settings, context state and visitor flags.
+fn collision_context_and_visitors() -> Result<(), String> {
+    assert_ne!(
+        ECollisionVisitorResult::Stop,
+        ECollisionVisitorResult::Continue
+    );
+    let flags = ECollisionVisitorFlags(0);
+    assert_eq!(flags.bits(), 0);
+    assert!(!flags.contains(ECollisionVisitorFlags::VISIT_SLEEPING));
+    assert_eq!(
+        ECollisionVisitorFlags::VISIT_DEFAULT,
+        ECollisionVisitorFlags::VISIT_SLEEPING
+    );
+    assert_eq!(ECollisionVisitorFlags::VISIT_ALL_CURRENT, 6);
+    assert_eq!(ECollisionVisitorFlags::VISIT_ALL_CURRENT_AND_EXPIRED, 14);
+    assert!(
+        flags
+            .union(ECollisionVisitorFlags(
+                ECollisionVisitorFlags::VISIT_DISABLED
+            ))
+            .contains(ECollisionVisitorFlags::VISIT_DISABLED)
+    );
+
+    let settings = FCollisionDetectorSettings::default();
+    assert_eq!(settings.bounds_expansion, 0.);
+    assert!(settings.filtering_enabled);
+    assert!(!settings.defer_narrow_phase);
+    assert!(settings.allow_manifolds);
+    assert!(settings.allow_manifold_reuse);
+    assert!(settings.allow_ccd);
+    assert!(!settings.allow_macd);
+    assert_eq!(settings.get_name(), "");
+    let mut context = FCollisionContext::new();
+    assert!(context.get_settings().is_err());
+    assert_eq!(context.get_allocator(), None);
+    assert_eq!(context.get_mid_phase(), None);
+    context.set_settings(settings);
+    context.set_allocator(Some(4));
+    context.set_mid_phase(Some(9));
+    assert_eq!(context.get_settings()?.bounds_expansion, 0.);
+    assert_eq!(context.get_allocator(), Some(4));
+    assert_eq!(context.get_mid_phase(), Some(9));
+    context.reset();
+    assert!(context.get_settings().is_err());
+    assert_eq!(context.get_allocator(), None);
+    assert_eq!(context.get_mid_phase(), None);
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -781,5 +832,7 @@ pub fn run() -> Result<(), String> {
     simulation_raycast().map_err(|error| format!("Simulation raycast: {error}"))?;
     collision_filter_and_pruning()
         .map_err(|error| format!("Collision filter and pruning: {error}"))?;
+    collision_context_and_visitors()
+        .map_err(|error| format!("Collision context and visitors: {error}"))?;
     Ok(())
 }

@@ -1,6 +1,11 @@
 use crate::integration::sim_oracle;
+use niagara::compiled_data as compiled;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
 use niagara::curve::UNiagaraDataInterfaceCurve;
+use niagara::data_set_accessor::{load_half, store_half};
+use niagara::dataset::FNiagaraDataSet;
+use niagara::gpu_sort_info::{ENiagaraSortMode, FNiagaraGPUSortInfo};
+use niagara::mesh_props::{ENiagaraMeshVFLayout, UNiagaraMeshRendererProperties};
 use niagara::niagara_collision as col;
 use niagara::niagara_data_interface_collision_query as cq_di;
 use niagara::niagara_data_interface_render_target_2d as rt2d_di;
@@ -12,7 +17,16 @@ use niagara::niagara_effect_type as effect_type;
 use niagara::niagara_light_renderer_properties as light_props;
 use niagara::niagara_renderer_lights as lights;
 use niagara::niagara_system_simulation as sim;
+use niagara::renderer::FNiagaraRenderer;
+use niagara::renderer_properties as rprops;
+use niagara::ribbon_props::{
+    ENiagaraRibbonShapeMode, ENiagaraRibbonVFLayout, UNiagaraRibbonRendererProperties,
+};
+use niagara::ribbons::{
+    FNiagaraRendererRibbons, FNiagaraRibbonShapeGeometryData, FNiagaraRibbonShapePoint,
+};
 use niagara::simplex_noise::{jacobian_simplex_alu, simplex_noise_offset_from_seed};
+use niagara::sprite_props::{ENiagaraSpriteVFLayout, UNiagaraSpriteRendererProperties};
 use niagara::vector_vm::FVectorVMRandomStream;
 use std::sync::Arc;
 use ue_core::transform::{FQuat, FTransform};
@@ -320,11 +334,568 @@ fn di_tick_rt(
     rt_di.per_instance_tick_post_simulate(rt_inst);
 }
 
+/// Helper asserting two 2D vectors match within `1e-4` tolerance.
+fn assert_vec2_near(actual: [f32; 2], expected: [f32; 2], label: &str) {
+    assert!(
+        (actual[0] - expected[0]).abs() <= 1.0e-4 && (actual[1] - expected[1]).abs() <= 1.0e-4,
+        "{label}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+/// Build the interleaved float/half/int32 fixture matching `NiagaraRendererLayoutTests.cpp`.
+fn layout_fixture_vars() -> Vec<compiled::FNiagaraVariableBase> {
+    let f = |name: &str, ty: &str, count: u32| compiled::FNiagaraVariableBase {
+        name: name.to_string(),
+        type_name: ty.to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            float_components: count,
+            ..Default::default()
+        },
+    };
+    let h = |name: &str, ty: &str, count: u32| compiled::FNiagaraVariableBase {
+        name: name.to_string(),
+        type_name: ty.to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            half_components: count,
+            ..Default::default()
+        },
+    };
+    let i = |name: &str| compiled::FNiagaraVariableBase {
+        name: name.to_string(),
+        type_name: "int32".to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            int32_components: 1,
+            ..Default::default()
+        },
+    };
+    vec![
+        f("Age", "float", 1),
+        i("UniqueID"),
+        f("Position", "Position", 3),
+        h("Color", "HalfVec4", 4),
+        f("SpriteSize", "Vector2D", 2),
+        h("Velocity", "HalfVec3", 3),
+        i("VisibilityTag"),
+        f("NormalizedAge", "float", 1),
+        f("Scale", "Vector", 3),
+        h("RibbonWidth", "Half", 1),
+        f("LightRadius", "float", 1),
+    ]
+}
+
+/// Build compiled layout metadata from variable specs.
+fn make_compiled(
+    vars: Vec<compiled::FNiagaraVariableBase>,
+    sim_target: compiled::ENiagaraSimTarget,
+) -> compiled::FNiagaraDataSetCompiledData {
+    let mut cd = compiled::FNiagaraDataSetCompiledData::new();
+    cd.variables = vars;
+    cd.sim_target = sim_target;
+    cd.build_layout();
+    cd
+}
+
+/// Assert slot metadata against expected UE 6 dataset offset, count, and half flag.
+fn assert_slot(
+    info: &rprops::FNiagaraRendererVariableInfo,
+    offset: i32,
+    comps: i32,
+    b_half: bool,
+    label: &str,
+) {
+    assert_eq!(info.get_raw_dataset_offset(), offset, "{label} offset");
+    assert_eq!(info.get_num_components(), comps, "{label} comps");
+    assert_eq!(info.is_half_type(), b_half, "{label} half");
+    let enc = if b_half {
+        (offset as u32 | (1u32 << 31)) as i32
+    } else {
+        offset
+    };
+    assert_eq!(info.get_encoded_dataset_offset(), enc, "{label} encoded");
+}
+
+/// Assert an unbound VF variable slot matches `INDEX_NONE` semantics.
+fn assert_invalid_slot(info: &rprops::FNiagaraRendererVariableInfo, label: &str) {
+    assert_eq!(info.get_raw_dataset_offset(), -1, "{label} raw ds");
+    assert_eq!(info.get_raw_gpu_offset(), -1, "{label} raw gpu");
+    assert_eq!(info.get_num_components(), 0, "{label} comps");
+}
+
+/// Write one float scalar into a Niagara dataset buffer component and instance slot.
+fn set_buf_float(
+    buf: &mut niagara::dataset::FNiagaraDataBuffer,
+    comp: usize,
+    inst: usize,
+    val: f32,
+) -> Result<(), String> {
+    let slice = buf
+        .get_float_component_mut(comp)
+        .ok_or_else(|| format!("Missing float component {comp}"))?;
+    let slot = slice
+        .get_mut(inst)
+        .ok_or_else(|| format!("Float instance {inst} out of bounds"))?;
+    *slot = val.to_bits();
+    Ok(())
+}
+
+/// Write one half scalar encoded in bits into a Niagara dataset buffer component and instance slot.
+fn set_buf_half(
+    buf: &mut niagara::dataset::FNiagaraDataBuffer,
+    comp: usize,
+    inst: usize,
+    val: f32,
+) -> Result<(), String> {
+    let slice = buf
+        .get_half_component_mut(comp)
+        .ok_or_else(|| format!("Missing half component {comp}"))?;
+    let slot = slice
+        .get_mut(inst)
+        .ok_or_else(|| format!("Half instance {inst} out of bounds"))?;
+    *slot = u32::from(store_half(val));
+    Ok(())
+}
+
+/// Write one signed int32 scalar into a Niagara dataset buffer component and instance slot.
+fn set_buf_int32(
+    buf: &mut niagara::dataset::FNiagaraDataBuffer,
+    comp: usize,
+    inst: usize,
+    val: i32,
+) -> Result<(), String> {
+    let slice = buf
+        .get_int32_component_mut(comp)
+        .ok_or_else(|| format!("Missing int32 component {comp}"))?;
+    let slot = slice
+        .get_mut(inst)
+        .ok_or_else(|| format!("Int32 instance {inst} out of bounds"))?;
+    *slot = val as u32;
+    Ok(())
+}
+
+/// Verify UE 6 `FNiagaraRendererLayout` and `UNiagara*RendererProperties::CacheFromCompiledData`.
+fn renderer_layout_and_cache_ue6_parity() -> Result<(), String> {
+    let cd = make_compiled(layout_fixture_vars(), compiled::ENiagaraSimTarget::CPUSim);
+    let mut layout = rprops::FNiagaraRendererLayout::default();
+    layout.initialize(5);
+    assert!(layout.set_variable(Some(&cd), &layout_fixture_vars()[2], 0));
+    assert!(layout.set_variable(Some(&cd), &layout_fixture_vars()[4], 1));
+    assert!(layout.set_variable(Some(&cd), &layout_fixture_vars()[7], 2));
+    assert!(layout.set_variable(Some(&cd), &layout_fixture_vars()[7], 3));
+    assert!(layout.set_variable(Some(&cd), &layout_fixture_vars()[3], 4));
+    let slots = layout.get_vf_variables_gt();
+    assert!(slots[0].should_upload() && slots[1].should_upload() && slots[2].should_upload());
+    assert!(!slots[3].should_upload());
+    assert_eq!(slots[3].get_raw_gpu_offset(), slots[2].get_raw_gpu_offset());
+    assert_eq!(slots[4].get_raw_gpu_offset(), 0);
+    assert_slot(&slots[4], 0, 4, true, "Half Color");
+
+    let mut missing_layout = rprops::FNiagaraRendererLayout::default();
+    missing_layout.initialize(1);
+    let missing_var = compiled::FNiagaraVariableBase {
+        name: "SpriteRotation".to_string(),
+        type_name: "float".to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            float_components: 1,
+            ..Default::default()
+        },
+    };
+    assert!(!missing_layout.set_variable(Some(&cd), &missing_var, 0));
+    assert_invalid_slot(
+        &missing_layout.get_vf_variables_gt()[0],
+        "Missing SpriteRotation",
+    );
+    assert!(!missing_layout.set_variable(None, &layout_fixture_vars()[2], 0));
+
+    let gpu_cd = make_compiled(
+        layout_fixture_vars(),
+        compiled::ENiagaraSimTarget::GPUComputeSim,
+    );
+    let mut gpu_layout = rprops::FNiagaraRendererLayout::default();
+    gpu_layout.initialize(2);
+    gpu_layout.set_variable(Some(&gpu_cd), &layout_fixture_vars()[7], 0);
+    gpu_layout.set_variable(Some(&gpu_cd), &layout_fixture_vars()[5], 1);
+    let gpu_slots = gpu_layout.get_vf_variables_gt();
+    assert_eq!(gpu_slots[0].get_raw_gpu_offset(), 6);
+    assert_eq!(gpu_slots[1].get_raw_gpu_offset(), 4);
+    assert_eq!(gpu_slots[1].get_gpu_offset(), (4u32 | (1u32 << 31)) as i32);
+
+    let mut sprite_props = UNiagaraSpriteRendererProperties {
+        motion_vector_setting: rprops::ENiagaraRendererMotionVectorSetting::Approximate,
+        ..UNiagaraSpriteRendererProperties::default()
+    };
+    sprite_props.cache_from_compiled_data(Some(&cd));
+    let s_with = sprite_props
+        .renderer_layout_with_custom_sort
+        .get_vf_variables_gt();
+    let s_wo = sprite_props
+        .renderer_layout_without_custom_sort
+        .get_vf_variables_gt();
+    assert_eq!(s_with.len(), ENiagaraSpriteVFLayout::NUM_DEFAULT);
+    assert_slot(
+        &s_with[ENiagaraSpriteVFLayout::POSITION],
+        1,
+        3,
+        false,
+        "Sprite Pos",
+    );
+    assert_slot(
+        &s_with[ENiagaraSpriteVFLayout::COLOR],
+        0,
+        4,
+        true,
+        "Sprite Color",
+    );
+    assert_slot(
+        &s_with[ENiagaraSpriteVFLayout::VELOCITY],
+        4,
+        3,
+        true,
+        "Sprite Vel",
+    );
+    assert_slot(
+        &s_with[ENiagaraSpriteVFLayout::SIZE],
+        4,
+        2,
+        false,
+        "Sprite Size",
+    );
+    assert_slot(
+        &s_with[ENiagaraSpriteVFLayout::CUSTOM_SORTING],
+        0,
+        1,
+        false,
+        "Sprite Sort",
+    );
+    assert_invalid_slot(&s_with[ENiagaraSpriteVFLayout::ROTATION], "Sprite Rot");
+    assert_invalid_slot(
+        &s_wo[ENiagaraSpriteVFLayout::CUSTOM_SORTING],
+        "Sprite NoSort",
+    );
+
+    let mut mesh_props = UNiagaraMeshRendererProperties {
+        motion_vector_setting: rprops::ENiagaraRendererMotionVectorSetting::Approximate,
+        ..UNiagaraMeshRendererProperties::default()
+    };
+    mesh_props.cache_from_compiled_data(Some(&cd));
+    let m_with = mesh_props
+        .renderer_layout_with_custom_sorting
+        .get_vf_variables_gt();
+    let m_wo = mesh_props
+        .renderer_layout_without_custom_sorting
+        .get_vf_variables_gt();
+    assert_eq!(m_with.len(), ENiagaraMeshVFLayout::NUM_DEFAULT);
+    assert_slot(
+        &m_with[ENiagaraMeshVFLayout::SCALE],
+        7,
+        3,
+        false,
+        "Mesh Scale",
+    );
+    assert_slot(
+        &m_with[ENiagaraMeshVFLayout::CUSTOM_SORTING],
+        0,
+        1,
+        false,
+        "Mesh Sort",
+    );
+    assert_invalid_slot(&m_wo[ENiagaraMeshVFLayout::CUSTOM_SORTING], "Mesh NoSort");
+
+    let mut rib_props = UNiagaraRibbonRendererProperties::default();
+    rib_props.cache_from_compiled_data(Some(&cd));
+    let r_slots = rib_props.renderer_layout.get_vf_variables_gt();
+    assert_eq!(r_slots.len(), ENiagaraRibbonVFLayout::NUM);
+    assert_slot(
+        &r_slots[ENiagaraRibbonVFLayout::WIDTH],
+        7,
+        1,
+        true,
+        "Ribbon Width",
+    );
+    assert_invalid_slot(&r_slots[ENiagaraRibbonVFLayout::TWIST], "Ribbon Twist");
+
+    let mut ds = FNiagaraDataSet::new();
+    ds.init(Some(Arc::new(cd.clone())), 2);
+    ds.begin_simulate(true)?;
+    ds.allocate(2, false)?;
+    if let Some(buf) = ds.get_destination_data_mut() {
+        buf.set_num_instances(2);
+        for i in 0..2usize {
+            let base = 10.0 * (i + 1) as f32;
+            for c in 0..3 {
+                set_buf_float(buf, 1 + c, i, base + c as f32)?;
+            }
+            for c in 0..4 {
+                set_buf_half(buf, c, i, 0.25 * (c + i) as f32)?;
+            }
+            set_buf_float(buf, 10, i, base + 5.0)?;
+            set_buf_int32(buf, 1, i, 7 + i as i32)?;
+        }
+    }
+    ds.end_simulate(true)?;
+    let mut light_p = light_props::UNiagaraLightRendererProperties::default();
+    light_p.cache_from_compiled_data(Some(&cd));
+    assert!(light_p.position_data_set_accessor.is_valid());
+    assert!(light_p.color_data_set_accessor.is_valid());
+    assert!(light_p.radius_data_set_accessor.is_valid());
+    assert!(light_p.renderer_visibility_tag_accessor.is_valid());
+    assert!(!light_p.exponent_data_set_accessor.is_valid());
+    let buf = ds.get_current_data().ok_or("Missing light buffer")?;
+    let col_r = light_p.color_data_set_accessor.get_reader(Some(buf));
+    let rad_r = light_p.radius_data_set_accessor.get_reader(Some(buf));
+    let vis_r = light_p
+        .renderer_visibility_tag_accessor
+        .get_reader(Some(buf));
+    assert_eq!(col_r.get(1), Some([0.25, 0.5, 0.75, 1.0]));
+    assert_eq!(rad_r.get(1), Some(25.0));
+    assert_eq!(vis_r.get(1), Some(8));
+    Ok(())
+}
+
+/// Verify UE 6 `FNiagaraRenderer::SortAndCullIndices` comparison and radix paths.
+fn renderer_sort_and_cull_ue6_parity() -> Result<(), String> {
+    let f = |name: &str, ty: &str, count: u32| compiled::FNiagaraVariableBase {
+        name: name.to_string(),
+        type_name: ty.to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            float_components: count,
+            ..Default::default()
+        },
+    };
+    let vars = vec![
+        f("Position", "Position", 3),
+        compiled::FNiagaraVariableBase {
+            name: "VisTag".to_string(),
+            type_name: "int32".to_string(),
+            layout_info: compiled::FNiagaraTypeLayoutInfo {
+                int32_components: 1,
+                ..Default::default()
+            },
+        },
+        f("CustomKey", "float", 1),
+        compiled::FNiagaraVariableBase {
+            name: "HalfKey".to_string(),
+            type_name: "Half".to_string(),
+            layout_info: compiled::FNiagaraTypeLayoutInfo {
+                half_components: 1,
+                ..Default::default()
+            },
+        },
+        compiled::FNiagaraVariableBase {
+            name: "MeshIndex".to_string(),
+            type_name: "int32".to_string(),
+            layout_info: compiled::FNiagaraTypeLayoutInfo {
+                int32_components: 1,
+                ..Default::default()
+            },
+        },
+    ];
+    let cd = make_compiled(vars, compiled::ENiagaraSimTarget::CPUSim);
+    let mut ds = FNiagaraDataSet::new();
+    ds.init(Some(Arc::new(cd)), 2);
+    ds.begin_simulate(true)?;
+    ds.allocate(8, false)?;
+    let positions = [
+        [5.0, 0.0, 0.0],
+        [1.0, 10.0, 0.0],
+        [7.0, 0.0, 0.0],
+        [3.0, 0.0, 1.0],
+        [8.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [6.0, 0.0, 0.0],
+        [4.0, 1.0, 0.0],
+    ];
+    let custom_keys = [0.5f32, -2.0, 3.0, 1.0, -1.0, 2.5, 0.0, 4.0];
+    let vis_tags = [1i32, 0, 1, 1, 0, 1, 1, 0];
+    let mesh_indices = [0i32, 2, 2, 1, 2, 0, 2, 2];
+    if let Some(buf) = ds.get_destination_data_mut() {
+        buf.set_num_instances(8);
+        for (i, pos) in positions.iter().enumerate() {
+            for (c, &val) in pos.iter().enumerate() {
+                set_buf_float(buf, c, i, val)?;
+            }
+            set_buf_float(buf, 3, i, custom_keys[i])?;
+            set_buf_half(buf, 0, i, custom_keys[i])?;
+            set_buf_int32(buf, 0, i, vis_tags[i])?;
+            set_buf_int32(buf, 1, i, mesh_indices[i])?;
+        }
+    }
+    ds.end_simulate(true)?;
+    let buf = ds.get_current_data().ok_or("Missing sort buffer")?;
+
+    for threshold in [-1i32, 0i32] {
+        let mut info = FNiagaraGPUSortInfo {
+            particle_count: 8,
+            sort_mode: ENiagaraSortMode::ViewDepth,
+            sort_attribute_offset: 0,
+            view_direction: [1.0, 0.0, 0.0],
+            ..FNiagaraGPUSortInfo::default()
+        };
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [4, 2, 6, 0, 7, 3, 5, 1]
+        );
+        info.sort_mode = ENiagaraSortMode::ViewDistance;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [1, 4, 2, 6, 0, 7, 3, 5]
+        );
+        info.sort_mode = ENiagaraSortMode::CustomAscending;
+        info.sort_attribute_offset = 3;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [1, 4, 6, 0, 3, 5, 2, 7]
+        );
+        info.sort_mode = ENiagaraSortMode::CustomDecending;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [7, 2, 5, 3, 0, 6, 4, 1]
+        );
+
+        let half_offset = (1u32 << 31) as i32;
+        info.sort_attribute_offset = half_offset;
+        info.sort_mode = ENiagaraSortMode::CustomAscending;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [1, 4, 6, 0, 3, 5, 2, 7]
+        );
+        info.sort_mode = ENiagaraSortMode::CustomDecending;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [7, 2, 5, 3, 0, 6, 4, 1]
+        );
+
+        info.sort_mode = ENiagaraSortMode::CustomAscending;
+        info.sort_attribute_offset = 3;
+        info.b_enable_culling = true;
+        info.renderer_vis_tag_attribute_offset = 0;
+        info.renderer_visibility = 1;
+        assert_eq!(
+            FNiagaraRenderer::sort_and_cull_indices(&info, buf, threshold),
+            [6, 0, 3, 5, 2]
+        );
+    }
+
+    let mut cull_only = FNiagaraGPUSortInfo {
+        particle_count: 8,
+        b_enable_culling: true,
+        renderer_vis_tag_attribute_offset: 0,
+        renderer_visibility: 1,
+        ..FNiagaraGPUSortInfo::default()
+    };
+    assert_eq!(
+        FNiagaraRenderer::sort_and_cull_indices(&cull_only, buf, 400),
+        [0, 2, 3, 5, 6]
+    );
+    cull_only.renderer_visibility = 7;
+    assert!(FNiagaraRenderer::sort_and_cull_indices(&cull_only, buf, 400).is_empty());
+    cull_only.renderer_visibility = 1;
+    cull_only.mesh_index_attribute_offset = 1;
+    cull_only.mesh_index = 2;
+    assert_eq!(
+        FNiagaraRenderer::sort_and_cull_indices(&cull_only, buf, 400),
+        [2, 6]
+    );
+    Ok(())
+}
+
+/// Verify UE 6 `NiagaraRibbonShapeTests.cpp` Plane, MultiPlane, Tube, and Custom cross-sections.
+fn ribbon_shape_ue6_parity() {
+    let mut plane = FNiagaraRibbonShapeGeometryData::default();
+    FNiagaraRendererRibbons::generate_shape_state_plane(&mut plane, 4, true);
+    assert_eq!(plane.shape, ENiagaraRibbonShapeMode::Plane);
+    assert!(!plane.b_disable_backface_culling);
+    assert_eq!(plane.num_vertices_in_slice, 5);
+    assert_eq!(plane.triangles_per_segment, 8);
+    assert_eq!(
+        plane.slice_triangle_to_vertex_ids.as_slice(),
+        [0, 1, 1, 2, 2, 3, 3, 4]
+    );
+    assert_vec2_near(
+        plane.slice_vertex_data[1].position,
+        [-0.25, 0.0],
+        "Plane v1",
+    );
+    assert_vec2_near(plane.slice_vertex_data[1].normal, [0.0, 1.0], "Plane n1");
+
+    let mut multi = FNiagaraRibbonShapeGeometryData::default();
+    FNiagaraRendererRibbons::generate_shape_state_multi_plane(&mut multi, 3, 2, false, false);
+    assert!(multi.b_should_flip_normal_to_view && multi.b_disable_backface_culling);
+    assert_eq!(multi.num_vertices_in_slice, 9);
+    let mut multi_acc = FNiagaraRibbonShapeGeometryData::default();
+    FNiagaraRendererRibbons::generate_shape_state_multi_plane(&mut multi_acc, 2, 1, true, false);
+    assert!(!multi_acc.b_should_flip_normal_to_view && !multi_acc.b_disable_backface_culling);
+    assert_eq!(
+        multi_acc.slice_triangle_to_vertex_ids.as_slice(),
+        [0, 1, 5, 4, 2, 3, 7, 6]
+    );
+
+    let mut tube = FNiagaraRibbonShapeGeometryData::default();
+    FNiagaraRendererRibbons::generate_shape_state_tube(&mut tube, 6, false);
+    assert_eq!(tube.num_vertices_in_slice, 7);
+    assert_vec2_near(
+        tube.slice_vertex_data[0].position,
+        tube.slice_vertex_data[6].position,
+        "Tube seam",
+    );
+    assert_vec2_near(
+        tube.slice_vertex_data[1].normal,
+        [
+            tube.slice_vertex_data[1].position[0] * 2.0,
+            tube.slice_vertex_data[1].position[1] * 2.0,
+        ],
+        "Tube outward",
+    );
+
+    let custom_pts = [
+        FNiagaraRibbonShapePoint {
+            position: [1.0, 0.0],
+            normal: [0.0, 0.0],
+            texture_v: 0.0,
+        },
+        FNiagaraRibbonShapePoint {
+            position: [0.0, 2.0],
+            normal: [0.0, -1.0],
+            texture_v: 0.0,
+        },
+        FNiagaraRibbonShapePoint {
+            position: [-3.0, 0.0],
+            normal: [0.0, 0.0],
+            texture_v: 0.0,
+        },
+        FNiagaraRibbonShapePoint {
+            position: [0.0, -4.0],
+            normal: [0.0, 0.0],
+            texture_v: 0.0,
+        },
+    ];
+    let mut closed = FNiagaraRibbonShapeGeometryData::default();
+    FNiagaraRendererRibbons::generate_shape_state_custom(&mut closed, &custom_pts, true, true);
+    assert_eq!(closed.num_vertices_in_slice, 5);
+    assert_vec2_near(
+        closed.slice_vertex_data[2].normal,
+        [-1.0, 0.0],
+        "Derived outward",
+    );
+    assert_vec2_near(
+        closed.slice_vertex_data[1].normal,
+        [0.0, -1.0],
+        "Explicit normal",
+    );
+    assert_eq!(
+        closed.slice_triangle_to_vertex_ids.as_slice(),
+        [0, 1, 1, 2, 2, 3, 3, 4]
+    );
+    assert!(load_half(store_half(-0.75)) == -0.75);
+}
+
 /// Compare Niagara white-box state with the optional UE6 oracle snapshot.
 pub fn run() -> Result<(), String> {
     sim_oracle::check_entries("niagara_whitebox.txt", &whitebox_entries())?;
     curve_and_spline_ue6_parity()?;
     effect_type_and_lights_parity()?;
     collision_texture_and_rt_parity()?;
+    renderer_layout_and_cache_ue6_parity()?;
+    renderer_sort_and_cull_ue6_parity()?;
+    ribbon_shape_ue6_parity();
     Ok(())
 }

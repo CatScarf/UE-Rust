@@ -1,5 +1,6 @@
 use crate::FMixerSourceManager;
 use crate::audio_bus_subsystem::UAudioBusSubsystem;
+use crate::audio_mixer_clock_manager::{FPersistentQuartzSubsystemData, FQuartzClockManager};
 use crate::bus::FAudioBusKey;
 use crate::channel_maps::EMonoChannelUpmixMethod;
 use crate::submix::{FMixerSubmix, FSoundEffectSubmixPtr};
@@ -110,6 +111,8 @@ pub struct FMixerDevice {
     pub audio_clock_timing: FAudioClockTimingData,
     pub submixes: FSubmixMap,
     pub bus_subsystem: UAudioBusSubsystem,
+    pub quantized_event_clock_manager: FQuartzClockManager,
+    pub quartz_subsystem_data: Arc<Mutex<FPersistentQuartzSubsystemData>>,
     required_submix_ids: [Option<u32>; 4],
     pub b_initialized: bool,
     pub master_fade_volume: f32,
@@ -141,6 +144,10 @@ impl FMixerDevice {
             audio_clock_timing: FAudioClockTimingData::default(),
             submixes: FSubmixMap::default(),
             bus_subsystem: UAudioBusSubsystem::new(),
+            quantized_event_clock_manager: FQuartzClockManager::with_audio_device(
+                sample_rate as f32,
+            ),
+            quartz_subsystem_data: Arc::new(Mutex::new(FPersistentQuartzSubsystemData::default())),
             required_submix_ids: [None; 4],
             b_initialized: false,
             master_fade_volume: 1.0,
@@ -317,6 +324,8 @@ impl FMixerDevice {
         }
         self.bus_subsystem
             .flush_pending_actions(&mut self.source_manager);
+        self.quantized_event_clock_manager
+            .update_with_source_manager(frames as i32, &mut self.source_manager);
         let mut scratch = vec![[0.0f32; 2]; frames];
         let mixed = self.source_manager.mix(&mut scratch).min(frames);
         output.fill(0.0);

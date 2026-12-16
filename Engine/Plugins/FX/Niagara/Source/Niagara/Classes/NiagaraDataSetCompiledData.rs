@@ -107,6 +107,13 @@ pub struct FNiagaraVariableBase {
     pub layout_info: FNiagaraTypeLayoutInfo,
 }
 
+impl FNiagaraVariableBase {
+    /// Return whether this variable uses 16-bit half-float storage.
+    pub fn is_half_type(&self) -> bool {
+        self.layout_info.half_components > 0 || self.type_name.contains("Half")
+    }
+}
+
 /// Complete layout and target description for one Niagara data set.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FNiagaraDataSetCompiledData {

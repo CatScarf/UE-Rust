@@ -12,6 +12,7 @@ pub(super) struct FMixerSource {
     ramp: usize,
     stopping: bool,
     paused: bool,
+    paused_for_quantization: bool,
     delay: usize,
 }
 
@@ -56,6 +57,7 @@ impl FMixerSource {
             ramp: 0,
             stopping: false,
             paused: false,
+            paused_for_quantization: false,
             delay: (params.delay * f64::from(rate)).round() as usize,
         };
         voice
@@ -107,6 +109,16 @@ impl FMixerSource {
         self.paused = paused;
     }
 
+    /// Hold playback pending a Quartz quantization boundary without changing user pause state.
+    pub(super) fn pause_for_quantization(&mut self, paused: bool) {
+        self.paused_for_quantization = paused;
+    }
+
+    /// Apply a sample-accurate sub-buffer silence prefix before starting a quantized voice.
+    pub(super) fn set_sub_buffer_delay_frames(&mut self, frames: usize) {
+        self.delay = frames;
+    }
+
     /// Fade a playing source to zero and release it on the final ramp frame.
     pub(super) fn release(&mut self, frames: usize) {
         if self.delay > 0 {
@@ -121,7 +133,7 @@ impl FMixerSource {
 
     /// Mix the voice into a caller-owned stereo block and report whether it remains live.
     pub(super) fn mix(&mut self, output: &mut [[f32; 2]]) -> (bool, usize) {
-        if self.paused {
+        if self.paused || self.paused_for_quantization {
             return (true, output.len());
         }
         let skip = self.delay.min(output.len());

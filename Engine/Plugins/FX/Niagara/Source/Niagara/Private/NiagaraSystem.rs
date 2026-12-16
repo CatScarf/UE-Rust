@@ -19,6 +19,8 @@ pub mod compiled_data;
 pub mod curl_noise;
 #[path = "../Public/NiagaraDataChannelVariableBuffer.rs"]
 pub mod data_channel_variable_buffer;
+#[path = "../Classes/NiagaraDataSetAccessor.rs"]
+pub mod data_set_accessor;
 #[path = "NiagaraDataSet.rs"]
 pub mod dataset;
 #[path = "../Public/NiagaraDeferredMethodQueue.rs"]
@@ -27,6 +29,8 @@ pub mod deferred_method_queue;
 mod emitter;
 #[path = "DataInterface/NiagaraDataInterfaceEmitterProperties.rs"]
 pub mod emitter_properties;
+#[path = "../Classes/NiagaraGPUSortInfo.rs"]
+pub mod gpu_sort_info;
 #[path = "../Classes/NiagaraGraphCachedDataBase.rs"]
 pub mod graph_cached_data_base;
 #[path = "NiagaraDataInterfaceGrid2DCollection.rs"]
@@ -35,6 +39,8 @@ pub mod grid2d;
 pub mod grid3d;
 #[path = "NiagaraDataInterfaceMeshCommon.rs"]
 pub mod mesh_common;
+#[path = "NiagaraMeshRendererProperties.rs"]
+pub mod mesh_props;
 #[path = "NiagaraDataInterfaceNeighborGrid3D.rs"]
 pub mod neighbor_grid3d;
 #[path = "../Internal/NiagaraAnalytics.rs"]
@@ -89,8 +95,14 @@ pub mod niagara_system_simulation;
 pub mod niagara_system_static_buffers;
 #[path = "../Classes/NiagaraValidationRule.rs"]
 pub mod niagara_validation_rule;
+#[path = "NiagaraRenderer.rs"]
+pub mod renderer;
+#[path = "NiagaraRendererProperties.rs"]
+pub mod renderer_properties;
 #[path = "NiagaraResourceArrayWriter.rs"]
 pub mod resource_array_writer;
+#[path = "NiagaraRibbonRendererProperties.rs"]
+pub mod ribbon_props;
 #[path = "NiagaraScriptExecutionContext.rs"]
 pub mod script_execution;
 #[path = "DataInterface/NiagaraDataInterfaceSimpleCounter.rs"]
@@ -103,6 +115,8 @@ pub mod simulation_stage_base;
 pub mod simulation_stage_compile_data;
 #[path = "NiagaraDataInterfaceSkeletalMesh.rs"]
 pub mod skeletal_mesh;
+#[path = "NiagaraSpriteRendererProperties.rs"]
+pub mod sprite_props;
 #[path = "Stateless/NiagaraStatelessEmitter.rs"]
 mod stateless;
 #[path = "DataInterface/NiagaraDataInterfaceStaticMesh.rs"]
@@ -115,11 +129,11 @@ pub mod tick_behavior;
 pub mod vector_vm;
 pub use stateless::{FParticle, UNiagaraStatelessEmitter};
 #[path = "NiagaraRendererMeshes.rs"]
-mod meshes;
+pub mod meshes;
 #[path = "NiagaraRendererRibbons.rs"]
-mod ribbons;
+pub mod ribbons;
 #[path = "NiagaraRendererSprites.rs"]
-mod sprites;
+pub mod sprites;
 pub use ribbons::{FRibbonBatches, FRibbonPoint};
 pub use sprites::FNiagaraRendererSprites;
 #[path = "NiagaraParameterStore.rs"]
@@ -143,6 +157,9 @@ pub struct UNiagaraSystem {
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
     pub effect_type: Option<niagara_effect_type::UNiagaraEffectType>,
     pub light_renderers: Vec<niagara_light_renderer_properties::UNiagaraLightRendererProperties>,
+    pub sprite_renderers: Vec<sprite_props::UNiagaraSpriteRendererProperties>,
+    pub ribbon_renderers: Vec<ribbon_props::UNiagaraRibbonRendererProperties>,
+    pub mesh_renderers: Vec<mesh_props::UNiagaraMeshRendererProperties>,
     pub collision_queries:
         Vec<niagara_data_interface_collision_query::UNiagaraDataInterfaceCollisionQuery>,
     pub texture_interfaces: Vec<niagara_data_interface_texture::UNiagaraDataInterfaceTexture>,
@@ -159,6 +176,9 @@ impl Default for UNiagaraSystem {
             emitters: Vec::new(),
             effect_type: None,
             light_renderers: Vec::new(),
+            sprite_renderers: Vec::new(),
+            ribbon_renderers: Vec::new(),
+            mesh_renderers: Vec::new(),
             collision_queries: Vec::new(),
             texture_interfaces: Vec::new(),
             render_target_2d_interfaces: Vec::new(),
@@ -322,6 +342,9 @@ impl UNiagaraSystem {
             stateless,
             effect_type: None,
             light_renderers: Vec::new(),
+            sprite_renderers: Vec::new(),
+            ribbon_renderers: Vec::new(),
+            mesh_renderers: Vec::new(),
             collision_queries: Vec::new(),
             texture_interfaces: Vec::new(),
             render_target_2d_interfaces: Vec::new(),

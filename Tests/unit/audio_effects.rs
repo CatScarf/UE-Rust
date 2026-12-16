@@ -1,3 +1,16 @@
+use audio_mixer::audio_mixer_clock::{FQuartzClock, FQuartzClockProxy};
+use audio_mixer::audio_mixer_clock_handle::FQuartzTickableObjectsManager;
+use audio_mixer::mixer_device::FMixerDevice;
+use audio_mixer::quartz_metronome::{
+    EQuartzCommandQuantization, EQuartzTimeSignatureQuantization, EQuarztQuantizationReference,
+    FQuartzClockSettings, FQuartzClockTickRate,
+};
+use audio_mixer::quartz_metronome::{
+    FQuartzMetronome, FQuartzMetronomeEventSink, FQuartzPulseOverrideStep,
+    FQuartzQuantizationBoundary, FQuartzTimeSignature,
+};
+use audio_mixer::quartz_quantized_commands;
+use audio_mixer::quartz_subsystem::{FQuartzWorldContext, UQuartzSubsystem};
 use signal_processing::amp::FAmp;
 use signal_processing::bit_crusher::FBitCrusher;
 use signal_processing::channel_map;
@@ -28,6 +41,8 @@ use signal_processing::tap_delay_pitch_shifter::FTapDelayPitchShifter;
 use signal_processing::variable_pole_filter::{EFilterOrder, FVariablePoleFilter};
 use signal_processing::volume_fader::{EFaderCurve, FVolumeFader};
 use signal_processing::wave_shaper::{EWaveShaperType, FWaveShaper};
+use std::sync::{Arc, Mutex};
+use ue_engine::sound_wave::USoundWave;
 
 /// Compare two floats with a small tolerance.
 fn close(left: f32, right: f32) -> bool {
@@ -582,6 +597,221 @@ fn ring_modulation() -> Result<(), String> {
     Ok(())
 }
 
+/// Build a constant-amplitude PCM16 WAV payload at `sample_rate` for timing verification.
+fn build_quartz_test_wave(
+    sample_rate: u32,
+    sample_value: i16,
+    frames: usize,
+) -> Result<Arc<USoundWave>, String> {
+    let data_bytes = (frames * 4) as u32;
+    let riff_size = 36 + data_bytes;
+    let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&riff_size.to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+    bytes.extend_from_slice(b"\x04\0\x10\0data");
+    bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    for _ in 0..(frames * 2) {
+        bytes.extend_from_slice(&sample_value.to_le_bytes());
+    }
+    USoundWave::from_wave(&bytes)
+        .map(Arc::new)
+        .map_err(|e| format!("Build Quartz wave: {e}"))
+}
+
+/// Verify Quartz tick-rate unit conversions and duration tables.
+fn check_quartz_tick_rates() -> Result<(), String> {
+    let mut rate = FQuartzClockTickRate::from_bpm(120.0, 48_000.0);
+    assert!(close(rate.get_frames_per_tick() as f32, 3000.0));
+    assert!(close(rate.get_beats_per_minute(48_000.0) as f32, 120.0));
+    assert!(close(
+        rate.get_frames_per_duration(EQuartzCommandQuantization::Beat) as f32,
+        24_000.0
+    ));
+    assert!(close(
+        rate.get_frames_per_duration(EQuartzCommandQuantization::DottedQuarterNote) as f32,
+        36_000.0
+    ));
+    assert!(close(
+        rate.get_frames_per_duration(EQuartzCommandQuantization::QuarterNoteTriplet) as f32,
+        16_000.0
+    ));
+    rate.set_sample_rate_scaled(48_000.0, 96_000.0);
+    assert!(close(rate.get_beats_per_minute(96_000.0) as f32, 120.0));
+    assert!(close(rate.get_frames_per_tick() as f32, 6000.0));
+    Ok(())
+}
+
+/// Verify Quartz tick-rate conversions, 4/4 and odd-meter metronomes, and boundary queries.
+fn quartz_metronome_and_odd_meters() -> Result<(), String> {
+    check_quartz_tick_rates()?;
+    let sink = Arc::new(FQuartzMetronomeEventSink::default());
+    let overrides = vec![
+        FQuartzPulseOverrideStep {
+            number_of_pulses: 1,
+            pulse_duration: EQuartzCommandQuantization::DottedEighthNote,
+        },
+        FQuartzPulseOverrideStep {
+            number_of_pulses: 2,
+            pulse_duration: EQuartzCommandQuantization::EighthNote,
+        },
+    ];
+    let odd_sig =
+        FQuartzTimeSignature::from_quantization(7, EQuartzTimeSignatureQuantization::SixteenthNote);
+    let mut metronome = FQuartzMetronome::new("OddClock", odd_sig, overrides, 48_000.0);
+    metronome.set_tick_rate(FQuartzClockTickRate::from_bpm(120.0, 48_000.0), 0);
+    metronome.subscribe_to_time_division(Arc::clone(&sink), EQuartzCommandQuantization::Beat);
+    metronome.subscribe_to_time_division(Arc::clone(&sink), EQuartzCommandQuantization::Bar);
+    assert!(close(
+        metronome.count_num_subdivisions_per_bar(EQuartzCommandQuantization::Beat),
+        3.0
+    ));
+    metronome.tick(18_000, 0);
+    assert!(!sink.drain().is_empty());
+    assert_eq!(metronome.get_time_stamp().bars, 1);
+    let boundary = FQuartzQuantizationBoundary::new(
+        EQuartzCommandQuantization::Beat,
+        2.0,
+        EQuarztQuantizationReference::CurrentTimeRelative,
+        true,
+    );
+    assert!(metronome.get_frames_until_boundary(boundary) > 0.0);
+    Ok(())
+}
+
+/// Verify quantized QueueSoundToPlay, StartOtherClock, and TickableObjectsManager integration.
+fn check_quartz_queue_and_other_clock(
+    device: &mut FMixerDevice,
+    subsystem: &mut UQuartzSubsystem,
+    handle: &Arc<Mutex<audio_mixer::audio_mixer_clock_handle::UQuartzClockHandle>>,
+) -> Result<(), String> {
+    let sub_queue = Arc::new(quartz_quantized_commands::FQuartzSubscriberCommandQueue::default());
+    let mut subscriber = quartz_quantized_commands::FQuartzGameThreadSubscriber::new(
+        Arc::clone(&sub_queue),
+        quartz_quantized_commands::FQuartzOffset::Milliseconds(10.0),
+    );
+    assert_eq!(
+        subscriber.finalize_offset(&FQuartzClockTickRate::from_bpm(120.0, 48_000.0), 48_000.0),
+        480
+    );
+    let mut slave_clock =
+        FQuartzClock::with_settings("SlaveClock", &FQuartzClockSettings::default(), 48_000.0);
+    assert!(!slave_clock.is_running());
+    let queue_info = quartz_quantized_commands::FAudioComponentCommandInfo::new(
+        Some(subscriber),
+        FQuartzQuantizationBoundary::default(),
+    );
+    let cmd = Arc::new(Mutex::new(
+        quartz_quantized_commands::FQuartzQuantizedCommand::with_kind(
+            quartz_quantized_commands::FQuartzCommandKind::QueueSoundToPlay {
+                audio_component_data: queue_info,
+                clock_name: "SlaveClock".into(),
+                anticipatory_frames: 0,
+            },
+        ),
+    ));
+    let _ = slave_clock.add_quantized_init_info(
+        &quartz_quantized_commands::FQuartzQuantizedCommandInitInfo {
+            clock_name: "SlaveClock".into(),
+            quantized_command: Some(cmd),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(!sub_queue.drain_queue_events().is_empty());
+    device.quantized_event_clock_manager.get_or_create_clock(
+        "OtherTarget",
+        &FQuartzClockSettings::default(),
+        false,
+    );
+    let mut start_other = quartz_quantized_commands::FQuartzQuantizedCommandInitInfo {
+        clock_name: "LiveClock".into(),
+        other_clock_name: "OtherTarget".into(),
+        quantized_command: Some(Arc::new(Mutex::new(
+            quartz_quantized_commands::FQuartzQuantizedCommand::start_other_clock("OtherTarget"),
+        ))),
+        quantization_boundary: FQuartzQuantizationBoundary::default(),
+        ..Default::default()
+    };
+    let (_, immediate_eff) = device
+        .quantized_event_clock_manager
+        .add_command_to_clock(&mut start_other);
+    assert!(immediate_eff.iter().any(|e| matches!(
+        e,
+        quartz_quantized_commands::FQuartzCommandEffect::StartOtherClock { other_clock_name, .. } if other_clock_name == "OtherTarget"
+    )));
+    assert!(!FQuartzClockProxy::from_name("Missing").is_valid());
+    let mut tick_mgr = FQuartzTickableObjectsManager::with_max_subscribers_per_tick(1);
+    tick_mgr.subscribe_to_quartz_tick(handle);
+    tick_mgr.tick(0.016);
+    assert!(
+        subsystem.get_game_thread_to_audio_render_thread_average_latency(Some(
+            &mut FQuartzWorldContext::with_device(device)
+        )) >= 0.0
+    );
+    Ok(())
+}
+
+/// Verify sample-accurate quantized PlaySound delay, BPM change rescaling, and StartOtherClock.
+fn quartz_quantized_commands_live_mixer() -> Result<(), String> {
+    let mut device = FMixerDevice::new(48_000, 2, 512)?;
+    assert!(device.initialize_hardware());
+    let mut subsystem = UQuartzSubsystem::new();
+    subsystem.initialize(Some(&mut FQuartzWorldContext::with_device(&mut device)));
+    let handle = subsystem
+        .create_new_clock(
+            Some(&mut FQuartzWorldContext::with_device(&mut device)),
+            "LiveClock",
+            FQuartzClockSettings::default(),
+            false,
+            true,
+        )
+        .ok_or("Missing live clock handle")?;
+    let boundary = FQuartzQuantizationBoundary {
+        quantization: EQuartzCommandQuantization::None,
+        ..Default::default()
+    };
+    {
+        let mut guard = handle.lock().unwrap_or_else(|p| p.into_inner());
+        assert!(guard.set_beats_per_minute(boundary, None, 120.0));
+        assert!(guard.start_clock());
+    }
+    let mut block = vec![0.0f32; 512 * 2];
+    assert!(device.on_process_audio_stream(&mut block));
+    assert!(subsystem.is_clock_running("LiveClock"));
+    let wave = build_quartz_test_wave(48_000, 16384, 48_000)?;
+    let play_boundary = FQuartzQuantizationBoundary::new(
+        EQuartzCommandQuantization::Beat,
+        1.0,
+        EQuarztQuantizationReference::CurrentTimeRelative,
+        false,
+    );
+    let _ = UQuartzSubsystem::play_quantized(
+        Some(&mut FQuartzWorldContext::with_device(&mut device)),
+        Some(wave),
+        Some(&handle),
+        play_boundary,
+        None,
+    )?;
+    let mut first_nonzero_frame = None;
+    for blk in 0..60usize {
+        block.fill(0.0);
+        assert!(device.on_process_audio_stream(&mut block));
+        if first_nonzero_frame.is_none()
+            && let Some(idx) = block.iter().position(|v| v.abs() > 1.0e-4)
+        {
+            first_nonzero_frame = Some(blk * 512 + idx / 2);
+        }
+    }
+    assert_eq!(
+        first_nonzero_frame.ok_or("Quantized voice never produced audio")?,
+        23_488
+    );
+    check_quartz_queue_and_other_clock(&mut device, &mut subsystem, &handle)
+}
+
 /// Run all audio effect checks.
 pub fn run() -> Result<(), String> {
     amp_effect().map_err(|e| format!("Amp: {e}"))?;
@@ -603,5 +833,7 @@ pub fn run() -> Result<(), String> {
     tap_delay_and_grain_delay().map_err(|e| format!("Tap and grain delay: {e}"))?;
     interpolated_multi_tap_delay().map_err(|e| format!("Interpolated multi-tap delay: {e}"))?;
     ring_modulation().map_err(|e| format!("Ring modulation: {e}"))?;
+    quartz_metronome_and_odd_meters().map_err(|e| format!("Quartz metronome: {e}"))?;
+    quartz_quantized_commands_live_mixer().map_err(|e| format!("Quartz live mixer: {e}"))?;
     Ok(())
 }

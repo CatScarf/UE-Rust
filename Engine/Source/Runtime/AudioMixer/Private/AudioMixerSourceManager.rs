@@ -11,6 +11,10 @@ pub mod audio_bus_subsystem;
 pub mod audio_generator;
 #[path = "Quartz/AudioMixerClock.rs"]
 pub mod audio_mixer_clock;
+#[path = "Quartz/AudioMixerClockHandle.rs"]
+pub mod audio_mixer_clock_handle;
+#[path = "Quartz/AudioMixerClockManager.rs"]
+pub mod audio_mixer_clock_manager;
 #[path = "AudioMixerCVars.rs"]
 pub mod audio_mixer_cvars;
 #[path = "AudioMixerGeneratorSource.rs"]
@@ -31,6 +35,12 @@ pub mod loudness_block_meter;
 pub mod mixer_device;
 #[path = "Quartz/QuartzClockHandleErrors.rs"]
 pub mod quartz_clock_handle_errors;
+#[path = "Quartz/QuartzMetronome.rs"]
+pub mod quartz_metronome;
+#[path = "Quartz/AudioMixerQuantizedCommands.rs"]
+pub mod quartz_quantized_commands;
+#[path = "Quartz/QuartzSubsystem.rs"]
+pub mod quartz_subsystem;
 #[path = "AudioRenderScheduler.rs"]
 pub mod render_scheduler;
 #[path = "IAudioMixerRenderStep.rs"]
@@ -236,6 +246,32 @@ impl FMixerSourceManager {
             .ok_or_else(|| format!("Missing audio source {id:?}"))?
             .update(volume, pan, pitch, frames)
             .map_err(|e| format!("Update {id:?}: {e}"))
+    }
+
+    /// Pause a source voice until its scheduled Quartz quantization boundary fires.
+    pub fn pause_sound_for_quantization_command(&mut self, source_id: FSourceId) {
+        if let Some(source) = self.sources.get_mut(&source_id) {
+            source.pause_for_quantization(true);
+        }
+    }
+
+    /// Set the sub-buffer frame delay used when unpausing a quantized voice inside a block.
+    pub fn set_sub_buffer_delay_for_sound(&mut self, source_id: FSourceId, frames_to_delay: i32) {
+        if let Some(source) = self.sources.get_mut(&source_id) {
+            source.set_sub_buffer_delay_frames(frames_to_delay.max(0) as usize);
+        }
+    }
+
+    /// Release a source's Quartz quantization pause once its musical boundary arrives.
+    pub fn unpause_sound_for_quantization_command(&mut self, source_id: FSourceId) {
+        if let Some(source) = self.sources.get_mut(&source_id) {
+            source.pause_for_quantization(false);
+        }
+    }
+
+    /// Stop a source whose quantized play command was canceled before execution.
+    pub fn cancel_quantized_sound(&mut self, source_id: FSourceId) -> bool {
+        self.stop(source_id, 0)
     }
 
     /// Pause or resume a retained voice without seeking.

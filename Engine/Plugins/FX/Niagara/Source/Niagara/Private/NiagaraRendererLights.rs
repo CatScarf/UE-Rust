@@ -1,13 +1,17 @@
 use crate::FParticle;
 use crate::compiled_data::ENiagaraSimTarget;
+use crate::data_set_accessor::{
+    FNiagaraDataSetAccessor, FNiagaraDataSetAccessorInt32, FNiagaraDataSetReaderFloat,
+    FNiagaraDataSetReaderInt32,
+};
 use crate::dataset::FNiagaraDataBuffer;
 use crate::niagara_light_renderer_properties::{
     ENiagaraLightRadiusOwnerScaleMode, ENiagaraRendererSourceDataMode,
     UNiagaraLightRendererProperties,
 };
-use ue_core::transform::{FTransform, FVector};
+use ue_core::transform::FTransform;
 
-/// Simple light payload matching Unreal's `FSimpleLightEntry`.
+/// Per-light shading and falloff payload matching `FSimpleLightEntry`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FSimpleLightEntry {
     pub color: [f32; 3],
@@ -24,10 +28,10 @@ pub struct FSimpleLightEntry {
     pub source_primitive_id: i32,
 }
 
-/// Per-view position payload matching Unreal's `FSimpleLightPerViewEntry`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// View-space world position payload matching `FSimpleLightPerViewEntry`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FSimpleLightPerViewEntry {
-    pub position: FVector,
+    pub position: [f64; 3],
 }
 
 /// Combined light entry matching `FNiagaraRendererLights::SimpleLightData`.
@@ -37,17 +41,17 @@ pub struct FSimpleLightData {
     pub per_view_entry: FSimpleLightPerViewEntry,
 }
 
-/// Output container matching `FSimpleLightArray`.
+/// Dynamic render-thread light list matching `FNiagaraDynamicDataLights`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FNiagaraDynamicDataLights {
+    pub light_array: Vec<FSimpleLightData>,
+}
+
+/// Aggregate view light array matching UE's `FSimpleLightArray`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FSimpleLightArray {
     pub instance_data: Vec<FSimpleLightEntry>,
     pub per_view_data: Vec<FSimpleLightPerViewEntry>,
-}
-
-/// Dynamic render packet holding lights extracted from an emitter frame.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FNiagaraDynamicDataLights {
-    pub light_array: Vec<FSimpleLightData>,
 }
 
 /// Primitive view relevance flags emitted by `FNiagaraRendererLights`.
@@ -60,10 +64,10 @@ pub struct FLightViewRelevance {
     pub b_has_simple_lights: bool,
 }
 
-/// Compute owner scale multiplier according to `mode` matching UE `NiagaraRendererLightsPrivate`.
+/// Compute owner-scale multiplier on light radii matching UE's switch on `RadiusOwnerScaleMode`.
 pub fn get_owner_radius_scale(
     mode: ENiagaraLightRadiusOwnerScaleMode,
-    owner_scale: FVector,
+    owner_scale: [f64; 3],
 ) -> f32 {
     let abs = [
         owner_scale[0].abs(),
@@ -71,27 +75,26 @@ pub fn get_owner_radius_scale(
         owner_scale[2].abs(),
     ];
     match mode {
+        ENiagaraLightRadiusOwnerScaleMode::None => 1.0,
         ENiagaraLightRadiusOwnerScaleMode::XAxis => abs[0] as f32,
         ENiagaraLightRadiusOwnerScaleMode::AverageXY => ((abs[0] + abs[1]) * 0.5) as f32,
         ENiagaraLightRadiusOwnerScaleMode::MaxAxis => abs[0].max(abs[1]).max(abs[2]) as f32,
-        ENiagaraLightRadiusOwnerScaleMode::None => 1.0,
     }
 }
 
-/// Renderer generating dynamic simple lights from Niagara emitter particles.
-#[derive(Clone, Debug)]
+/// Niagara light emitter renderer matching `FNiagaraRendererLights`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FNiagaraRendererLights {
-    pub b_has_lights: bool,
     pub b_renderer_enabled: bool,
+    pub b_has_lights: bool,
     pub dynamic_data_render: Option<FNiagaraDynamicDataLights>,
 }
 
 impl Default for FNiagaraRendererLights {
-    /// Construct an enabled particle light renderer.
     fn default() -> Self {
         Self {
-            b_has_lights: true,
             b_renderer_enabled: true,
+            b_has_lights: true,
             dynamic_data_render: None,
         }
     }
@@ -141,25 +144,26 @@ impl FNiagaraRendererLights {
                 return None;
             }
             let n = buffer.get_num_instances() as usize;
-            let acc = FParticleLightAccessors::from_buffer(buffer, properties);
+            let acc = FParticleLightReaders::from_buffer(buffer, properties);
             for idx in 0..n {
-                let vis_tag = acc.vis_tag(idx, properties.renderer_visibility);
-                let enabled = acc.enabled(idx, true);
-                let radius = acc.radius(idx, properties.default_radius) * radius_scale;
+                let vis_tag = acc.vis_tag.get_safe(idx, properties.renderer_visibility);
+                let enabled = acc.enabled.get_safe(idx, true);
+                let radius = acc.radius.get_safe(idx, properties.default_radius) * radius_scale;
                 if enabled && vis_tag == properties.renderer_visibility && radius > 0.0 {
-                    let color = acc.color(idx, properties.default_color);
-                    let pos = acc.position(idx, [0.0, 0.0, 0.0]);
+                    let color = acc.color.get_safe(idx, properties.default_color);
+                    let pos = acc.pos.get_safe(idx, [0.0, 0.0, 0.0]);
                     out.light_array.push(build_light_entry(
                         properties,
                         sim_to_world,
                         pos,
                         color,
                         radius,
-                        acc.exponent(idx, properties.default_exponent),
-                        acc.scattering(idx, properties.default_volumetric_scattering),
-                        acc.specular_scale(idx, properties.specular_scale),
-                        acc.diffuse_scale(idx, properties.diffuse_scale),
-                        acc.light_id(idx, -1),
+                        acc.exponent.get_safe(idx, properties.default_exponent),
+                        acc.scattering
+                            .get_safe(idx, properties.default_volumetric_scattering),
+                        acc.specular.get_safe(idx, properties.specular_scale),
+                        acc.diffuse.get_safe(idx, properties.diffuse_scale),
+                        acc.light_id.get_safe(idx, -1),
                         inverse_exposure_blend,
                         source_primitive_id,
                     ));
@@ -299,154 +303,78 @@ fn build_light_entry(
     }
 }
 
-struct FParticleLightAccessors<'a> {
-    buffer: &'a FNiagaraDataBuffer,
-    pos_comp: Option<usize>,
-    color_comp: Option<usize>,
-    radius_comp: Option<usize>,
-    exponent_comp: Option<usize>,
-    scattering_comp: Option<usize>,
-    enabled_comp: Option<usize>,
-    vis_tag_comp: Option<usize>,
-    specular_comp: Option<usize>,
-    diffuse_comp: Option<usize>,
-    id_comp: Option<usize>,
+struct FParticleLightReaders<'a> {
+    pos: FNiagaraDataSetReaderFloat<'a, [f32; 3]>,
+    color: FNiagaraDataSetReaderFloat<'a, [f32; 4]>,
+    radius: FNiagaraDataSetReaderFloat<'a, f32>,
+    exponent: FNiagaraDataSetReaderFloat<'a, f32>,
+    scattering: FNiagaraDataSetReaderFloat<'a, f32>,
+    specular: FNiagaraDataSetReaderFloat<'a, f32>,
+    diffuse: FNiagaraDataSetReaderFloat<'a, f32>,
+    enabled: FNiagaraDataSetReaderInt32<'a, bool>,
+    vis_tag: FNiagaraDataSetReaderInt32<'a, i32>,
+    light_id: FNiagaraDataSetReaderInt32<'a, i32>,
 }
 
-impl<'a> FParticleLightAccessors<'a> {
-    /// Resolve float and int component offsets for all light attribute bindings.
+impl<'a> FParticleLightReaders<'a> {
+    /// Construct float, half-float, and int32 readers from cached properties or compiled dataset metadata.
     fn from_buffer(
         buffer: &'a FNiagaraDataBuffer,
         props: &UNiagaraLightRendererProperties,
     ) -> Self {
-        let mut acc = Self {
-            buffer,
-            pos_comp: None,
-            color_comp: None,
-            radius_comp: None,
-            exponent_comp: None,
-            scattering_comp: None,
-            enabled_comp: None,
-            vis_tag_comp: None,
-            specular_comp: None,
-            diffuse_comp: None,
-            id_comp: None,
-        };
         let compiled = &buffer.compiled_data;
-        for (i, var) in compiled.variables.iter().enumerate() {
-            let Some(layout) = compiled.variable_layouts.get(i) else {
-                continue;
-            };
-            let num_f = layout.get_num_float_components();
-            let num_i = layout.get_num_int32_components();
-            let f_opt = (num_f > 0).then_some(layout.get_float_component_start() as usize);
-            let i_opt = (num_i > 0).then_some(layout.get_int32_component_start() as usize);
-            if var.name == props.position_binding {
-                acc.pos_comp = f_opt;
-            } else if var.name == props.color_binding {
-                acc.color_comp = f_opt;
-            } else if var.name == props.radius_binding {
-                acc.radius_comp = f_opt;
-            } else if var.name == props.exponent_binding {
-                acc.exponent_comp = f_opt;
-            } else if var.name == props.scattering_binding {
-                acc.scattering_comp = f_opt;
-            } else if var.name == props.specular_scale_binding {
-                acc.specular_comp = f_opt;
-            } else if var.name == props.diffuse_scale_binding {
-                acc.diffuse_comp = f_opt;
-            } else if var.name == props.enabled_binding {
-                acc.enabled_comp = i_opt;
-            } else if var.name == props.visibility_tag_binding {
-                acc.vis_tag_comp = i_opt;
-            } else if var.name == props.light_id_binding {
-                acc.id_comp = i_opt;
+        let resolve_f3 = |acc: &FNiagaraDataSetAccessor<[f32; 3]>, name: &str| {
+            let mut tmp = acc.clone();
+            if !tmp.is_valid() {
+                tmp.init(Some(compiled), name);
             }
+            tmp.get_reader(Some(buffer))
+        };
+        let resolve_f4 = |acc: &FNiagaraDataSetAccessor<[f32; 4]>, name: &str| {
+            let mut tmp = acc.clone();
+            if !tmp.is_valid() {
+                tmp.init(Some(compiled), name);
+            }
+            tmp.get_reader(Some(buffer))
+        };
+        let resolve_f1 = |acc: &FNiagaraDataSetAccessor<f32>, name: &str| {
+            let mut tmp = acc.clone();
+            if !tmp.is_valid() {
+                tmp.init(Some(compiled), name);
+            }
+            tmp.get_reader(Some(buffer))
+        };
+        let resolve_i1 = |acc: &FNiagaraDataSetAccessorInt32<i32>, name: &str| {
+            let mut tmp = acc.clone();
+            if !tmp.is_valid() {
+                tmp.init(Some(compiled), name);
+            }
+            tmp.get_reader(Some(buffer))
+        };
+        let mut enabled_acc = props.enabled_data_set_accessor.clone();
+        if !enabled_acc.is_valid() {
+            enabled_acc.init(Some(compiled), &props.enabled_binding);
         }
-        acc
-    }
-
-    /// Read one scalar float particle attribute or fall back to `default`.
-    fn float_or(&self, comp: Option<usize>, idx: usize, default: f32) -> f32 {
-        comp.and_then(|c| self.buffer.get_float_component(c))
-            .and_then(|slice| slice.get(idx))
-            .copied()
-            .map(f32::from_bits)
-            .unwrap_or(default)
-    }
-
-    /// Read one 3D position attribute or fall back to `default`.
-    fn position(&self, idx: usize, default: [f32; 3]) -> [f32; 3] {
-        let Some(c) = self.pos_comp else {
-            return default;
-        };
-        [
-            self.float_or(Some(c), idx, default[0]),
-            self.float_or(Some(c + 1), idx, default[1]),
-            self.float_or(Some(c + 2), idx, default[2]),
-        ]
-    }
-
-    /// Read one 4-component color attribute or fall back to `default`.
-    fn color(&self, idx: usize, default: [f32; 4]) -> [f32; 4] {
-        let Some(c) = self.color_comp else {
-            return default;
-        };
-        [
-            self.float_or(Some(c), idx, default[0]),
-            self.float_or(Some(c + 1), idx, default[1]),
-            self.float_or(Some(c + 2), idx, default[2]),
-            self.float_or(Some(c + 3), idx, default[3]),
-        ]
-    }
-
-    /// Read particle light radius or default.
-    fn radius(&self, idx: usize, default: f32) -> f32 {
-        self.float_or(self.radius_comp, idx, default)
-    }
-
-    /// Read particle light falloff exponent or default.
-    fn exponent(&self, idx: usize, default: f32) -> f32 {
-        self.float_or(self.exponent_comp, idx, default)
-    }
-
-    /// Read volumetric scattering intensity or default.
-    fn scattering(&self, idx: usize, default: f32) -> f32 {
-        self.float_or(self.scattering_comp, idx, default)
-    }
-
-    /// Read specular scale or default.
-    fn specular_scale(&self, idx: usize, default: f32) -> f32 {
-        self.float_or(self.specular_comp, idx, default)
-    }
-
-    /// Read diffuse scale or default.
-    fn diffuse_scale(&self, idx: usize, default: f32) -> f32 {
-        self.float_or(self.diffuse_comp, idx, default)
-    }
-
-    /// Read an int32 particle attribute or fall back to `default`.
-    fn int_or(&self, comp: Option<usize>, idx: usize, default: i32) -> i32 {
-        comp.and_then(|c| self.buffer.get_int32_component(c))
-            .and_then(|slice| slice.get(idx))
-            .copied()
-            .map(|w| w as i32)
-            .unwrap_or(default)
-    }
-
-    /// Read Niagara boolean rendering enable word (`-1` true / `0` false in Niagara convention).
-    fn enabled(&self, idx: usize, default: bool) -> bool {
-        let fallback = if default { -1 } else { 0 };
-        self.int_or(self.enabled_comp, idx, fallback) != 0
-    }
-
-    /// Read visibility tag integer or default.
-    fn vis_tag(&self, idx: usize, default: i32) -> i32 {
-        self.int_or(self.vis_tag_comp, idx, default)
-    }
-
-    /// Read persistent particle light identifier or default.
-    fn light_id(&self, idx: usize, default: i32) -> i32 {
-        self.int_or(self.id_comp, idx, default)
+        Self {
+            pos: resolve_f3(&props.position_data_set_accessor, &props.position_binding),
+            color: resolve_f4(&props.color_data_set_accessor, &props.color_binding),
+            radius: resolve_f1(&props.radius_data_set_accessor, &props.radius_binding),
+            exponent: resolve_f1(&props.exponent_data_set_accessor, &props.exponent_binding),
+            scattering: resolve_f1(
+                &props.scattering_data_set_accessor,
+                &props.scattering_binding,
+            ),
+            specular: resolve_f1(
+                &props.specular_scale_accessor,
+                &props.specular_scale_binding,
+            ),
+            diffuse: resolve_f1(&props.diffuse_scale_accessor, &props.diffuse_scale_binding),
+            enabled: enabled_acc.get_reader(Some(buffer)),
+            vis_tag: resolve_i1(
+                &props.renderer_visibility_tag_accessor,
+                &props.visibility_tag_binding,
+            ),
+            light_id: resolve_i1(&props.light_id_accessor, &props.light_id_binding),
+        }
     }
 }

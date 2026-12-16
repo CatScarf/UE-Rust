@@ -1,6 +1,18 @@
 use audio_mixer::FPlaybackParameters;
+use audio_mixer::audio_mixer_clock_handle::{UQuartzClockHandle, capture_quartz_script_errors};
 use audio_mixer::bus::{FAudioBusKey, FSendFilterSettings};
 use audio_mixer::mixer_device::{ERequiredSubmixes, FMixerDevice};
+use audio_mixer::quartz_clock_handle_errors::{
+    set_should_raise_clock_handle_script_errors, should_raise_clock_handle_script_errors,
+};
+use audio_mixer::quartz_metronome::{
+    EQuartzCommandQuantization, FQuartzClockSettings, FQuartzClockTickRate,
+    FQuartzQuantizationBoundary,
+};
+use audio_mixer::quartz_quantized_commands::FQuartzOffset;
+use audio_mixer::quartz_subsystem::{
+    FQuartzWorldContext, UQuartzSubsystem, set_simulate_no_audio_device, simulate_no_audio_device,
+};
 use audio_mixer::source_output_buffer::{
     FMixerSourceSubmixOutputBuffer, FMixerSourceSubmixOutputBufferSettings, FSpatializationParams,
     convert_cartesian_to_spherical,
@@ -594,6 +606,314 @@ fn mixer_architecture_reference() -> Result<(), String> {
     Ok(())
 }
 
+/// Invoke each Quartz clock handle script command labeled by UE 6 caller name.
+fn invoke_all_clock_handle_commands(handle: &mut UQuartzClockHandle) -> Vec<(&'static str, bool)> {
+    let b = FQuartzQuantizationBoundary::default();
+    vec![
+        ("StartClock", handle.start_clock()),
+        ("StopClock", handle.stop_clock(false)),
+        ("PauseClock", handle.pause_clock()),
+        ("ResumeClock", handle.resume_clock()),
+        (
+            "ResetTransportQuantized",
+            handle.reset_transport_quantized(b.clone(), None),
+        ),
+        (
+            "NotifyOnQuantizationBoundary",
+            handle.notify_on_quantization_boundary(b.clone(), None, 0.0),
+        ),
+        (
+            "StartOtherClock",
+            handle.start_other_clock("QuartzClockHandleSpecOther", b.clone(), None),
+        ),
+        (
+            "SubscribeToQuantizationEvent",
+            handle.subscribe_to_quantization_event(EQuartzCommandQuantization::Beat, None),
+        ),
+        (
+            "SubscribeToAllQuantizationEvents",
+            handle.subscribe_to_all_quantization_events(None),
+        ),
+        (
+            "SetMillisecondsPerTick",
+            handle.set_milliseconds_per_tick(b.clone(), None, 100.0),
+        ),
+        (
+            "SetTicksPerSecond",
+            handle.set_ticks_per_second(b.clone(), None, 10.0),
+        ),
+        (
+            "SetSecondsPerTick",
+            handle.set_seconds_per_tick(b.clone(), None, 0.25),
+        ),
+        (
+            "SetThirtySecondNotesPerMinute",
+            handle.set_thirty_second_notes_per_minute(b.clone(), None, 960.0),
+        ),
+        (
+            "SetBeatsPerMinute",
+            handle.set_beats_per_minute(b, None, 60.0),
+        ),
+    ]
+}
+
+/// Assert dead-clock errors across all 14 Quartz handle script commands.
+fn verify_dead_clock_errors(handle: &Arc<std::sync::Mutex<UQuartzClockHandle>>, clock_name: &str) {
+    let (_, dead_log) = capture_quartz_script_errors(|| {
+        let mut guard = handle.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = invoke_all_clock_handle_commands(&mut guard);
+    });
+    for (idx, name) in [
+        "StartClock",
+        "StopClock",
+        "PauseClock",
+        "ResumeClock",
+        "ResetTransportQuantized",
+        "NotifyOnQuantizationBoundary",
+        "StartOtherClock",
+        "SubscribeToQuantizationEvent",
+        "SubscribeToAllQuantizationEvents",
+        "SetMillisecondsPerTick",
+        "SetTicksPerSecond",
+        "SetSecondsPerTick",
+        "SetThirtySecondNotesPerMinute",
+        "SetBeatsPerMinute",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let expected =
+            format!("UQuartzClockHandle::{name}: the clock '{clock_name}' no longer exists");
+        assert!(dead_log.raised_errors[idx].contains(&expected));
+    }
+}
+
+/// Construct a minimal valid PCM16 stereo `USoundWave` for script error tests.
+fn minimal_quartz_wave() -> Result<Arc<USoundWave>, String> {
+    let mut bytes = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+    bytes.extend_from_slice(&48_000u32.to_le_bytes());
+    bytes.extend_from_slice(&192_000u32.to_le_bytes());
+    bytes.extend_from_slice(b"\x04\0\x10\0data\x04\0\0\0\0\0\0\0");
+    USoundWave::from_wave(&bytes)
+        .map(Arc::new)
+        .map_err(|e| format!("Build minimal wave: {e}"))
+}
+
+/// Assert `PlayQuantized` script error reporting across invalid inputs and suppressed CVar mode.
+fn verify_play_quantized_errors(
+    handle: &Arc<std::sync::Mutex<UQuartzClockHandle>>,
+    clock_name: &str,
+) -> Result<(), String> {
+    set_should_raise_clock_handle_script_errors(false);
+    let wave = minimal_quartz_wave()?;
+    let (_, suppressed_log) = capture_quartz_script_errors(|| {
+        assert!(
+            !handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .stop_clock(false)
+        );
+        let _ = UQuartzSubsystem::play_quantized(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            Some(Arc::clone(&wave)),
+            Some(handle),
+            FQuartzQuantizationBoundary::default(),
+            None,
+        );
+    });
+    assert!(suppressed_log.raised_errors.is_empty());
+    assert!(!suppressed_log.warnings.is_empty());
+
+    set_should_raise_clock_handle_script_errors(true);
+    let (_, play_err_log) = capture_quartz_script_errors(|| {
+        let _ = UQuartzSubsystem::play_quantized(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            None,
+            Some(handle),
+            FQuartzQuantizationBoundary::default(),
+            None,
+        );
+        let _ = UQuartzSubsystem::play_quantized(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            Some(Arc::clone(&wave)),
+            None,
+            FQuartzQuantizationBoundary::default(),
+            None,
+        );
+        let _ = UQuartzSubsystem::play_quantized(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            Some(wave),
+            Some(handle),
+            FQuartzQuantizationBoundary::default(),
+            None,
+        );
+    });
+    assert!(play_err_log.raised_errors[0].contains("PlayQuantized: Component must not be None"));
+    assert!(play_err_log.raised_errors[1].contains("PlayQuantized: ClockHandle must not be None"));
+    assert!(play_err_log.raised_errors[2].contains(&format!(
+        "PlayQuantized: the clock '{clock_name}' no longer exists"
+    )));
+    Ok(())
+}
+
+/// Port UE 6 `Audio.Quartz.ClockHandle` automation spec assertions.
+fn quartz_clock_handle_reference() -> Result<(), String> {
+    let prev_sim = simulate_no_audio_device();
+    let prev_raise = should_raise_clock_handle_script_errors();
+    set_simulate_no_audio_device(true);
+    set_should_raise_clock_handle_script_errors(true);
+
+    let mut sub = UQuartzSubsystem::new();
+    let clock_name = "QuartzClockHandleSpec_Clock";
+    let handle = sub
+        .create_new_clock(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            clock_name,
+            FQuartzClockSettings::default(),
+            false,
+            true,
+        )
+        .ok_or("CreateNewClock returned None")?;
+    {
+        let guard = handle.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(guard.get_clock_name(), clock_name);
+        assert!(guard.does_clock_exist());
+    }
+    let (_, live_log) = capture_quartz_script_errors(|| {
+        let mut guard = handle.lock().unwrap_or_else(|p| p.into_inner());
+        let results = invoke_all_clock_handle_commands(&mut guard);
+        assert!(results.iter().all(|(_, ok)| *ok));
+    });
+    assert!(live_log.raised_errors.is_empty());
+
+    sub.delete_clock_by_name(Some(&mut FQuartzWorldContext::headless_world()), clock_name);
+    assert!(
+        !handle
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .does_clock_exist()
+    );
+    verify_dead_clock_errors(&handle, clock_name);
+
+    let (_, unconnected_log) = capture_quartz_script_errors(|| {
+        let unconnected = UQuartzClockHandle::new();
+        assert!(!unconnected.start_clock());
+        assert!(!unconnected.does_clock_exist());
+    });
+    assert!(
+        unconnected_log.raised_errors[0].contains(
+            "UQuartzClockHandle::StartClock: this clock handle isn't connected to a clock"
+        )
+    );
+    let (_, unsub_log) = capture_quartz_script_errors(|| {
+        let guard = handle.lock().unwrap_or_else(|p| p.into_inner());
+        guard.unsubscribe_from_time_division(EQuartzCommandQuantization::Beat);
+        guard.unsubscribe_from_all_time_divisions();
+    });
+    assert!(unsub_log.raised_errors.is_empty());
+
+    verify_play_quantized_errors(&handle, clock_name)?;
+    set_should_raise_clock_handle_script_errors(prev_raise);
+    set_simulate_no_audio_device(prev_sim);
+    Ok(())
+}
+
+/// Assert `None` and worldless context script errors on `UQuartzSubsystem`.
+fn verify_subsystem_context_errors(sub: &mut UQuartzSubsystem) {
+    let (_, none_log) = capture_quartz_script_errors(|| {
+        let _ = sub.create_new_clock(None, "C", FQuartzClockSettings::default(), false, true);
+        sub.delete_clock_by_name(None, "C");
+        sub.delete_clock_by_handle(None, None);
+        let _ = sub.get_handle_for_clock(None, "C");
+        let _ = sub.get_game_thread_to_audio_render_thread_average_latency(None);
+        let _ = sub.get_game_thread_to_audio_render_thread_min_latency(None);
+        let _ = sub.get_game_thread_to_audio_render_thread_max_latency(None);
+        let _ = sub.get_round_trip_average_latency(None);
+        let _ = sub.get_round_trip_min_latency(None);
+        let _ = sub.get_round_trip_max_latency(None);
+    });
+    for (idx, fn_name) in [
+        "CreateNewClock",
+        "DeleteClockByName",
+        "DeleteClockByHandle",
+        "GetHandleForClock",
+        "GetGameThreadToAudioRenderThreadAverageLatency",
+        "GetGameThreadToAudioRenderThreadMinLatency",
+        "GetGameThreadToAudioRenderThreadMaxLatency",
+        "GetRoundTripAverageLatency",
+        "GetRoundTripMinLatency",
+        "GetRoundTripMaxLatency",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let prefix = format!("UQuartzSubsystem::{fn_name}: ");
+        assert!(none_log.raised_errors[idx].starts_with(&prefix));
+        assert!(none_log.raised_errors[idx].contains("WorldContextObject must not be None"));
+    }
+    let (_, worldless_log) = capture_quartz_script_errors(|| {
+        let missing = "QuartzSubsystemSpec_Missing";
+        let _ = sub.create_new_clock(
+            Some(&mut FQuartzWorldContext::worldless("Transient")),
+            missing,
+            FQuartzClockSettings::default(),
+            false,
+            true,
+        );
+        assert!(!sub.does_clock_exist(missing));
+        let _ = sub.get_handle_for_clock(
+            Some(&mut FQuartzWorldContext::worldless("Transient")),
+            missing,
+        );
+    });
+    assert!(worldless_log.raised_errors[0].contains("UQuartzSubsystem::CreateNewClock: "));
+    assert!(worldless_log.raised_errors[0].contains("isn't in a world"));
+    assert!(worldless_log.raised_errors[1].contains("UQuartzSubsystem::GetHandleForClock: "));
+    assert!(worldless_log.raised_errors[1].contains("isn't in a world"));
+}
+
+/// Port UE 6 `Audio.Quartz.Subsystem` automation spec assertions and `DEV-007` offset check.
+fn quartz_subsystem_reference() -> Result<(), String> {
+    let prev_sim = simulate_no_audio_device();
+    set_simulate_no_audio_device(true);
+    let mut sub = UQuartzSubsystem::new();
+    let clock_name = "QuartzSubsystemSpec_Clock";
+    let ((created, found), create_log) = capture_quartz_script_errors(|| {
+        let created = sub.create_new_clock(
+            Some(&mut FQuartzWorldContext::headless_world()),
+            clock_name,
+            FQuartzClockSettings::default(),
+            false,
+            true,
+        );
+        let found =
+            sub.get_handle_for_clock(Some(&mut FQuartzWorldContext::headless_world()), clock_name);
+        (created, found)
+    });
+    assert!(create_log.raised_errors.is_empty());
+    assert!(created.is_some());
+    assert_eq!(
+        found
+            .ok_or("GetHandleForClock returned None")?
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_clock_name(),
+        clock_name
+    );
+    assert!(sub.does_clock_exist(clock_name));
+    sub.delete_clock_by_name(Some(&mut FQuartzWorldContext::headless_world()), clock_name);
+
+    verify_subsystem_context_errors(&mut sub);
+    let offset = FQuartzOffset::Milliseconds(10.0);
+    assert_eq!(
+        offset
+            .get_offset_in_audio_frames(&FQuartzClockTickRate::from_bpm(60.0, 48_000.0), 48_000.0),
+        480
+    );
+    set_simulate_no_audio_device(prev_sim);
+    Ok(())
+}
+
 /// Run all ported UE6 SignalProcessing reference checks.
 pub fn run() -> Result<(), String> {
     delay_reference().map_err(|e| format!("UE6 delay reference: {e}"))?;
@@ -602,5 +922,7 @@ pub fn run() -> Result<(), String> {
     stereo_delay_reference().map_err(|e| format!("UE6 stereo delay reference: {e}"))?;
     fft_convolution_reference().map_err(|e| format!("UE6 FFT convolution reference: {e}"))?;
     mixer_architecture_reference().map_err(|e| format!("UE6 mixer architecture reference: {e}"))?;
+    quartz_clock_handle_reference().map_err(|e| format!("UE6 Quartz handle reference: {e}"))?;
+    quartz_subsystem_reference().map_err(|e| format!("UE6 Quartz subsystem reference: {e}"))?;
     Ok(())
 }

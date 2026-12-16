@@ -1,6 +1,9 @@
 use niagara::compiled_data as compiled;
 use niagara::curve::UNiagaraDataInterfaceCurve;
+use niagara::data_set_accessor::store_half;
 use niagara::dataset::FNiagaraDataSet;
+use niagara::mesh_props;
+use niagara::meshes::FNiagaraRendererMeshes;
 use niagara::niagara_collision as col;
 use niagara::niagara_data_interface_collision_query as cq_di;
 use niagara::niagara_data_interface_render_target_2d as rt2d_di;
@@ -12,6 +15,17 @@ use niagara::niagara_effect_type as effect_type;
 use niagara::niagara_light_renderer_properties as light_props;
 use niagara::niagara_renderer_lights as lights;
 use niagara::niagara_system_simulation as sim;
+use niagara::renderer::FNiagaraRenderer;
+use niagara::renderer_properties::{ENiagaraRendererMotionVectorSetting, FNiagaraRendererLayout};
+use niagara::ribbon_props as rib_props;
+use niagara::ribbons::{
+    FNiagaraIndexGenerationInput, FNiagaraRendererRibbons, FNiagaraRibbonTessellationSmoothingData,
+};
+use niagara::sprite_props::{
+    ENiagaraSpriteAlignment, ENiagaraSpriteFacingMode, ENiagaraSpriteNormalsMode,
+    UNiagaraSpriteRendererProperties,
+};
+use niagara::sprites::FNiagaraRendererSprites;
 use niagara::vector_vm as vm;
 use std::sync::Arc;
 use ue_core::transform::{FQuat, FTransform};
@@ -736,6 +750,215 @@ fn verify_texture_and_rt2d_vm() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify sprite basis/normals, ribbon multi-ribbon UVs/tessellation, mesh facing, and CPU data transfer.
+fn verify_renderers_and_transfer() -> Result<(), String> {
+    let mk_var = |name: &str, ty: &str, f: u32, h: u32, i: u32| compiled::FNiagaraVariableBase {
+        name: name.to_string(),
+        type_name: ty.to_string(),
+        layout_info: compiled::FNiagaraTypeLayoutInfo {
+            float_components: f,
+            half_components: h,
+            int32_components: i,
+        },
+    };
+    let mut cd = compiled::FNiagaraDataSetCompiledData::new();
+    cd.variables = vec![
+        mk_var("Position", "Position", 3, 0, 0),
+        mk_var("Age", "float", 1, 0, 0),
+        mk_var("Color", "HalfVec4", 0, 4, 0),
+        mk_var("RibbonID", "ID", 0, 0, 2),
+        mk_var("MeshIndex", "int32", 0, 0, 1),
+    ];
+    cd.build_layout();
+
+    let mut ds = FNiagaraDataSet::new();
+    ds.init(Some(Arc::new(cd.clone())), 2);
+    ds.begin_simulate(true)?;
+    ds.allocate(4, false)?;
+    if let Some(buf) = ds.get_destination_data_mut() {
+        buf.set_num_instances(4);
+        let write_f = |b: &mut niagara::dataset::FNiagaraDataBuffer,
+                       c: usize,
+                       i: usize,
+                       v: f32|
+         -> Result<(), String> {
+            let s = b.get_float_component_mut(c).ok_or("Missing float")?;
+            s[i] = v.to_bits();
+            Ok(())
+        };
+        let write_h = |b: &mut niagara::dataset::FNiagaraDataBuffer,
+                       c: usize,
+                       i: usize,
+                       v: f32|
+         -> Result<(), String> {
+            let s = b.get_half_component_mut(c).ok_or("Missing half")?;
+            s[i] = u32::from(store_half(v));
+            Ok(())
+        };
+        let write_i = |b: &mut niagara::dataset::FNiagaraDataBuffer,
+                       c: usize,
+                       i: usize,
+                       v: i32|
+         -> Result<(), String> {
+            let s = b.get_int32_component_mut(c).ok_or("Missing int")?;
+            s[i] = v as u32;
+            Ok(())
+        };
+        for i in 0..4usize {
+            write_f(buf, 0, i, (i % 2) as f32 * 50.0)?;
+            write_f(buf, 1, i, (i % 2) as f32 * 50.0)?;
+            write_f(buf, 2, i, 0.0)?;
+            write_f(buf, 3, i, i as f32 * 0.25)?;
+            for c in 0..4 {
+                write_h(buf, c, i, 0.5)?;
+            }
+            write_i(buf, 0, i, if i < 2 { 10 } else { 20 })?;
+            write_i(buf, 1, i, 1)?;
+            write_i(buf, 2, i, (i % 2) as i32)?;
+        }
+    }
+    ds.end_simulate(true)?;
+    let buf = ds
+        .get_current_data()
+        .ok_or("Missing renderer unit buffer")?;
+
+    let mut layout = FNiagaraRendererLayout::default();
+    layout.initialize(4);
+    assert!(layout.set_variable(Some(&cd), &cd.variables[0], 0));
+    assert!(layout.set_variable(Some(&cd), &cd.variables[1], 1));
+    assert!(layout.set_variable(Some(&cd), &cd.variables[1], 2));
+    assert!(layout.set_variable(Some(&cd), &cd.variables[2], 3));
+    layout.finalize();
+    let transfer = FNiagaraRenderer::transfer_data_to_gpu(&layout, &[2], buf);
+    assert_eq!(transfer.float_stride_elements, 4);
+    assert_eq!(transfer.half_stride_elements, 4);
+    assert_eq!(transfer.int_stride_elements, 4);
+    assert_eq!(transfer.float_data[0], 0.0);
+    assert_eq!(transfer.float_data[1], 50.0);
+    assert_eq!(transfer.half_data[0], store_half(0.5));
+    assert_eq!(transfer.int_data, vec![0, 1, 0, 1]);
+
+    let (right, _down, normal) = FNiagaraRendererSprites::compute_sprite_basis(
+        ENiagaraSpriteFacingMode::FaceCameraDistanceBlend,
+        ENiagaraSpriteAlignment::VelocityAligned,
+        [0.0, 0.0, 100.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 50.0, 0.0],
+        0.0,
+        10.0,
+        50.0,
+    );
+    assert!((right[0] * right[0] + right[1] * right[1] + right[2] * right[2] - 1.0).abs() < 1e-4);
+    assert!((normal[2].abs() - 1.0).abs() < 1e-4);
+    let cyl_n = FNiagaraRendererSprites::compute_sprite_normal(
+        ENiagaraSpriteNormalsMode::Cylindrical,
+        [10.0, 0.0, 50.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    );
+    assert!((cyl_n[0] - 1.0).abs() < 1e-4 && cyl_n[2].abs() < 1e-4);
+    assert_eq!(
+        UNiagaraSpriteRendererProperties::get_default_cutout_octagon().len(),
+        8
+    );
+
+    let mut rib_props = rib_props::UNiagaraRibbonRendererProperties {
+        curve_tension: 0.25,
+        uv0_settings: rib_props::FNiagaraRibbonUVSettings {
+            distribution_mode: rib_props::ENiagaraRibbonUVDistributionMode::TiledOverRibbonLength,
+            tiling_length: 25.0,
+            ..Default::default()
+        },
+        ..rib_props::UNiagaraRibbonRendererProperties::default()
+    };
+    rib_props.cache_from_compiled_data(Some(&cd));
+    let rib_geo = FNiagaraRendererRibbons::generate_vertex_buffer_from_buffer(&rib_props, buf);
+    assert_eq!(rib_geo.ribbon_info_lookup.len(), 2);
+    assert_eq!(rib_geo.segment_data.len(), 2);
+    let shape = FNiagaraRendererRibbons::initialize_shape(&rib_props);
+    let mut ib = Vec::new();
+    let index_gen = FNiagaraIndexGenerationInput {
+        sub_segment_count: 2,
+        segment_bit_shift: 4,
+        sub_segment_bit_shift: 2,
+        ..FNiagaraIndexGenerationInput::default()
+    };
+    FNiagaraRendererRibbons::append_to_index_buffer_cpu(
+        &index_gen,
+        &shape,
+        &rib_geo.segment_data,
+        true,
+        &mut ib,
+    );
+    assert_eq!(ib.len(), 2 * 2 * 6);
+    let smoothing = FNiagaraRibbonTessellationSmoothingData {
+        tessellation_angle: 0.5,
+        tessellation_curvature: 10.0,
+        ..Default::default()
+    };
+    assert!(
+        FNiagaraRendererRibbons::calculate_tessellation_factor(&rib_props, &smoothing, 100.0, 1.0)
+            >= 1
+    );
+
+    let mut mesh_props = mesh_props::UNiagaraMeshRendererProperties {
+        motion_vector_setting: ENiagaraRendererMotionVectorSetting::Disable,
+        ..mesh_props::UNiagaraMeshRendererProperties::default()
+    };
+    mesh_props.cache_from_compiled_data(Some(&cd));
+    assert_eq!(
+        FNiagaraRendererMeshes::sort_and_cull_mesh_indices(
+            &mesh_props,
+            1,
+            buf,
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            400
+        ),
+        vec![1, 3]
+    );
+    let q = FNiagaraRendererMeshes::calculate_mesh_orientation(
+        mesh_props::ENiagaraMeshFacingMode::Velocity,
+        true,
+        [0.0, 0.0, 1.0],
+        mesh_props::ENiagaraMeshLockedAxisSpace::World,
+        [0.0; 3],
+        [10.0, 5.0, 3.0],
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        &identity_mat4(),
+    );
+    assert!((q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3] - 1.0).abs() < 1e-4);
+    let mp = mesh_props::FNiagaraMeshRendererMeshProperties {
+        b_use_lod_range: true,
+        lod_mode: mesh_props::ENiagaraMeshLODMode::LODBias,
+        lod_bias: 2,
+        lod_range_min: 1,
+        lod_range_max: 2,
+        ..Default::default()
+    };
+    assert_eq!(FNiagaraRendererMeshes::resolve_mesh_lod(&mp, 1, 4), 2);
+    Ok(())
+}
+
+/// Identity 4x4 matrix helper for mesh facing verification.
+fn identity_mat4() -> [[f32; 4]; 4] {
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
 /// Run all Niagara curve, spline, scalability, light renderer, and system simulation unit tests.
 pub fn run() -> Result<(), String> {
     verify_curves()?;
@@ -745,5 +968,6 @@ pub fn run() -> Result<(), String> {
     verify_system_simulation()?;
     verify_collision_query_vm()?;
     verify_texture_and_rt2d_vm()?;
+    verify_renderers_and_transfer()?;
     Ok(())
 }

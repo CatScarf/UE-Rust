@@ -149,7 +149,7 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
     surface.roughness=parameters.z;
     surface.shadingModel=(uint)round(parameters.w*255)&15;
     surface.transmission=0;
-    if(surface.shadingModel==2 || surface.shadingModel==6 || surface.shadingModel==7 || surface.shadingModel==8)
+    if(surface.shadingModel==2 || surface.shadingModel==3 || surface.shadingModel==6 || surface.shadingModel==7 || surface.shadingModel==8)
     {
         float4 customData=GBufferD.Load(at);
         surface.transmission=surface.shadingModel==7?customData:float4(customData.rgb*customData.rgb,customData.a);
@@ -180,7 +180,17 @@ uint2 EncodeSceneColor(float3 color)
 #include "Lumen/LumenScreenProbeGatherTemporal.usf"
 #include "Lumen/LumenScreenProbeHistoryFix.usf"
 
-// Integrate screen probes and sky irradiance before applying material occlusion.
+// Fold secondary diffuse lobes into the receiver when no backface irradiance plane is bound.
+float3 GatherDiffuseColor(FDeferredSurface s)
+{
+    float3 color=s.base*(1-s.metallic);
+    if(s.shadingModel==6)color+=s.transmission.rgb*(1.0/3.141592653589793);
+    if(s.shadingModel==2 || s.shadingModel==3)color+=s.transmission.rgb;
+    if(s.shadingModel==8)color+=s.transmission.rgb*s.transmission.a;
+    return color;
+}
+
+// Combine temporal irradiance with the material and the filtered screen-space visibility.
 float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uint film,bool sky,out float3 specular)
 {
     specular=0;
@@ -195,16 +205,19 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
         float3 reflection=gather.specular;
         // Invalid samples have no incident radiance until the temporal pass supplies history.
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
+        diffuse=GatherDiffuseColor(s);
         lighting=diffuse*gather.diffuse;
 #if UE_EXTERNAL_BRDF
         if(ReflectionTraceDistance>0)specular=reflection;
         else
 #endif
         {
-            specular=reflection*EnvBRDF(f0,s.roughness,dot(s.normal,v))*s.occlusion;
+            specular=reflection*EnvBRDF(f0,s.roughness,saturate(dot(s.normal,v)));
         }
         FScreenBentNormal bent=ResolveShortRangeAO(gather.bent,s.normal);
-        ApplyShortRangeOcclusion(bent,s.normal,v,s.roughness,diffuse,lighting,specular);
+        bool foliage=s.shadingModel==2||s.shadingModel==6;
+        ApplyShortRangeOcclusion(bent,s.normal,v,s.roughness,s.base,foliage,lighting,specular);
+        return lighting;
     }
     return lighting*s.occlusion;
 }
@@ -440,6 +453,11 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             if(dot(n,view)<0)n=-n;
             if(DeferredPassMode==1)
             {
+                if(GatherOcclusionParameters().intensity<=0)
+                {
+                    SceneOutput[index]=uint2(PackShortRangeAO(n),0);
+                    return;
+                }
                 FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
                 SceneOutput[index]=uint2(PackShortRangeAO(bent.direction*bent.visibility),0);
                 return;

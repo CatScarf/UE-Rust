@@ -442,6 +442,11 @@ impl FLumenCardRenderer {
             .map(|(_, mip)| mip)
     }
 
+    /// Prefer mirror-visible pages only when the cache contains resident sparse detail.
+    pub(super) fn prioritize_high_resolution(&self, page: usize) -> bool {
+        !self.high_mips.is_empty() && self.feedback.recently_used(page, self.frame)
+    }
+
     /// Receive feedback only from the capture state that produced these virtual addresses.
     pub fn feedback(&self) -> &rhi::FRHISurfaceCacheFeedback {
         &self.feedback.readback
@@ -814,7 +819,7 @@ impl FLumenCardRenderer {
         let size = self.capture_size.map(|v| v / PHYSICAL_PAGE_SIZE);
         let mut temporary = FLumenSurfaceCacheAllocator::new(size)
             .map_err(|e| format!("Reset temporary capture pages: {e}"))?;
-        self.allocate_pending(&cards, &mut temporary)
+        self.allocate_pending(meshes, &cards, &mut temporary)
             .map_err(|e| format!("Continue surface capture: {e}"))?;
         self.process_invalidations(&cards, &mut temporary)
             .map_err(|e| format!("Recapture invalidated surface pages: {e}"))?;
@@ -823,12 +828,15 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Expire unused surface pages: {e}"))?
         {}
         self.refresh(&cards, &mut temporary)
-            .map_err(|e| format!("Refresh surface capture: {e}"))
+            .map_err(|e| format!("Refresh visible surface pages: {e}"))?;
+        self.feedback.invalidate_usage(&self.dirty_pages);
+        Ok(())
     }
 
     /// Rebuild the distance histogram from outstanding requests only.
     fn allocate_pending(
         &mut self,
+        meshes: &[FLumenMeshCards],
         cards: &[&FLumenCard],
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
@@ -836,8 +844,17 @@ impl FLumenCardRenderer {
             return Ok(());
         }
         let mut requests = self.pending.clone();
+        let locked_count = requests.len();
         self.update_surface_cache_feedback(cards, &mut requests)
             .map_err(|e| format!("Gather feedback requests: {e}"))?;
+        // Native feedback is appended to task zero before the request histogram is traversed.
+        if requests.len() > locked_count {
+            let first_task_end: usize = meshes.iter().take(128).map(|mesh| mesh.cards.len()).sum();
+            let insertion = self
+                .pending
+                .partition_point(|request| request.card_index < first_task_end);
+            requests[insertion..].rotate_left(locked_count - insertion);
+        }
         FLumenSurfaceCacheUpdateMeshCardsTask::select_with_limits(
             &mut requests,
             self.captures_per_frame,
@@ -1089,7 +1106,7 @@ impl FLumenCardRenderer {
             capture_size: size.map(|n| n * PHYSICAL_PAGE_SIZE),
         };
         renderer
-            .allocate_pending(&cards, &mut temporary)
+            .allocate_pending(meshes, &cards, &mut temporary)
             .map_err(|e| format!("Schedule initial card captures: {e}"))?;
         Ok(renderer)
     }

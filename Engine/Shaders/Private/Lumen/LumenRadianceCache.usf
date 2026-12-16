@@ -10,16 +10,20 @@ uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale,bool filt
     uint frame=LumenViewFrameIndex()&7u;
     uint2 xy=uint2(slot%128,slot/128)*CacheSide+texel;
     float3 color=max(value,0.)*(1./16.);
-    float3 precision=float3(1./64.,1./64.,1./32.);
-#if UE_EXTERNAL_BRDF
-    float noise=filtered?ScreenNoiseScalar(xy,frame):Rand16ToFloat(Rand3DPCG16(int3(xy/scale,frame)).x);
-    color=QuantizeFloatColor(color,precision,noise);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    if(filtered)
+        color=QuantizeForFloatRenderTarget(color,ScreenNoiseScalar(xy,frame));
+    else
+        color=QuantizeForFloatRenderTarget(color,int3(xy/scale,frame));
+    float3 stored=UnpackR11G11B10F(PackR11G11B10F(max(color,0)));
+    return EncodeSHRecord(float4(stored*16.,0));
 #else
+    float3 precision=float3(1./64.,1./64.,1./32.);
     float noise=ScreenNoiseScalar(xy/scale,frame);
     color+=asfloat(asuint(color*precision)&0x7f800000u)*noise;
-#endif
     uint3 packed=f32tof16(min(color,64512.))&uint3(0x7ff0,0x7ff0,0x7fe0);
     return EncodeSHRecord(float4(f16tof32(packed)*16.,0));
+#endif
 }
 
 // Trace one equal-area directional tile starting beyond the cell diagonal.

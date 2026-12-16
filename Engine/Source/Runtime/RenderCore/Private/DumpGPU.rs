@@ -1396,8 +1396,7 @@ impl FCapture {
                         support.push((neighbors.count_ones() * 255).div_ceil(4) as u8);
                         age.extend_from_slice(&header[44..46]);
                         stability.extend_from_slice(&((state & 15) as u16).to_le_bytes());
-                        let ratio = (state >> 4) as f32 / width as f32;
-                        moving.push((ratio * 255.).round() as u8);
+                        moving.push((state >> 4) as u8);
                     }
                     self.record(
                         &plane("ScreenProbeHistoryCoverage", "PF_R8", size),
@@ -1463,6 +1462,17 @@ impl FCapture {
                 let atlas = Self::probe_tiles(bytes, size, side as usize, 16)
                     .map_err(|e| format!("Arrange {} samples: {e}", resource.name))?;
                 if resource.name == "ScreenProbeRadiance" {
+                    let disocclusion: Vec<u8> = data[..count * 56]
+                        .as_chunks::<56>()
+                        .0
+                        .iter()
+                        .map(|header| if header[47] & 0x80 != 0 { 255 } else { 0 })
+                        .collect();
+                    self.record(
+                        &plane("ScreenProbeDisocclusion", "PF_R8", size),
+                        &disocclusion,
+                    )
+                    .map_err(|e| format!("Export probe disocclusion: {e}"))?;
                     let distances: Vec<_> = atlas
                         .as_chunks::<16>()
                         .0

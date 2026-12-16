@@ -885,6 +885,10 @@ pub fn lumen_reflection_sampling(
             &[
                 ("ApplyLumenReflectionsSmoothBias", &["float"]),
                 ("LumenCombineReflectionsAlpha", &["float", "bool"]),
+                (
+                    "RoughReflectionsDiffuseLerp",
+                    &["float", "bool", "float", "float", "float"],
+                ),
             ],
         )
         .map_err(|e| format!("Link material weighting: {e}"))?;

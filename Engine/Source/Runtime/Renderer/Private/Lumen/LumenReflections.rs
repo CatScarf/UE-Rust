@@ -89,6 +89,7 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
             0.
         },
         max_roughness: roughness.min(1.),
+        foliage_roughness: c.foliage_roughness,
         fade_length: if lumen {
             c.fade_length.clamp(0.001, 1.)
         } else {

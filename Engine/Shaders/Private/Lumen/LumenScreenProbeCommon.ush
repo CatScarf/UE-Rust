@@ -71,25 +71,79 @@ uint2 EncodeSHRecord(float4 value)
     return words.xz|(words.yw<<16);
 }
 
-// Integrate equal-area directions and transpose color channels into the directional atlas.
-void ConvertToIrradiance(uint2 size,uint probe,uint lane,uint rays)
+// Keep the two possible wave partials separate until all group lanes have finished.
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+groupshared float3 ProbeWaveSH[2][9];
+
+// Project the mounted SH basis across a single 8x8 direction tile.
+void ProjectProbeWaves(uint lane,uint rays,float exposure)
 {
-    if(lane<9)
+    uint wave=lane/WaveGetLaneCount();
+    float3 color=lane<rays?IncomingRadiance[lane]*exposure:0;
+    float3 direction=lane<rays?IncomingDirection[lane]:float3(0,0,1);
+    float inverseCount=rcp(float(rays));
+    [unroll]for(uint band=0;band<9;band++)
     {
-        float3 sum=0;
-        [loop]for(uint i=0;i<rays;i++)
-            sum+=IncomingRadiance[i]*ProbeBasis(IncomingDirection[i],lane);
-        ProbeSHCoefficients[lane]=sum/max(rays,1u);
+        float3 contribution=color*ProbeBasis(direction,band);
+        float3 partial=WaveActiveSum(contribution)*inverseCount;
+        if(WaveIsFirstLane())ProbeWaveSH[wave][band]=partial;
     }
     GroupMemoryBarrierWithGroupSync();
+    if(lane<9)
+    {
+        float3 coefficient=ProbeWaveSH[0][lane];
+        if(WaveGetLaneCount()==32)coefficient+=ProbeWaveSH[1][lane];
+        ProbeSHCoefficients[lane]=coefficient;
+    }
+}
+#endif
+
+// Preserve sample order when projecting a larger tile or using the scalar permutation.
+void ProjectProbeDirections(uint lane,uint rays,float exposure)
+{
+    if(lane>=9)return;
+    float3 sum=0;
+    [loop]for(uint i=0;i<rays;i++)
+        sum+=ProbeBasis(IncomingDirection[i],lane)*(IncomingRadiance[i]*exposure);
+    ProbeSHCoefficients[lane]=sum*rcp(float(max(rays,1u)));
+}
+
+// Quantize only the ambient plane to the unsigned lighting format.
+float3 StoreProbeAmbient(uint2 size,uint probe,float3 ambient)
+{
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    uint2 tile=uint2(probe%size.x,probe/size.x);
+    int3 seed=int3(tile,(IntegrateProbes>>12)&7);
+    float3 rounded=QuantizeForFloatRenderTarget(ambient,seed);
+    return UnpackR11G11B10F(PackR11G11B10F(max(rounded,0)));
+#else
+    return ambient;
+#endif
+}
+
+// Transpose the pre-exposed projection into scene-linear records for the shared history.
+void ConvertToIrradiance(uint2 size,uint probe,uint lane,uint rays,float exposure)
+{
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    if(rays<=64 && (WaveGetLaneCount()==32 || WaveGetLaneCount()==64))
+        ProjectProbeWaves(lane,rays,exposure);
+    else
+#endif
+        ProjectProbeDirections(lane,rays,exposure);
+    GroupMemoryBarrierWithGroupSync();
     uint dst=ProbeSHAddress(size,probe);
-    if(lane==0)SceneOutput[dst]=EncodeSHRecord(float4(ProbeSHCoefficients[0],1));
+    if(lane==0)
+    {
+        float3 dc=StoreProbeAmbient(size,probe,ProbeSHCoefficients[0]);
+        SceneOutput[dst]=EncodeSHRecord(float4(dc/exposure,1));
+    }
     if(lane<6)
     {
         uint start=1+4*(lane&1);
         float4 v;
         [unroll]for(uint i=0;i<4;i++)v[i]=ProbeSHCoefficients[start+i][lane/2];
-        SceneOutput[dst+1+lane]=EncodeSHRecord(v);
+        float4 directional=f16tof32(f32tof16(v));
+        SceneOutput[dst+1+lane]=EncodeSHRecord(directional/exposure);
     }
 }
 

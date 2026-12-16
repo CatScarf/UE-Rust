@@ -1113,6 +1113,7 @@ impl FSceneRenderer {
                     blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
+                    view_frame_index: 0,
                     prev_transforms_reset: true,
                     probe_resolution: Default::default(),
                     radiance_cache: Default::default(),
@@ -1309,6 +1310,7 @@ impl FSceneRenderer {
                             && l.indirect_lighting_intensity > 0.
                     })
                 }));
+        let view_frame_index = self.states[0].next_frame_index(view);
         let prev_transforms_reset = self.states[0].prev_transforms_reset(view, real_time);
         let history = &mut self.states[0].probes;
         if prev_transforms_reset && !view.state_prev_view_info_is_read_only {
@@ -1349,6 +1351,7 @@ impl FSceneRenderer {
                     .then(system_textures::FSystemTextures::preintegrated_gf),
                 screen_probes: probes,
                 probe_history,
+                view_frame_index,
                 prev_transforms_reset,
                 probe_resolution: lumen_screen_probe_gather::resolution(
                     view,
@@ -1370,6 +1373,12 @@ impl FSceneRenderer {
                         ordered_cache: self.game_time.is_some(),
                         history_fix: self.quality.history_fix && repair.is_some(),
                         history_frames,
+                        spatial_constants: gather.spatial_filter().map(f32::to_bits),
+                        rough_specular_constants: gather
+                            .rough_specular(view.post_process.lumen_reflections.foliage_roughness),
+                        occlusion_constants: gather
+                            .occlusion(view.post_process.lumen_ambient_occlusion_intensity)
+                            .map(f32::to_bits),
                         horizon_constants: [
                             slices,
                             steps,

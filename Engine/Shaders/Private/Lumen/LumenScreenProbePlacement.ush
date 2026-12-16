@@ -1,6 +1,7 @@
 static const float MinimumProbeInterpolationWeight=0.01;
 groupshared uint ProbeReceiverNormal;
 groupshared float ProbeReceiverDepth;
+groupshared uint ProbeBackfaceDiffuse;
 
 // Encode the downsampled normal into the two UNORM channels consumed by tracing.
 uint PackReceiverNormal(float3 normal)
@@ -35,6 +36,8 @@ struct FProbeReceiver
     float depth;
     uint primitive;
     float roughness;
+    bool backfaceDiffuse;
+    uint shadingModel;
 };
 
 // Read a receiver at the actual full-resolution GBuffer sample center.
@@ -52,7 +55,11 @@ FProbeReceiver LoadProbeReceiver(float2 primary)
     receiver.normal=normalize(packed.xyz*2-1);
     if(dot(axis,receiver.normal)>0)receiver.normal=-receiver.normal;
     receiver.primitive=(uint)packed.w;
-    receiver.roughness=GBufferB.Load(at).z;
+    float4 material=GBufferB.Load(at);
+    uint model=uint(round(material.w*255))&15u;
+    receiver.roughness=material.z;
+    receiver.backfaceDiffuse=model==2u || model==6u;
+    receiver.shadingModel=model;
     return receiver;
 }
 
@@ -202,6 +209,7 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry)
     ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
     ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
     ProbeRoughness=receiver.roughness;
+    ProbeBackfaceDiffuse=receiver.backfaceDiffuse?1u:0u;
     ReceiverId=receiver.primitive;
     return tile;
 }

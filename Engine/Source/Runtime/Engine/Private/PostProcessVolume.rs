@@ -305,6 +305,7 @@ pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
     pub lumen_final_gather_quality: Option<f32>,
     pub lumen_final_gather_lighting_update_speed: Option<f32>,
+    pub lumen_ambient_occlusion_intensity: Option<f32>,
     pub lumen_scene_detail: Option<f32>,
     pub lumen_diffuse_color_boost: Option<f32>,
     pub lumen_scene_lighting_quality: Option<f32>,
@@ -534,6 +535,10 @@ impl FPostProcessOverrides {
                     &mut values.lumen_final_gather_quality,
                     defaults.lumen_final_gather_quality,
                 ),
+                "LumenAmbientOcclusionIntensity" => (
+                    &mut values.lumen_ambient_occlusion_intensity,
+                    defaults.lumen_ambient_occlusion_intensity,
+                ),
                 "LumenFinalGatherLightingUpdateSpeed" => (
                     &mut values.lumen_final_gather_lighting_update_speed,
                     defaults.lumen_final_gather_lighting_update_speed,
@@ -681,6 +686,10 @@ impl FPostProcessOverrides {
             (
                 &mut settings.lumen_final_gather_quality,
                 self.lumen_final_gather_quality,
+            ),
+            (
+                &mut settings.lumen_ambient_occlusion_intensity,
+                self.lumen_ambient_occlusion_intensity,
             ),
             (
                 &mut settings.lumen_final_gather_lighting_update_speed,

@@ -51,13 +51,28 @@ impl FFeedbackLayout {
         })
     }
 
-    /// Bound the transfer by the fixed compacted allocation, including the header.
-    fn readback_bytes(self) -> usize {
+    /// Keep the compacted request header separate from the unpacked per-page usage plane.
+    fn request_bytes(self) -> usize {
         if self.capacity == 0 {
             0
         } else {
             Self::OUTPUT_SIZE as usize * 8
         }
+    }
+
+    /// Locate the native usage scatter after the append allocator and its data.
+    fn usage_start(self) -> u64 {
+        u64::from(self.offset + 1 + self.capacity) * 8
+    }
+
+    /// Match each usage record to one uint2 of the reflection scratch UAV.
+    fn usage_bytes(self) -> usize {
+        self.page_count as usize * 8
+    }
+
+    /// Stage both planes in the same copy submission and map them once.
+    fn readback_bytes(self) -> usize {
+        self.request_bytes() + self.usage_bytes()
     }
 
     /// Reserve a timestamp per virtual page for the high resolution usage scatter.
@@ -81,6 +96,7 @@ impl FFeedbackLayout {
         // SAFETY: Four world pass words occupy indices four through seven in the shared constants.
         unsafe {
             list.SetComputeRoot32BitConstants(14, 4, values.as_ptr().cast(), 4);
+            list.SetComputeRoot32BitConstant(2, self.page_count, 1);
         }
     }
 }
@@ -102,10 +118,10 @@ impl FFeedbackReadback {
     /// Read only the allocated feedback range after the frame fence has completed.
     fn publish(
         &self,
-        bytes: usize,
-        capacity: u32,
+        layout: FFeedbackLayout,
         receiver: &rhi::FRHISurfaceCacheFeedback,
     ) -> Result<(), String> {
+        let bytes = layout.readback_bytes();
         if bytes == 0 || bytes > self.bytes {
             return Err(format!(
                 "Surface feedback needs {bytes} bytes of {}",
@@ -126,11 +142,10 @@ impl FFeedbackReadback {
             let result = if ptr.is_null() {
                 Err("Missing surface feedback mapping".to_owned())
             } else {
+                let mapped = std::slice::from_raw_parts(ptr.cast::<u8>(), bytes);
+                let (requests, usage) = mapped.split_at(layout.request_bytes());
                 receiver
-                    .publish(
-                        capacity,
-                        std::slice::from_raw_parts(ptr.cast::<u8>(), bytes),
-                    )
+                    .publish_with_usage(layout.capacity, requests, usage)
                     .map_err(|e| format!("Decode reflection feedback: {e}"))
             };
             self.resource.Unmap(0, Some(&D3D12_RANGE::default()));
@@ -296,6 +311,7 @@ impl FReflectionPass {
                 .validate()
                 .map_err(|e| format!("Configure reflection filter: {e}"))?;
             if !(0.0..=1.).contains(&p.max_roughness)
+                || !p.foliage_roughness.is_finite()
                 || !(0.0..=1.).contains(&p.intensity)
                 || !(0.0..=1.).contains(&p.fade_length)
                 || p.iterations > 255
@@ -373,11 +389,7 @@ impl FReflectionPass {
         self.readback
             .as_ref()
             .ok_or("Missing completed reflection feedback")?
-            .publish(
-                self.feedback.readback_bytes(),
-                self.feedback.capacity,
-                receiver,
-            )
+            .publish(self.feedback, receiver)
             .map_err(|e| format!("Complete surface feedback: {e}"))
     }
 
@@ -413,7 +425,7 @@ impl FReflectionPass {
             "Scene/Lumen/SurfaceCacheFeedback/Readback",
             &["Lumen.Feedback"],
         );
-        dump.compacted_feedback(traces, offset, bytes)
+        dump.compacted_feedback(traces, offset, layout.request_bytes())
             .map_err(|e| format!("Capture compacted feedback: {e}"))?;
         FD3D12DynamicRHI::transition(
             list,
@@ -424,7 +436,15 @@ impl FReflectionPass {
         #[allow(unsafe_code)]
         // SAFETY: Both buffers are retained through presentation and the active span is bounded above.
         unsafe {
-            list.CopyBufferRegion(&target.resource, 0, traces, offset, bytes as u64);
+            let requests = layout.request_bytes() as u64;
+            list.CopyBufferRegion(&target.resource, 0, traces, offset, requests);
+            list.CopyBufferRegion(
+                &target.resource,
+                requests,
+                traces,
+                layout.usage_start(),
+                layout.usage_bytes() as u64,
+            );
         }
         FD3D12DynamicRHI::transition(
             list,
@@ -631,6 +651,8 @@ impl FReflectionPass {
             let parameters = self
                 .parameters
                 .ok_or("Missing active reflection parameters")?;
+            // Keep the trace threshold independent of sampling bias and denoiser history tests.
+            list.SetComputeRoot32BitConstant(2, parameters.foliage_roughness.to_bits(), 0);
             let trace_controls = [
                 parameters.relative_depth_thickness.to_bits(),
                 parameters.history_depth_thickness.to_bits(),

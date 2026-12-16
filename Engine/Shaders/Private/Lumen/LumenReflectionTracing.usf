@@ -18,7 +18,7 @@ uint2 ReflectionTraceFactor()
 #define ReflectionSmoothBias ExposureDelta
 #define InvRoughnessFadeLength rcp(ReflectionFadeLength)
 #define MaxRoughnessToTrace ReflectionMaxRoughness
-#define MaxRoughnessToTraceForFoliage ExposureLuminance.x
+#define MaxRoughnessToTraceForFoliage XY01.x
 #define LumenReflectionContrast ExposurePercentiles.x
 #define LumenReflectionSpecularScale ExposurePercentiles.y
 #define bLumenReflectionInputIsSSR (ReflectionTraceDistance<=0)
@@ -203,13 +203,14 @@ FReflectionRay MakeReflectionRay(uint2 coord)
     int3 at=int3(coord,0);
     float4 normalId=LoadNormalAndPrimitive(at);
     if(normalId.w<=0)return ray;
-    float3 material=GBufferB.Load(at).xyz;
+    float4 material=GBufferB.Load(at);
+    uint shading=uint(round(material.w*255))&15u;
     ray.roughness=material.z;
 #if UE_EXTERNAL_BRDF
     if(ReflectionTraceDistance>0)
     {
         ray.roughness=ApplyLumenReflectionsSmoothBias(ray.roughness);
-        ray.weight=LumenCombineReflectionsAlpha(ray.roughness,false);
+        ray.weight=LumenCombineReflectionsAlpha(ray.roughness,shading==2u||shading==6u);
     }
     else
 #endif
@@ -483,6 +484,19 @@ float3 ReflectionRadianceStorage(float3 radiance)
     return radiance;
 }
 
+// Clear the transient scatter without erasing the renderer's persistent per-page ages.
+void ClearReflectionPageUsage(uint index,uint area)
+{
+#if UE_EXTERNAL_BRDF
+    uint capacity=asuint(ExposureLogRange.y);
+    if(capacity==0)return;
+    uint base=asuint(ExposureLogRange.x)+1+capacity;
+    uint count=asuint(XY01.y);
+    [loop]for(uint page=index;page<count;page+=area)
+        SceneOutput[base+page]=0;
+#endif
+}
+
 // Retire screen hits and compact only the rays that need off-screen continuation.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(16,16,1)]
@@ -507,6 +521,7 @@ void LumenReflectionTracingCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupI
         float3 sampled=SampleReflectionDirection(ray,id.xy,inversePdf);
         uint area=extent.x*extent.y;
         uint2 packedRay=ray.weight>0?PackReflectionRay(sampled,inversePdf):uint2(0,0);
+        ClearReflectionPageUsage(index,area);
         SceneOutput[area+index]=packedRay;
         ray.direction=UnpackReflectionRay(packedRay).xyz;
         direction=ray.direction;

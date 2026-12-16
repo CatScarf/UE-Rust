@@ -105,7 +105,7 @@ uint PackGatherHistory(float age,float fast)
 }
 
 // Decode scene-linear history independently of the display exposure.
-FGatherLighting LoadGatherLighting(uint index)
+FGatherLighting LoadGatherLightingWithLimit(uint index,float frames)
 {
     uint2 a=PreviousProbeAtlas[4*index];
     uint2 b=PreviousProbeAtlas[4*index+1];
@@ -116,7 +116,7 @@ FGatherLighting LoadGatherLighting(uint index)
     result.valid=(a.y>>16)!=0;
     uint state=(b.y>>16)&255;
     result.lightMotion=(b.y>>24)/255.;
-    float frames=MaxGatherFrames();
+
     result.age=(state&15)==15?frames:(state&15)*(min(15.,frames)/15.);
     result.fast=(state>>4)/15.;
     result.depth=asfloat(c.x);
@@ -126,6 +126,12 @@ FGatherLighting LoadGatherLighting(uint index)
     result.bent=UnpackShortRangeAO(moment.x);
     result.historyPosition=moment.y;
     return result;
+}
+
+// Read the history with the temporal pass's sample budget.
+FGatherLighting LoadGatherLighting(uint index)
+{
+    return LoadGatherLightingWithLimit(index,MaxGatherFrames());
 }
 
 // Store the two radiance planes with their visibility test and temporal confidence.
@@ -207,14 +213,16 @@ FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
     value.valid=SelectScreenProbe(grid,coord+0.5,position,value.normal,ids,weights,coverage);
     if(!value.valid)return value;
     value.diffuse=InterpolateProbeSH(grid,ids,weights,value.normal);
+    value.diffuse*=GatherMaterialOcclusion(texel);
     uint width=ProbeDirectionWidth();
     uint4 base=ProbeRadianceBase(grid,0,width)+ids*width*width;
-    value.specular=IntegrateRoughSpecular(base,weights,value.diffuse,value.normal,-normalize(axis),material.z,coord);
+    uint shadingModel=uint(round(material.w*255))&15u;
+    value.specular=IntegrateRoughSpecular(base,weights,value.diffuse,value.normal,-normalize(axis),material.z,coord,shadingModel);
     QuantizeGatherLighting(value,coord,LumenViewFrameIndex()&7u);
     float changing=0;
     [unroll]for(uint i=0;i<4;i++)
-        changing+=weights[i]*(SceneInput[ids[i]*ProbeHeaderSize+6].x>>4);
-    value.lightMotion=round(255*max(0.004,changing/(width*width)))/255;
+        changing+=weights[i]*((SceneInput[ids[i]*ProbeHeaderSize+6].x>>4)/255.);
+    value.lightMotion=round(255*max(0.004,changing))/255;
 
     return value;
 }
@@ -272,6 +280,31 @@ void ClampGatherHistory(uint tile,inout float3 diffuse,inout float3 specular)
 }
 
 #include "../StochasticLighting/StochasticLightingTileClassification.usf"
+
+// Measure surviving history at the same four taps as the temporal lighting update.
+bool ProbeReceiverDisoccluded(uint2 primary,FProbeReceiver receiver,float maxFrames)
+{
+    if(!HasPreviousProjection())return true;
+    FGatherLighting current=(FGatherLighting)0;
+    current.normal=receiver.normal;
+    current.shading=HistoryMaterialFlags(receiver.shadingModel);
+    FHistoryClassification projected=ClassifyHistoryReceiver(primary,receiver.position,
+        current.normal,current.shading);
+    if(!projected.visible)return true;
+    FHistoryFootprint footprint=HistoryFootprint(projected.coordinate);
+    float accumulated=0,total=0;
+    [unroll]for(uint tap=0;tap<4;tap++)
+    {
+        uint2 pixel=footprint.origin+uint2(tap&1,tap>>1);
+        float weight=footprint.weights[tap];
+        if(weight<=0 || any(pixel>=PrimaryExtent))continue;
+        FGatherLighting previous=LoadGatherLightingWithLimit(pixel.y*PrimaryExtent.x+pixel.x,maxFrames);
+        if(!AcceptHistorySample(projected,current,previous))continue;
+        accumulated+=(previous.age+1)*weight;
+        total+=weight;
+    }
+    return total<=0 || min(accumulated/max(total,0.00001),maxFrames)<XY01.x;
+}
 
 // Map a static receiver into the previous view and reject disoccluded bilinear taps.
 void ReprojectGatherLighting(uint2 pixel,float3 position,uint tile,inout FGatherLighting current)

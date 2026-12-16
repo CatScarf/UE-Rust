@@ -1,5 +1,7 @@
 // Estimate the receiver BRDF from coplanar pixels in a two-tile footprint.
-groupshared float4 BRDFSamples[64];
+groupshared float ReceiverTransfer[64][9];
+groupshared uint ReceiverCount;
+groupshared uint DisoccludedCount;
 groupshared float ReceiverSH[9];
 
 // Evaluate the clamped cosine transfer for a diffuse receiver.
@@ -16,10 +18,10 @@ float DiffuseTransferTerm(float3 normal,uint term)
 #endif
 }
 
-// Reject pixels across geometry boundaries before averaging the nine coefficients.
-void GatherReceiverSH(uint lane)
+// Share the exact screen footprint between BRDF projection and visibility classification.
+bool ProbeFootprintReceiver(float3 centerPosition,uint lane,out uint2 primary,out FProbeReceiver receiver)
 {
-    float3 relative=ProbePosition-Scene[0].xyz;
+    float3 relative=centerPosition-Scene[0].xyz;
     float depth=dot(relative,Scene[3].xyz);
     float2 plane=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin+plane*(Scene[5].xy/max(depth,1e-5));
@@ -27,23 +29,81 @@ void GatherReceiverSH(uint lane)
     bool middle=all(cell==4);
     float2 delta=middle?0:((cell+0.5)*0.25-1)*ProbeSpacing;
     float2 pixel=floor(clamp(center+delta,0,ViewExtent-1))+0.5;
-    FProbeReceiver receiver=LoadProbeReceiver(pixel*PrimaryExtent/ViewExtent);
-    float error=dot(ProbePosition-receiver.position,receiver.normal)/max(depth,1e-5);
-    bool accepted=receiver.primitive!=0 && (middle || exp2(-10000*error*error)>0.01);
-    BRDFSamples[lane]=float4(receiver.normal,accepted?1:0);
+    float2 samplePixel=pixel*PrimaryExtent/ViewExtent;
+    primary=min(uint2(samplePixel),PrimaryExtent-1);
+    receiver=LoadProbeReceiver(samplePixel);
+    float error=dot(centerPosition-receiver.position,receiver.normal)/max(depth,1e-5);
+    return depth>0 && receiver.primitive!=0 && (middle || exp2(-10000*error*error)>0.01);
+}
+
+// Keep a spherical support for hair and backlit materials during importance sampling.
+void RecordReceiverTransfer(FProbeReceiver receiver)
+{
+    uint slot;
+    InterlockedAdd(ReceiverCount,1,slot);
+    bool spherical=receiver.backfaceDiffuse || receiver.shadingModel==7;
+    [unroll]for(uint band=0;band<9;band++)
+    {
+        ReceiverTransfer[slot][band]=spherical?float(band==0):DiffuseTransferTerm(receiver.normal,band);
+    }
+}
+
+// Reduce accepted coefficients in the same power-of-two tree as the probe screen-data pass.
+void GatherReceiverSH(uint lane)
+{
+    if(lane==0)ReceiverCount=0;
     GroupMemoryBarrierWithGroupSync();
+    uint2 primary;
+    FProbeReceiver receiver;
+    if(ProbeFootprintReceiver(ProbePosition,lane,primary,receiver))RecordReceiverTransfer(receiver);
+    GroupMemoryBarrierWithGroupSync();
+    uint count=ReceiverCount;
+    uint padded=1u<<(firstbithigh(max(count,2u)-1)+1);
+    [loop]for(uint stride=padded>>1;stride!=0;stride>>=1)
+    {
+        if(lane<stride && lane+stride<count)
+        {
+            [unroll]for(uint band=0;band<9;band++)
+                ReceiverTransfer[lane][band]+=ReceiverTransfer[lane+stride][band];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
     if(lane<9)
     {
-        float sum=0;
-        uint count=0;
-        [loop]for(uint i=0;i<64;i++)
-        {
-            float4 sampleValue=BRDFSamples[i];
-            if(sampleValue.w==0)continue;
-            sum+=DiffuseTransferTerm(sampleValue.xyz,lane);
-            count++;
-        }
-        ReceiverSH[lane]=f16tof32(f32tof16(sum/max(1u,count)));
+        float coefficient=count>0?ReceiverTransfer[0][lane]*rcp(float(count)):0;
+        ReceiverSH[lane]=f16tof32(f32tof16(coefficient));
     }
     GroupMemoryBarrierWithGroupSync();
+}
+
+// The gather resolver supplies the same history classification used by temporal reprojection.
+bool ProbeReceiverDisoccluded(uint2 primary,FProbeReceiver receiver,float maxFrames);
+
+// Tag probes whose visible surface has insufficient temporal support for angular rejection.
+void ClassifyProbeDisocclusion(uint index,uint lane,float3 position)
+{
+    if(lane==0)
+    {
+        ReceiverCount=0;
+        DisoccludedCount=0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 primary;
+    FProbeReceiver receiver;
+    if(ProbeFootprintReceiver(position,lane,primary,receiver))
+    {
+        InterlockedAdd(ReceiverCount,1);
+        uint maxFrames=IntegrateProbes>>24;
+        bool uncovered=true;
+        if(maxFrames!=0)uncovered=ProbeReceiverDisoccluded(primary,receiver,float(maxFrames));
+        if(uncovered)InterlockedAdd(DisoccludedCount,1);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==5)
+    {
+        uint2 header=SceneInput[index+5];
+        bool disoccluded=ReceiverCount>0 && DisoccludedCount>=ReceiverCount*XY01.y;
+        header.y=(header.y&0x7fffffffu)|(uint(disoccluded)<<31);
+        SceneOutput[index+5]=header;
+    }
 }

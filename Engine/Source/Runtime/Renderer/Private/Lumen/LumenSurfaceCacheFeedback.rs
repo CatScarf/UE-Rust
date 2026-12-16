@@ -11,6 +11,7 @@ pub struct FLumenSurfaceCacheFeedback {
     buffer_size: u32,
 
     compacted: Vec<[u32; 2]>,
+    high_res_last_used: Vec<u32>,
 }
 
 impl FLumenSurfaceCacheFeedback {
@@ -42,8 +43,35 @@ impl FLumenSurfaceCacheFeedback {
         };
         self.buffer_size = data.capacity;
         self.compacted = data.samples;
+        self.merge_page_usage(&data.high_res_last_used);
         self.frame_index = self.frame_index.wrapping_add(1);
         Ok(())
+    }
+
+    /// Merge nonzero stamps from the completed scatter while preserving untouched page ages.
+    fn merge_page_usage(&mut self, submitted: &[u32]) {
+        self.high_res_last_used.resize(submitted.len(), 0);
+        for (previous, &stamp) in self.high_res_last_used.iter_mut().zip(submitted) {
+            if stamp != 0 {
+                *previous = stamp;
+            }
+        }
+    }
+
+    /// Retire usage as soon as a virtual address changes its owning card or mapping.
+    pub(super) fn invalidate_usage(&mut self, dirty: &[usize]) {
+        for &page in dirty {
+            if let Some(stamp) = self.high_res_last_used.get_mut(page) {
+                *stamp = 0;
+            }
+        }
+    }
+
+    /// Test the lighting scheduler's inclusive two-frame window on the surface update clock.
+    pub(super) fn recently_used(&self, page: usize, frame: u32) -> bool {
+        self.high_res_last_used
+            .get(page)
+            .is_some_and(|&stamp| stamp <= frame && stamp.wrapping_add(2) >= frame)
     }
 
     /// Measure the nearest point on the oriented card in double precision before binning.

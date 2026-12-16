@@ -80,6 +80,7 @@ pub struct FLumenReflectionSettings {
     pub sample_scene_normal: f32,
     pub roughness_override: f32,
     pub roughness_clamp: f32,
+    pub foliage_roughness: f32,
     pub fade_length: f32,
     pub sampling_bias: f32,
     pub max_ray_intensity: f32,
@@ -119,6 +120,7 @@ impl Default for FLumenReflectionSettings {
             sample_scene_normal: 85.,
             roughness_override: -1.,
             roughness_clamp: 1.,
+            foliage_roughness: 0.2,
             fade_length: 0.1,
             sampling_bias: 0.1,
             max_ray_intensity: 40.,
@@ -185,6 +187,8 @@ impl FLumenReflectionSettings {
             c.scalar("SampleSceneColorNormalTreshold", self.sample_scene_normal)?;
         self.roughness_override = c.scalar("MaxRoughnessToTrace", self.roughness_override)?;
         self.roughness_clamp = c.scalar("MaxRoughnessToTraceClamp", self.roughness_clamp)?;
+        self.foliage_roughness =
+            c.scalar("MaxRoughnessToTraceForFoliage", self.foliage_roughness)?;
         self.fade_length = c.scalar("RoughnessFadeLength", self.fade_length)?;
         self.sampling_bias = c.scalar("GGXSamplingBias", self.sampling_bias)?;
         self.max_ray_intensity = c.scalar("MaxRayIntensity", self.max_ray_intensity)?;
@@ -276,6 +280,7 @@ pub struct FPostProcessSettings {
     pub lumen_hardware_ray_tracing: bool,
     pub lumen_final_gather_quality: f32,
     pub lumen_final_gather_lighting_update_speed: f32,
+    pub lumen_ambient_occlusion_intensity: f32,
     pub lumen_scene_detail: f32,
     pub lumen_diffuse_color_boost: f32,
     pub lumen_scene_lighting_quality: f32,
@@ -330,6 +335,7 @@ impl Default for FPostProcessSettings {
             lumen_hardware_ray_tracing: false,
             lumen_final_gather_quality: 1.,
             lumen_final_gather_lighting_update_speed: 1.,
+            lumen_ambient_occlusion_intensity: 1.,
             lumen_scene_detail: 1.,
             lumen_diffuse_color_boost: 1.,
             lumen_scene_lighting_quality: 1.,

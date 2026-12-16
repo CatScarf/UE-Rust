@@ -123,7 +123,8 @@ static const uint InvalidHistoryProbe=0xffffffffu;
 groupshared uint HistoryNeighbors[4];
 groupshared uint StableFrames;
 groupshared uint OldestSampleAge;
-groupshared uint ChangedRays;
+groupshared uint MovingRayWeight[256];
+groupshared float ProbeMotionSums[341];
 groupshared uint ReceiverId;
 
 // Rotate the uniform sampling lattice through eight complementary sub-tile locations.
@@ -154,7 +155,7 @@ void ReprojectScreenProbe(uint2 size)
 {
     StableFrames=0;
     OldestSampleAge=0;
-    ChangedRays=0;
+
     [unroll]for(uint i=0;i<4;i++)HistoryNeighbors[i]=InvalidHistoryProbe;
     float2 grid;
     if(!PreviousProbeGrid(grid))return;
@@ -227,13 +228,59 @@ float ProbePrimitiveSpeed(uint2 size,uint first,uint primitive)
     return length(Scene[first+5*(primitive-1)].xyz-previous);
 }
 
-// A change of path identity alone is not evidence of moving lighting.
-void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
+// Match the speed precision stored in the lower fourteen bits of the receiver speed.
+float ScreenProbeSpeed(float speed)
 {
-    float receiverSpeed=ProbePrimitiveSpeed(size,first,ReceiverId);
+    return f16tof32(f32tof16(speed)&0x7ffeu);
+}
+
+// Deposit the angular area of a moving hit into its destination gather texel.
+void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive,uint rayInfo)
+{
+    if(hitPrimitive==0)return;
+    float receiverSpeed=ScreenProbeSpeed(ProbePrimitiveSpeed(size,first,ReceiverId));
     float surfaceSpeed=ProbePrimitiveSpeed(size,first,hitPrimitive);
     float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
-    if(abs(receiverSpeed-surfaceSpeed)>0.005*max(depth,100.))InterlockedAdd(ChangedRays,1);
+    float difference=abs(receiverSpeed-surfaceSpeed)/max(depth,100.);
+    if(difference>0.005)
+    {
+        uint width=ProbeDirectionWidth();
+        uint resolution=(2*width)>>((rayInfo>>12)&15u);
+        float area=float(width)/resolution*width/resolution;
+        uint destination=(rayInfo>>16)&255u;
+        InterlockedAdd(MovingRayWeight[destination],uint(area*4096));
+    }
+}
+
+// Model the two R8 UAV boundaries on either side of the four-way motion reduction.
+float ProbeMotionUNorm(float fraction)
+{
+    return round(255*saturate(fraction))/255;
+}
+
+// Reduce a power-of-two square direction field without racing the preceding level.
+void CalculateProbeMotion(uint lane,uint rays)
+{
+    GroupMemoryBarrierWithGroupSync();
+    [loop]for(uint ray=lane;ray<rays;ray+=64)
+        ProbeMotionSums[ray]=ProbeMotionUNorm(MovingRayWeight[ray]/4096.);
+    GroupMemoryBarrierWithGroupSync();
+    uint offset=0;
+    [loop]for(uint count=rays;count>1;count>>=2)
+    {
+        uint base=offset+4*lane;
+        if(4*lane<count)
+        {
+            float total=ProbeMotionSums[base];
+            total+=ProbeMotionSums[base+1];
+            total+=ProbeMotionSums[base+2];
+            total+=ProbeMotionSums[base+3];
+            ProbeMotionSums[offset+count+lane]=total;
+        }
+        offset+=count;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(lane==0)ProbeMotionSums[0]=ProbeMotionUNorm(ProbeMotionSums[offset]/rays);
 }
 
 // Preserve receiver and motion metadata through every filter pass.
@@ -245,9 +292,8 @@ void SaveProbeHistory(uint index,uint adaptiveRange)
         |(HistoryNeighbors[1]!=InvalidHistoryProbe?2u:0u)
         |(HistoryNeighbors[2]!=InvalidHistoryProbe?4u:0u)
         |(HistoryNeighbors[3]!=InvalidHistoryProbe?8u:0u),OldestSampleAge);
-    uint width=ProbeDirectionWidth();
-    bool moving=ChangedRays*100>width*width;
-    uint state=(moving?0:StableFrames)|(ChangedRays<<4);
+    float moving=ProbeMotionSums[0];
+    uint state=(moving>0.01?0:StableFrames)|(uint(round(moving*255))<<4);
     SceneOutput[index+6]=uint2(state,ProbeSampling);
 }
 

@@ -83,6 +83,70 @@ impl FScreenProbeGatherTemporalState {
         }
     }
 
+    /// Expose the previous gather for probe classification only during trace composition.
+    pub(super) fn bind_probe_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        has_projection: bool,
+    ) -> Result<u32, String> {
+        Self::bind_filter(list, &self.last_filter.spatial_constants);
+        let enabled = f32::from_bits(self.last_filter.spatial_constants[0]) > 0.;
+        if !enabled || !has_projection || !self.valid {
+            return Ok(0);
+        }
+        let previous = self
+            .previous_gather()
+            .map_err(|e| format!("Select probe classification input: {e}"))?;
+        FD3D12DynamicRHI::transition(
+            list,
+            previous,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        self.bind_reprojection(list, previous);
+        Ok(self.last_filter.history_frames.clamp(1, 255))
+    }
+
+    /// Recover the readable ping-pong side without changing the next frame's write index.
+    fn previous_gather(&self) -> Result<&ID3D12Resource, String> {
+        self.history
+            .as_ref()
+            .map(|pair| &pair[self.read])
+            .ok_or_else(|| "Missing previous gather allocation".to_owned())
+    }
+
+    /// Share history distance and normal rejection between probe classification and temporal gather.
+    fn bind_reprojection(&self, list: &ID3D12GraphicsCommandList, previous: &ID3D12Resource) {
+        #[allow(unsafe_code)]
+        // SAFETY: The history is readable and the distance range holds two root constants.
+        unsafe {
+            list.SetComputeRoot32BitConstants(
+                3,
+                2,
+                self.last_filter.history_distance.as_ptr().cast(),
+                0,
+            );
+            list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
+        }
+    }
+
+    /// Release the classification read before history repair can reuse this allocation.
+    pub(super) fn finish_probe_history(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+    ) -> Result<(), String> {
+        let previous = self
+            .previous_gather()
+            .map_err(|e| format!("Release probe classification input: {e}"))?;
+        FD3D12DynamicRHI::transition(
+            list,
+            previous,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COMMON,
+        );
+        Ok(())
+    }
+
     /// Schedule the horizon search before gathering any previous lighting.
     fn trace_short_range(
         &self,
@@ -149,22 +213,16 @@ impl FScreenProbeGatherTemporalState {
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let common = D3D12_RESOURCE_STATE_COMMON;
         FD3D12DynamicRHI::transition(list, previous, common, srv);
-        FD3D12DynamicRHI::transition(list, next, common, uav);
         Self::bind_filter(list, &self.last_filter.reprojection_constants);
+        FD3D12DynamicRHI::transition(list, next, common, uav);
+        self.bind_reprojection(list, previous);
         let reuse = has_projection && self.valid;
         dimensions[7] |= u32::from(reuse) << 13;
         #[allow(unsafe_code)]
         // SAFETY: Each read and write targets a distinct allocation with four uint2 records per pixel.
         unsafe {
             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-            list.SetComputeRoot32BitConstants(
-                3,
-                2,
-                self.last_filter.history_distance.as_ptr().cast(),
-                0,
-            );
             list.SetPipelineState(&self.temporal);
-            list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
             let mut inputs = vec![
                 "ScreenProbeIrradiance",
@@ -173,6 +231,7 @@ impl FScreenProbeGatherTemporalState {
                 "SceneDepth",
                 "GBufferA",
                 "GBufferB",
+                "GBufferC",
                 "PrimitiveId",
                 "BlueNoiseVec2",
                 "PreviousEyeAdaptationBuffer",

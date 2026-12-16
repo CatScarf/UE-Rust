@@ -292,7 +292,11 @@ impl FLumenSceneLighting {
             if tiles == 0 {
                 continue;
             }
-            let speed = FCardPageBounds::new(card, page).update_speed(card, views);
+            let speed = if renderer.prioritize_high_resolution(id) {
+                4.0
+            } else {
+                FCardPageBounds::new(card, page).update_speed(card, views)
+            };
             let priorities = history.priorities(renderer.frame, speed);
             for (context, bucket) in self.contexts.iter_mut().zip(priorities) {
                 context.histogram[bucket] += tiles;

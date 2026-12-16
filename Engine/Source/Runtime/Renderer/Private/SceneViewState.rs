@@ -20,6 +20,7 @@ struct History {
 
 #[derive(Default)]
 pub struct FSceneViewState {
+    frame_index: u32,
     pub(crate) prev_frame_view_info: Option<FPreviousViewInfo>,
     pub(crate) surface_cache: Option<crate::lumen_mesh_cards::FLumenSceneFrameTemporaries>,
     pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,
@@ -97,9 +98,16 @@ impl FPreviousViewInfo {
 }
 
 impl FSceneViewState {
+    /// Advance the view sequence before shader setup unless histories are read-only.
+    pub(crate) fn next_frame_index(&self, view: &FSceneView) -> u32 {
+        self.frame_index
+            .wrapping_add(u32::from(!view.state_prev_view_info_is_read_only))
+    }
+
     /// Publish a new previous view only when this camera owns persistent history.
     pub(crate) fn commit_view(&mut self, view: &FSceneView, real_time: f32) {
         if !view.state_prev_view_info_is_read_only {
+            self.frame_index = self.next_frame_index(view);
             self.prev_frame_view_info = Some(FPreviousViewInfo::capture(view, real_time));
         }
     }

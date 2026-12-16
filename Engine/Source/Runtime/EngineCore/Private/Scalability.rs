@@ -437,6 +437,11 @@ pub struct FScreenProbeGatherSettings {
     reject_fraction: u32,
     reject_power: u32,
     max_albedo: u32,
+    foliage_strength: u32,
+    rough_specular: u32,
+    foliage_rough_specular: u32,
+    apply_material_ao: bool,
+    short_range_ao: bool,
     ao_temporal: bool,
     ao_clamp: u32,
     fast_clamp: bool,
@@ -451,6 +456,11 @@ pub struct FScreenProbeGatherSettings {
     fix_samples: u32,
     fix_radius: u32,
     fix_depth: u32,
+    spatial_disocclusion_frames: u32,
+    spatial_disocclusion_fraction: u32,
+    spatial_position_weight: u32,
+    spatial_hit_angle: u32,
+    ray_intensity: u32,
 }
 
 impl Default for FScreenProbeGatherSettings {
@@ -462,6 +472,11 @@ impl Default for FScreenProbeGatherSettings {
             reject_fraction: 0.3_f32.to_bits(),
             reject_power: 1_f32.to_bits(),
             max_albedo: 0.5_f32.to_bits(),
+            foliage_strength: 0.7_f32.to_bits(),
+            rough_specular: 0.8_f32.to_bits(),
+            foliage_rough_specular: 0.8_f32.to_bits(),
+            apply_material_ao: true,
+            short_range_ao: true,
             ao_temporal: true,
             ao_clamp: 1_f32.to_bits(),
             fast_clamp: false,
@@ -476,6 +491,11 @@ impl Default for FScreenProbeGatherSettings {
             fix_samples: 8,
             fix_radius: 16_f32.to_bits(),
             fix_depth: 10000_f32.to_bits(),
+            spatial_disocclusion_frames: 4,
+            spatial_disocclusion_fraction: 0.4_f32.to_bits(),
+            spatial_position_weight: 1000_f32.to_bits(),
+            spatial_hit_angle: 10_f32.to_bits(),
+            ray_intensity: 10_f32.to_bits(),
         }
     }
 }
@@ -505,6 +525,17 @@ impl FScreenProbeGatherSettings {
                 self.reject_power,
             )?,
             max_albedo: scalar("ShortRangeAO.MaxMultibounceAlbedo", self.max_albedo)?,
+            rough_specular: scalar("MaxRoughnessToEvaluateRoughSpecular", self.rough_specular)?,
+            foliage_rough_specular: scalar(
+                "MaxRoughnessToEvaluateRoughSpecularForFoliage",
+                self.foliage_rough_specular,
+            )?,
+            foliage_strength: scalar(
+                "ShortRangeAO.FoliageOcclusionStrength",
+                self.foliage_strength,
+            )?,
+            apply_material_ao: integer("MaterialAO", u32::from(self.apply_material_ao))? != 0,
+            short_range_ao: integer("ShortRangeAO", u32::from(self.short_range_ao))? != 0,
             ao_temporal: integer("ShortRangeAO.Temporal", u32::from(self.ao_temporal))? != 0,
             ao_clamp: scalar(
                 "ShortRangeAO.Temporal.NeighborhoodClampScale",
@@ -534,6 +565,20 @@ impl FScreenProbeGatherSettings {
             fix_samples: integer("HistoryFix.NumSamples", self.fix_samples)?,
             fix_radius: scalar("HistoryFix.KernelRadius", self.fix_radius)?,
             fix_depth: scalar("HistoryFix.DepthWeightScale", self.fix_depth)?,
+            spatial_disocclusion_frames: integer(
+                "SpatialFilter.DisocclusionMaxFrames",
+                self.spatial_disocclusion_frames,
+            )?,
+            spatial_disocclusion_fraction: scalar(
+                "SpatialFilter.DisocclusionFraction",
+                self.spatial_disocclusion_fraction,
+            )?,
+            spatial_position_weight: scalar(
+                "SpatialFilterPositionWeightScale",
+                self.spatial_position_weight,
+            )?,
+            spatial_hit_angle: scalar("SpatialFilterMaxRadianceHitAngle", self.spatial_hit_angle)?,
+            ray_intensity: scalar("MaxRayIntensity", self.ray_intensity)?,
         };
         if settings.slices == 0
             || settings.steps == 0
@@ -541,7 +586,25 @@ impl FScreenProbeGatherSettings {
         {
             return Err(format!("Invalid horizon search geometry in [{section}]"));
         }
+        if f32::from_bits(settings.ray_intensity) <= 0. {
+            return Err(format!(
+                "Expected a positive probe ray intensity in [{section}]"
+            ));
+        }
         Ok(settings)
+    }
+
+    /// Resolve trace composition and the three neighborhood passes in shader order.
+    pub fn spatial_filter(self) -> [f32; 6] {
+        let angle = f32::from_bits(self.spatial_hit_angle).to_radians();
+        [
+            self.spatial_disocclusion_frames as f32,
+            f32::from_bits(self.spatial_disocclusion_fraction),
+            f32::from_bits(self.spatial_position_weight),
+            angle.clamp(0., std::f32::consts::PI),
+            f32::from_bits(self.ray_intensity).min(100000.),
+            self.normal_threshold().unwrap_or(-2.),
+        ]
     }
 
     /// Select the history window using the final gather lighting update speed.
@@ -559,6 +622,29 @@ impl FScreenProbeGatherSettings {
             self.steps as f32,
             f32::from_bits(self.reject_fraction),
             f32::from_bits(self.reject_power).clamp(0.1, 10.),
+        ]
+    }
+
+    /// Bind the trace cutoff and both material classes of probe integration thresholds.
+    pub fn rough_specular(self, foliage_trace: f32) -> [u32; 3] {
+        [
+            foliage_trace.to_bits(),
+            self.rough_specular,
+            self.foliage_rough_specular,
+        ]
+    }
+
+    /// Resolve separate integration and composite controls for the active post-process volume.
+    pub fn occlusion(self, intensity: f32) -> [f32; 4] {
+        [
+            self.max_albedo(),
+            f32::from(self.apply_material_ao),
+            if self.short_range_ao {
+                intensity.clamp(0., 1.)
+            } else {
+                0.
+            },
+            f32::from_bits(self.foliage_strength).clamp(0., 1.),
         ]
     }
 

@@ -23,7 +23,7 @@ float3 CompositeLumenSpecular(uint2 coord,uint2 encoded,float3 rough)
     float4 material=GBufferB.Load(at);
     float3 parameters=material.xyz;
     uint shadingModel=uint(round(material.w*255))&15u;
-    bool backfaceDiffuse=shadingModel==6u;
+    bool backfaceDiffuse=shadingModel==2u||shadingModel==6u;
     float3 baseColor=GBufferC.Load(at).xyz;
     float3 f0=MaterialF0(baseColor,parameters.x,parameters.y);
     float noV=saturate(dot(normal,view));

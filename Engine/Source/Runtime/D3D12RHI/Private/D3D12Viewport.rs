@@ -87,6 +87,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
     /// Draw the global scene pass into the actual DXGI backbuffer.
     fn draw(&mut self, frame: FRHIFrame<'_>) -> Result<Option<Vec<u8>>, String> {
         let (w, h) = (frame.width, frame.height);
+        self.view_frame_index = frame.view_frame_index;
         if w == 0
             || h == 0
             || w > 16384
@@ -416,7 +417,6 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         if !reuse && deferred {
             self.fog.complete();
             self.screen_history.complete();
-            self.view_frame_index = self.view_frame_index.wrapping_add(1);
         }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             near_clip,
@@ -954,12 +954,19 @@ impl FD3D12DynamicRHI {
                                     } else {
                                         &self.filter_pipeline
                                     });
-                                    if deferred.is_some() {
+                                    let history_frames = if deferred.is_some() {
                                         list.SetComputeRootShaderResourceView(
                                             11,
                                             atlas.GetGPUVirtualAddress(),
                                         );
-                                    }
+                                        self.gather_temporal
+                                            .bind_probe_history(list, self.probe_history.is_some())
+                                            .map_err(|e| {
+                                                format!("Bind spatial filter history: {e}")
+                                            })?
+                                    } else {
+                                        0
+                                    };
                                     for pass in 0..4 {
                                         // Slot one holds the filtered radiance and primitive transforms for the next frame.
                                         let read = &pair[[0, 2, 1, 2][pass]];
@@ -979,7 +986,8 @@ impl FD3D12DynamicRHI {
                                             | (u32::from(pass == 0) << 9)
                                             | (u32::from(deferred.is_some()) << 10)
                                             | ((self.view_frame_index & 7) << 12)
-                                            | ((pass as u32) << 16);
+                                            | ((pass as u32) << 16)
+                                            | (history_frames << 24);
                                         list.SetComputeRoot32BitConstants(
                                             4,
                                             8,
@@ -1001,7 +1009,7 @@ impl FD3D12DynamicRHI {
                                             "SpatialFilter1",
                                             "ScreenProbeIrradiance",
                                         ];
-                                        let inputs = [
+                                        let mut inputs = [
                                             names[pass],
                                             "PreviousEyeAdaptationBuffer",
                                             "BlueNoiseVec2",
@@ -1010,6 +1018,14 @@ impl FD3D12DynamicRHI {
                                             "RayInfosForTracing",
                                             "ScreenProbeTrace",
                                         ];
+                                        if pass == 0 && history_frames != 0 {
+                                            inputs[3..].copy_from_slice(&[
+                                                "PreviousGatherHistory",
+                                                "PreviousGatherHistoryDepth",
+                                                "PreviousGatherHistoryNormal",
+                                                "SceneDepth",
+                                            ]);
+                                        }
                                         dump.begin(
                                             [
                                                 "Scene/Lumen/ScreenProbeGather/CompositeTraces",
@@ -1019,7 +1035,9 @@ impl FD3D12DynamicRHI {
                                             ][pass],
                                             &inputs[..if deferred.is_none() {
                                                 1
-                                            } else if pass == 3 {
+                                            } else if pass == 3
+                                                || (pass == 0 && history_frames != 0)
+                                            {
                                                 inputs.len()
                                             } else {
                                                 3
@@ -1027,6 +1045,17 @@ impl FD3D12DynamicRHI {
                                         );
                                         list.Dispatch(groups_x, groups_y, 1);
                                         dump.end();
+                                        if pass == 0 && history_frames != 0 {
+                                            self.gather_temporal
+                                                .finish_probe_history(list)
+                                                .map_err(|e| {
+                                                    format!("Release spatial filter history: {e}")
+                                                })?;
+                                            list.SetComputeRootShaderResourceView(
+                                                11,
+                                                atlas.GetGPUVirtualAddress(),
+                                            );
+                                        }
                                         dump.probes(
                                             names[pass + 1],
                                             write,
@@ -1117,6 +1146,25 @@ impl FD3D12DynamicRHI {
                                     .reflections
                                     .begin(list, linear)
                                     .map_err(|e| format!("Begin linear lighting: {e}"))?;
+                                if screen_probes {
+                                    let filter = frame
+                                        .ok_or("Missing probe view for occlusion")?
+                                        .probe_filter;
+                                    // Integrate rough specular with the view and scalability thresholds.
+                                    list.SetComputeRoot32BitConstants(
+                                        14,
+                                        3,
+                                        filter.rough_specular_constants.as_ptr().cast(),
+                                        1,
+                                    );
+                                    // The gather owns words four through seven until the reflection pass.
+                                    list.SetComputeRoot32BitConstants(
+                                        14,
+                                        4,
+                                        filter.occlusion_constants.as_ptr().cast(),
+                                        4,
+                                    );
+                                }
                                 if dump.active() && screen_probes {
                                     list.SetComputeRootUnorderedAccessView(5, source);
                                     for (mode, name, event) in [

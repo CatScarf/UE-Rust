@@ -300,22 +300,30 @@ float3 ProbeSky(uint header,float3 ray)
 
 
 
-// Restrict the sampled lobe to materials not covered by dedicated reflection rays or diffuse GI.
-float RoughDiffuseFraction(float roughness)
+#if UE_EXTERNAL_BRDF && defined(DEFERRED_SCREEN_PROBES)
+// The mounted reflection library supplies the material-specific rough fade.
+float RoughReflectionsDiffuseLerp(float roughness,bool foliage,float fadeLength,float maximum,float foliageMaximum);
+
+// Skip integration only when the entire lobe will be replaced by dedicated reflection rays.
+float RoughDiffuseFraction(float roughness,uint shadingModel)
 {
-#ifdef DEFERRED_SCREEN_PROBES
-    if(ReflectionTraceDistance>0 && ReflectionIntensity>=1 &&
-        roughness<=ReflectionMaxRoughness-ReflectionFadeLength)return 1;
-#endif
-    return saturate((roughness-0.6)/0.2);
+    bool foliage=shadingModel==2u||shadingModel==6u;
+    float maximum=foliage?ExposurePercentiles.y:ReflectionMaxRoughness;
+    if(ReflectionTraceDistance>0 && shadingModel!=4u)
+    {
+        float alpha=saturate((maximum-roughness)*rcp(ReflectionFadeLength));
+        if(alpha>=1)return 1;
+    }
+    return RoughReflectionsDiffuseLerp(roughness,foliage,0.2,ExposureLuminance.x,ExposureLuminance.y);
 }
+#endif
 
 // Integrate visible GGX rays in the compressed luminance domain to limit bright outliers.
 float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
-    float3 normal,float3 view,float roughness,uint2 pixel)
+    float3 normal,float3 view,float roughness,uint2 pixel,uint shadingModel)
 {
 #if UE_EXTERNAL_BRDF && defined(DEFERRED_SCREEN_PROBES)
-    float fade=RoughDiffuseFraction(roughness);
+    float fade=RoughDiffuseFraction(roughness,shadingModel);
     uint width=ProbeDirectionWidth();
     if(fade>=1||width==0)return diffuse;
     float3x3 frame=GetTangentBasis(normal);
@@ -328,7 +336,7 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
     [loop]for(uint sampleId=0;sampleId<4;sampleId++)
     {
         float2 xi=Hammersley16(sampleId,4,random);
-        xi.y=lerp(0.05,0.95,xi.y);
+        xi.y=(xi.y-0.5)*0.9+0.5;
         float3 h=ImportanceSampleVisibleGGX(xi,alpha,localView,true).xyz;
         float3 incoming=reflect(-view,mul(h,frame));
         FProbeRadianceTap tap=DirectionalFootprint(incoming,width);
@@ -356,6 +364,33 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
 #endif
 
 #if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+// Offset rays into the selected hemisphere of thin diffuse receivers.
+float3 ScreenProbeBiasNormal(float3 direction)
+{
+    return ProbeBackfaceDiffuse!=0 && dot(direction,ProbeNormal)<0?-ProbeNormal:ProbeNormal;
+}
+
+// Restore scene units after a pre-exposed trace target write and read.
+float3 ReadTraceTarget(float3 dithered,float exposure)
+{
+    return UnpackR11G11B10F(PackR11G11B10F(max(dithered,0)))/exposure;
+}
+
+// Apply the same noise sample that selected the screen hit or hardware direction.
+float3 StoreTraceHit(float3 lighting,float noise)
+{
+    float exposure=LightingPreExposure();
+    return ReadTraceTarget(QuantizeForFloatRenderTarget(max(lighting,0)*exposure,noise),exposure);
+}
+
+// Quantize sky and cache samples using trace coordinates independent of the ray sequence.
+float3 StoreTraceMiss(float3 lighting,uint2 coord)
+{
+    int3 seed=int3(coord,LumenViewFrameIndex()&7u);
+    float exposure=LightingPreExposure();
+    return ReadTraceTarget(QuantizeForFloatRenderTarget(max(lighting,0)*exposure,seed),exposure);
+}
+
 // Restrict near-field tracing to the occlusion interval of the selected clipmap.
 float ScreenProbeTraceLimit(FCacheCoverage grid,bool covered)
 {
@@ -377,7 +412,7 @@ FRayTracedLightingResult TraceHardwareScreenProbe(uint first,uint descriptor,flo
     FRayCone cone=PropagateRayCone((FRayCone)0,spread,0.0f);
     RayDesc ray;
     ray.Direction=direction;
-    ray.Origin=ProbePosition+ExposureLogRange.y*ProbeNormal;
+    ray.Origin=ProbePosition+ExposureLogRange.y*ScreenProbeBiasNormal(direction);
     ray.TMin=max(screenDistance,ExposureLogRange.x);
     ray.TMax=max(limit,ExposureLogRange.x);
     if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-8.0f,ExposureLogRange.x);
@@ -386,18 +421,18 @@ FRayTracedLightingResult TraceHardwareScreenProbe(uint first,uint descriptor,flo
 
 // Keep terminal black hits distinct from misses eligible for the distant cache and sky.
 float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
-                                  FCacheCoverage grid,bool covered,float screenDistance,
+                                  uint2 coord,FCacheCoverage grid,bool covered,float screenDistance,
                                   out float distanceToHit,out uint primitive)
 {
     float maximum=ScreenProbeTraceLimit(grid,covered);
     FRayTracedLightingResult result=TraceHardwareScreenProbe(first,descriptor,direction,
         screenDistance,maximum);
-    distanceToHit=result.travel;
+    distanceToHit=min(result.travel,ExposurePercentiles.x);
     primitive=0;
     if(result.hit)
     {
         if(result.primitive!=0)primitive=(result.primitive-first)/5+1;
-        return result.radiance;
+        return StoreTraceHit(result.radiance,ProbeSampleCenter(ProbeSampling).y);
     }
     if(covered)
     {
@@ -405,11 +440,11 @@ float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
         if(SampleRadianceCache(grid,ProbePosition,direction,distant))
         {
             distanceToHit=distant.w;
-            return distant.rgb;
+            return StoreTraceMiss(distant.rgb,coord);
         }
     }
-    distanceToHit=1e9;
-    return CacheSkyRadiance(direction,ProbeTraceResolution(descriptor));
+    distanceToHit=ExposurePercentiles.x;
+    return StoreTraceMiss(CacheSkyRadiance(direction,ProbeTraceResolution(descriptor)),coord);
 }
 #endif
 
@@ -432,6 +467,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #ifdef DEFERRED_SCREEN_PROBES
     uint count=size.x*size.y;
     if(probe>=count+count/2)return;
+    uint gatherSide=ProbeDirectionWidth();
+    [loop]for(uint cell=lane;cell<gatherSide*gatherSide;cell+=64)MovingRayWeight[cell]=0;
     SpawnScreenProbe(size,probe,lane);
 #else
     if(lane==0)
@@ -485,6 +522,8 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             float3 origin=ProbePosition+0.1*ProbeNormal;
 #ifdef DEFERRED_SCREEN_PROBES
             float screenDistance=0;
+            uint width=ProbeDirectionWidth();
+            uint2 coord=tile.xy*width+uint2(sampleIndex%width,sampleIndex/width);
             if(DeferredPassMode!=0)
             {
                 int3 texel;
@@ -492,11 +531,10 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                 float distance;
                 uint primitive;
                 float2 hitPixel;
-                uint width=ProbeDirectionWidth();
-                uint2 coord=tile.xy*width+uint2(sampleIndex%width,sampleIndex/width);
+
                 float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
-                float3 start=ScreenRayOrigin(ProbePosition,ProbeNormal,depth);
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+                float3 start=ScreenRayOrigin(ProbePosition,ScreenProbeBiasNormal(ray),depth);
                 float maximum=ScreenProbeTraceLimit(grid,covered);
                 FLumenScreenTrace screen=TraceLumenScreen(start,ray,maximum,50,0.02f);
                 distance=screen.started?LumenScreenDistance(ProbePosition,screen.hitUVz,maximum,
@@ -506,14 +544,18 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
                     && ReadScreenHitAtDepth(coord,screen.hitUVz.xy*ViewExtent,
                          ScreenLinearDepth(screen.hitUVz.z),lighting))
 #else
+                float3 start=ScreenRayOrigin(ProbePosition,ProbeNormal,depth);
                 if(TraceProbeScreen(start,ray,50,0.02,texel,distance,normal,primitive,hitPixel)
                     && (!covered || distance<2*sqrt(3.)*grid.cell)
                     && ReadScreenHit(coord,hitPixel,texel,lighting))
 #endif
                 {
                     update.primitive=primitive+1;
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+                    lighting=StoreTraceHit(lighting,ScreenHitNoise(coord));
+#endif
                     update.radiance=lighting;
-                    MeasureProbeMotion(size,first,update.primitive);
+                    MeasureProbeMotion(size,first,update.primitive,ProbeRayInfo[sampleIndex]);
                     // Keep trace provenance in the unused high bit until the surface history is built.
                     update.primitive|=0x80000000u;
                     StoreSurfaceLighting(size,probe,sampleIndex,update);
@@ -524,7 +566,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             }
 #endif
 #if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-            color=ResolveHardwareScreenProbe(first,descriptor,ray,grid,covered,screenDistance,
+            color=ResolveHardwareScreenProbe(first,descriptor,ray,coord,grid,covered,screenDistance,
                 distanceToHit,update.primitive);
             update.radiance=color;
 #else
@@ -592,13 +634,17 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 #endif
         }
 #ifdef DEFERRED_SCREEN_PROBES
-        if(ReceiverId!=0)MeasureProbeMotion(size,first,update.primitive);
+        if(ReceiverId!=0)MeasureProbeMotion(size,first,update.primitive,ProbeRayInfo[sampleIndex]);
         StoreSurfaceLighting(size,probe,sampleIndex,update);
 #endif
         SceneOutput[address]=asuint(color.xy);
         SceneOutput[address+1]=asuint(float2(color.z,distanceToHit));
     }
+#ifdef DEFERRED_SCREEN_PROBES
+    CalculateProbeMotion(lane,rayCount);
+#else
     GroupMemoryBarrierWithGroupSync();
+#endif
     if(lane==0)
     {
         uint index=probe*ProbeHeaderSize;
@@ -631,7 +677,7 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
     float3 diffuse=InterpolateProbeSH(size,ids,weights,n);
     uint width=ProbeDirectionWidth();
     uint4 base=ProbeRadianceBase(size,0,width)+ids*width*width;
-    roughSpecular=IntegrateRoughSpecular(base,weights,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary));
+    roughSpecular=IntegrateRoughSpecular(base,weights,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary),1u);
     return float4(diffuse,1);
 #else
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;

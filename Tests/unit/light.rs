@@ -85,6 +85,24 @@ pub fn scalability() {
     assert_eq!(exposure.luminance_max(false), 1.);
     let gather = settings.gather;
     assert_eq!(gather.horizon(), [1., 3., 0.3, 1.]);
+    assert_eq!(
+        gather.spatial_filter(),
+        [4., 0.4, 1000., 10_f32.to_radians(), 10., -2.]
+    );
+    let Ok(layer)=ue_core::config::FConfigFile::parse(
+        b"[SystemSettings]\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionMaxFrames=0\nr.Lumen.ScreenProbeGather.SpatialFilter.DisocclusionFraction=0.25\nr.Lumen.ScreenProbeGather.SpatialFilterMaxRadianceHitAngle=220\nr.Lumen.ScreenProbeGather.MaxRayIntensity=24\n"
+    ) else {panic!("Invalid spatial filter fixture")};
+    let mut tuned = settings;
+    assert!(tuned.apply_section(&layer, "SystemSettings").is_ok());
+    assert_eq!(
+        tuned.gather.spatial_filter(),
+        [0., 0.25, 1000., std::f32::consts::PI, 24., -2.]
+    );
+    assert_eq!(gather.occlusion(0.25), [0.5, 1., 0.25, 0.7]);
+    assert_eq!(
+        gather.rough_specular(0.2).map(f32::from_bits),
+        [0.2, 0.8, 0.8]
+    );
     assert_eq!(gather.history_frames(4.), 6);
     assert_eq!(gather.history_fix(2), Some([2., 5., 12., 10000.]));
     assert!(gather.fast_clamp());
@@ -156,6 +174,7 @@ pub fn film() {
     assert_eq!(controls.lumen_reflections.trace_factor(0.25), [2, 1]);
     assert_eq!(controls.lumen_reflections.sample_count(1.5), 11);
     assert_eq!(controls.lumen_reflections.max_roughness(0.4), 0.25);
+    assert_eq!(controls.lumen_reflections.foliage_roughness, 0.2);
     assert_eq!(
         settings.reflection_method,
         ue_engine::EReflectionMethod::ScreenSpace

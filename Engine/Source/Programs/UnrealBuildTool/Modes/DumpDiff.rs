@@ -1225,6 +1225,7 @@ fn semantic(name: &str) -> &str {
         }
         "Lumen.ScreenProbeGather.LightIsMoving" => "LightIsMoving",
         "Lumen.ScreenProbeGather.ScreenProbeMoving" => "ScreenProbeMoving",
+        "Lumen.ScreenProbeGather.ScreenProbeDisocclusion" => "ScreenProbeDisocclusion",
         "Lumen.ScreenProbeGather.ScreenProbeSceneDepth" => "ScreenProbeSceneDepth",
         "Lumen.ScreenProbeGather.ScreenProbeWorldNormal" => "ScreenProbeWorldNormal",
         "Lumen.ScreenProbeGather.ScreenProbeTranslatedWorldPosition" => {
@@ -2881,6 +2882,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             "RayInfosForTracing"
                 | "LightingProbabilityDensityFunction"
                 | "ScreenProbeMoving"
+                | "ScreenProbeDisocclusion"
                 | "ScreenProbeTranslatedWorldPosition"
                 | "ScreenProbeSceneDepth"
                 | "ScreenProbeWorldNormal"

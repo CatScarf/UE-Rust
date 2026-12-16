@@ -333,6 +333,24 @@ fn check_feedback_pages(
     plan: &mut FLumenCardRenderer,
     meshes: &[FLumenMeshCards],
 ) -> Result<(), String> {
+    let feedback = rhi::FRHISurfaceCacheFeedback::default();
+    let mut requests = [0u8; 16];
+    requests[..4].copy_from_slice(&1u32.to_le_bytes());
+    let usage = [7u32, 0, 0, 0, 9, 0].map(u32::to_le_bytes).concat();
+    feedback
+        .publish_with_usage(128, &requests, &usage)
+        .map_err(|e| format!("Publish lighting usage: {e}"))?;
+    assert!(
+        feedback
+            .publish_with_usage(128, &requests, &usage[..7])
+            .is_err()
+    );
+    let received = feedback
+        .take()
+        .map_err(|e| format!("Read lighting usage: {e}"))?
+        .ok_or("Missing completed lighting usage")?;
+    assert_eq!(received.high_res_last_used, [7, 0, 9]);
+    assert_eq!(received.samples.len(), 1);
     let submit = |plan: &mut FLumenCardRenderer, hits: u32| -> Result<(), String> {
         let mut data = Vec::new();
         data.extend_from_slice(&2u32.to_le_bytes());

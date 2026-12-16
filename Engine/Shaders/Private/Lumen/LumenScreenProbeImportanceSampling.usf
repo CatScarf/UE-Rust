@@ -31,7 +31,8 @@ float2 ProbeTraceUV(uint descriptor)
 uint GatherDestination(uint descriptor)
 {
     uint side=ProbeDirectionWidth();
-    float2 location=ProbeTraceUV(descriptor)*side-0.5;
+    uint2 cell=uint2(descriptor&63,(descriptor>>6)&63);
+    float2 location=(cell+ProbeSampleCenter(ProbeSampling))*side/ProbeTraceResolution(descriptor)-0.5;
     float2 random=float2((ProbeSampling>>16)&255,ProbeSampling>>24)/255;
     int2 target=int2(floor(location))+int2(frac(location)>=random);
     return FoldRadianceIndex(target,int(side));

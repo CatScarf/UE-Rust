@@ -805,7 +805,7 @@ impl FLumenSceneFrameTemporaries {
         Ok(rhi::FRHICardCapture {
             feedback: self.renderer.feedback().clone(),
             feedback_jitter: self.renderer.feedback.tile_jitter(),
-            feedback_frame: self.renderer.feedback.frame_index(),
+            feedback_frame: self.renderer.frame,
             previous_cards: self.previous_cards.clone(),
             previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,

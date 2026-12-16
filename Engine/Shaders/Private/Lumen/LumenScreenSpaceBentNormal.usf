@@ -1,3 +1,36 @@
+// The deferred gather and its debug outputs share the same material parameters.
+struct FGatherOcclusionParameters
+{
+    float maxAlbedo;
+    bool applyMaterialAO;
+    float intensity;
+    float foliageStrength;
+};
+
+// Read the four pass-local words bound before integration and temporal reprojection.
+FGatherOcclusionParameters GatherOcclusionParameters()
+{
+    FGatherOcclusionParameters controls;
+    controls.maxAlbedo=ExposureLogRange.x;
+    controls.applyMaterialAO=ExposureLogRange.y>0;
+    controls.intensity=AdaptationSpeed.x;
+    controls.foliageStrength=AdaptationSpeed.y;
+    return controls;
+}
+
+// Attenuate radiance before quantization so history only contains the material response once.
+float3 GatherMaterialOcclusion(int3 texel)
+{
+    FGatherOcclusionParameters controls=GatherOcclusionParameters();
+    if(!controls.applyMaterialAO)return 1;
+    float4 color=GBufferC.Load(texel);
+#if UE_EXTERNAL_BRDF
+    return AOMultiBounce(min(color.rgb,controls.maxAlbedo),color.a);
+#else
+    return color.a;
+#endif
+}
+
 // Integrate short range visibility in the plane of each projected screen direction.
 struct FScreenBentNormal
 {
@@ -107,13 +140,18 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
 
 // Apply material-dependent multi-bounce compensation only to indirect light.
 void ApplyShortRangeOcclusion(FScreenBentNormal bent,float3 n,float3 v,float roughness,
-                              float3 albedo,inout float3 diffuse,inout float3 specular)
+                              float3 albedo,bool foliage,inout float3 diffuse,inout float3 specular)
 {
+    FGatherOcclusionParameters controls=GatherOcclusionParameters();
+    if(controls.intensity<=0)return;
 #if UE_EXTERNAL_BRDF
-    diffuse*=AOMultiBounce(min(albedo,XY2.x),bent.visibility);
+    float3 response=AOMultiBounce(min(albedo,controls.maxAlbedo),bent.visibility);
     specular*=CalculateSpecularOcclusion(n,roughness,bent.visibility,v,bent.direction*bent.visibility);
 #else
-    diffuse*=bent.visibility;
+    float3 response=bent.visibility;
     specular*=bent.visibility;
 #endif
+    response=lerp(1,response,controls.intensity);
+    if(foliage)response=lerp(1,response,controls.foliageStrength);
+    diffuse*=response;
 }

@@ -408,6 +408,7 @@ impl ESurfaceCacheCompression {
 pub struct FRHISurfaceCacheSamples {
     pub capacity: u32,
     pub samples: Vec<[u32; 2]>,
+    pub high_res_last_used: Vec<u32>,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -436,6 +437,28 @@ impl FRHISurfaceCacheFeedback {
 
     /// Decode a fenced allocation and clamp the append counter to the actual UAV size.
     pub fn publish(&self, capacity: u32, data: &[u8]) -> Result<(), String> {
+        self.publish_with_usage(capacity, data, &[])
+            .map_err(|e| format!("Publish compacted requests: {e}"))
+    }
+
+    /// Decode compacted requests and the matching high-resolution page usage plane atomically.
+    pub fn publish_with_usage(
+        &self,
+        capacity: u32,
+        data: &[u8],
+        page_usage: &[u8],
+    ) -> Result<(), String> {
+        let (timestamps, remainder) = page_usage.as_chunks::<8>();
+        if !remainder.is_empty() {
+            return Err(format!(
+                "Partial high resolution page record in {} bytes",
+                page_usage.len()
+            ));
+        }
+        let high_res_last_used = timestamps
+            .iter()
+            .map(|stamp| u32::from_le_bytes(stamp.as_chunks::<4>().0[0]))
+            .collect();
         let (words, tail) = data.as_chunks::<8>();
         let Some((header, payload)) = words.split_first() else {
             return Err("Missing surface feedback allocator".into());
@@ -460,7 +483,11 @@ impl FRHISurfaceCacheFeedback {
             .latest
             .lock()
             .map_err(|e| format!("Publish surface feedback: {e}"))?;
-        *latest = Some(FRHISurfaceCacheSamples { capacity, samples });
+        *latest = Some(FRHISurfaceCacheSamples {
+            capacity,
+            samples,
+            high_res_last_used,
+        });
         Ok(())
     }
 
@@ -923,6 +950,7 @@ pub struct FRHIReflectionParameters {
     pub contrast: f32,
     pub specular_scale: f32,
     pub max_roughness: f32,
+    pub foliage_roughness: f32,
     pub fade_length: f32,
     pub intensity: f32,
     pub iterations: u32,
@@ -996,6 +1024,9 @@ pub struct FRHIProbeFilter {
     pub history_frames: u32,
     pub ordered_cache: bool,
     pub horizon_constants: [u32; 6],
+    pub occlusion_constants: [u32; 4],
+    pub rough_specular_constants: [u32; 3],
+    pub spatial_constants: [u32; 6],
     pub history_distance: [u32; 2],
     pub reprojection_constants: [u32; 6],
     pub repair_constants: [u32; 6],
@@ -1098,6 +1129,7 @@ pub type FBuildSceneGraph = fn(
 ) -> Result<(), String>;
 
 pub struct FRHIFrame<'a> {
+    pub view_frame_index: u32,
     pub build_scene_graph: FBuildSceneGraph,
     pub radiance_cache: FRHIRadianceCacheParameters,
     pub blue_noise: Option<&'static FBlueNoiseTexture>,

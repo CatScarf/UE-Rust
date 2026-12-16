@@ -20,11 +20,32 @@ bool HasPreviousProjection()
 }
 
 #if UE_EXTERNAL_BRDF
+// Keep the allocated scene buffer distinct from its valid render rectangle.
+float4 LumenSceneBufferSize()
+{
+    float2 size=float2((PrimaryExtent+7u)&~7u);
+    return float4(size,rcp(size));
+}
+
+// Convert NDC to texture coordinates with the stored vertical and horizontal biases.
+float4 LumenSceneScreenScaleBias()
+{
+    float2 halfSize=0.5f*float2(PrimaryExtent)*LumenSceneBufferSize().zw;
+    return float4(halfSize.x,-halfSize.y,halfSize.y,halfSize.x);
+}
+
+// Sample aligned depth without reading padding from the dense scene plane.
+float LumenScenePointDepth(float2 uv,float level)
+{
+    uint2 pixel=min(uint2(saturate(uv)*LumenSceneBufferSize().xy),ViewExtent-1);
+    return SceneDepthTexture.Load(int3(pixel,0));
+}
+
 // Return the previous view's clip coordinates for an opaque point on the current screen.
 float3 ScreenHistoryPosition(float2 ndc,float2 uv,float deviceDepth)
 {
     float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin;
-    float2 local=(uv*ViewExtent-center)*Scene[5].zw;
+    float2 local=(uv*LumenSceneBufferSize().xy*(float2(ViewExtent)/PrimaryExtent)-center)*Scene[5].zw;
     float3 axis=Scene[3].xyz+local.x*Scene[1].xyz-local.y*Scene[2].xyz;
     float3 relative=axis*ScreenLinearDepth(deviceDepth)+(Scene[0].xyz-PreviousEye.xyz);
     float depth=dot(relative,PreviousForward.xyz);
@@ -39,7 +60,7 @@ float3 ScreenHistoryPosition(float2 ndc,float2 uv,float deviceDepth)
 // Sample a point-clamped history record in the primary render rectangle.
 uint4 ScreenHistoryRecord(float2 uv)
 {
-    uint2 texel=min(uint2(saturate(uv)*PrimaryExtent),PrimaryExtent-1u);
+    uint2 texel=min(uint2(saturate(uv)*LumenSceneBufferSize().xy),PrimaryExtent-1u);
     return FrameInput.Load4(16u*(texel.y*PrimaryExtent.x+texel.x));
 }
 

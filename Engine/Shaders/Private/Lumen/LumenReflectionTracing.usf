@@ -261,7 +261,7 @@ FRayCone ReflectionRayCone(float depth,float spread)
 {
     FRayCone cone=(FRayCone)0;
     float tangent=0.5*ViewExtent.x*Scene[5].z;
-    cone.SpreadAngle=atan((2*tangent)/PrimaryExtent.y);
+    cone.SpreadAngle=atan((2*tangent)/LumenSceneBufferSize().y);
     return PropagateRayCone(cone,abs(spread),depth);
 }
 

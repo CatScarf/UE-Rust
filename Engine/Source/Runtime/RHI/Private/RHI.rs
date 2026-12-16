@@ -4,6 +4,9 @@ use render_core::vertex::FVertexFactory;
 mod command_list;
 #[path = "RHIResources.rs"]
 mod resources;
+pub use command_list::{
+    ERHIRadiosityBinding, ERHIRadiosityPass, ERHIRadiosityTexture, FRHIRadiosityCommand,
+};
 pub use command_list::{FRHIExternalImage, FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
 
@@ -308,6 +311,39 @@ pub struct FRHIRadiosityLayout {
     pub tiles_per_card_tile: u32,
     pub probes_per_card_tile: u32,
     pub rays_per_probe: u32,
+}
+/// Track which probe resources were exported by the previous lighting pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FRHIRadiosityHistory {
+    exported: Option<FRHIRadiosityParameters>,
+}
+
+impl FRHIRadiosityHistory {
+    /// Suppress page invalidation when no indirect lighting pass consumes the indices.
+    pub fn indirect_lighting_valid(&self, current: FRHIRadiosityParameters) -> bool {
+        !current.enabled
+            || self.exported.is_some_and(|old| {
+                old.probe_spacing == current.probe_spacing
+                    && old.hemisphere_resolution == current.hemisphere_resolution
+                    && (!current.needs_hit_distance() || old.needs_hit_distance())
+            })
+    }
+
+    /// Export the probe set only when the final lighting input and dispatch budget exist.
+    pub fn finish_frame(
+        &mut self,
+        current: FRHIRadiosityParameters,
+        final_lighting_valid: bool,
+        has_budget: bool,
+    ) {
+        if !current.enabled || !final_lighting_valid {
+            self.exported = None;
+        } else if has_budget {
+            self.exported = Some(current);
+        } else if !self.indirect_lighting_valid(current) {
+            self.exported = None;
+        }
+    }
 }
 
 impl FRHIRadiosityParameters {

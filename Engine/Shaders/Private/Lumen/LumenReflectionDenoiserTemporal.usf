@@ -66,15 +66,13 @@ FLumenMaterialData ReadReflectionMaterial(FLumenMaterialCoord coord,float maxRou
 // Express the aligned scene texture independently of the dense dispatch rectangle.
 float4 ReflectionBufferSize()
 {
-    float2 extent=float2((PrimaryExtent+7u)&~7u);
-    return float4(extent,rcp(extent));
+    return LumenSceneBufferSize();
 }
 
 // Transform clip coordinates into the valid part of the aligned history texture.
 float4 ReflectionScreenScaleBias()
 {
-    float2 halfExtent=float2(PrimaryExtent)*0.5f*ReflectionBufferSize().zw;
-    return float4(halfExtent.x,-halfExtent.y,halfExtent.y,halfExtent.x);
+    return LumenSceneScreenScaleBias();
 }
 
 // Express reconstructed positions in the current camera's translated frame.
@@ -88,7 +86,8 @@ float3 ReflectionPositionFromUV(float2 uv,float depth)
 // Project either the reflector or a virtual hit at its supplied device depth.
 float3 ReflectionHistoryPosition(float2 screen,float deviceZ,float reprojectZ,float4 velocity)
 {
-    float2 uv=screen*float2(0.5,-0.5)+0.5;
+    float4 scaleBias=LumenSceneScreenScaleBias();
+    float2 uv=screen*scaleBias.xy+scaleBias.wz;
     float3 previous=ScreenHistoryPosition(screen,uv,reprojectZ);
     return previous;
 }

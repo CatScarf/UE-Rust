@@ -130,21 +130,25 @@ impl FCardPass {
             if source.reset || source.page_table[1] == 0 {
                 return Ok(None);
             }
-            return Ok(previous.map(|mut cache| {
-                cache.pages.clear();
-                cache.clear = false;
-                cache.new_physical_atlas = false;
-                cache.tables = tables;
-                cache.lighting = source.lighting;
-                cache.radiosity = source.radiosity;
-                cache.physical.radiosity = source.radiosity;
-                cache.direct_lights = source.direct_lights;
-                cache
-                    .direct_light_slots
-                    .clone_from(&source.direct_light_slots);
-                cache.diffuse_color_boost = source.diffuse_color_boost;
-                cache
-            }));
+            let Some(mut cache) = previous else {
+                return Ok(None);
+            };
+            cache.pages.clear();
+            cache.clear = false;
+            cache.new_physical_atlas = false;
+            cache.tables = tables;
+            cache.lighting = source.lighting;
+            cache.radiosity = source.radiosity;
+            cache
+                .physical
+                .register_radiosity(&rhi.device, source.radiosity)
+                .map_err(|e| format!("Reconfigure retained probe resources: {e}"))?;
+            cache.direct_lights = source.direct_lights;
+            cache
+                .direct_light_slots
+                .clone_from(&source.direct_light_slots);
+            cache.diffuse_color_boost = source.diffuse_color_boost;
+            return Ok(Some(cache));
         }
         let (old_capture, retained) = match previous {
             Some(old) => (Some(old.atlas), Some(old.physical)),
@@ -169,11 +173,11 @@ impl FCardPass {
         let source_compression = atlas.compression;
         let (physical, clear, new_physical_atlas) = match retained {
             Some(mut atlas)
-                if atlas.size == source.atlas_size
-                    && atlas.radiosity.compatible_atlas(source.radiosity)
-                    && atlas.compression == source_compression =>
+                if atlas.size == source.atlas_size && atlas.compression == source_compression =>
             {
-                atlas.radiosity = source.radiosity;
+                atlas
+                    .register_radiosity(&rhi.device, source.radiosity)
+                    .map_err(|e| format!("Register capture probe resources: {e}"))?;
                 (atlas, source.reset, false)
             }
             _ => (
@@ -284,6 +288,9 @@ impl FCardPass {
         dump: &mut dump_gpu::FDump,
         pipeline: &render_target::FCardCopyPipeline,
     ) -> Result<(), String> {
+        if !self.clear {
+            self.physical.clear_new_probes(list);
+        }
         dump.card_tables(self.tables, self.lighting, self.direct_lights);
         if self.pages.is_empty() {
             dump.begin("LumenScene/RetainSurfaceCache", &["Lumen.PageTable"]);
@@ -1294,6 +1301,7 @@ impl FBasePass {
         list: &ID3D12GraphicsCommandList,
         pipelines: &ray_tracing::FRadiosityPipelines,
         minimum_distance: f32,
+        allocator: &mut render_core::render_graph_allocator::FRDGAllocator,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let Some(cards) = self
@@ -1323,18 +1331,22 @@ impl FBasePass {
         };
         let params = cards.radiosity;
         let [width, height] = cards.physical.size;
-        let constants = [
-            address(first + rows)?,
-            address(updates)?,
-            address(tiles)?,
-            params.probe_occlusion_strength.to_bits(),
-            width | (height << 16),
-            params
+        let constants = render_target::FRadiosityTexelTraceParameters {
+            page_data: address(
+                first
+                    .checked_add(rows)
+                    .ok_or("Radiosity page offset overflow")?,
+            )?,
+            update_data: address(updates)?,
+            card_tiles: address(tiles)?,
+            probe_occlusion_strength: params.probe_occlusion_strength,
+            physical_size: width | (height << 16),
+            sampling: params
                 .sampling_word(address(count)?)
                 .map_err(|e| format!("Pack radiosity lattice: {e}"))?,
-            params.max_trace_distance.to_bits(),
-            cards.diffuse_color_boost.to_bits(),
-        ];
+            max_trace_distance: params.max_trace_distance,
+            diffuse_color_boost: cards.diffuse_color_boost,
+        };
         let ray = params.ray_constants(minimum_distance);
         let filter = params.filter_constants(pipelines.temporal);
         #[allow(unsafe_code)]
@@ -1345,7 +1357,7 @@ impl FBasePass {
         }
         cards
             .physical
-            .update_radiosity(list, &pipelines.stages, constants, address(count)?, dump)
+            .update_radiosity(list, &pipelines.stages, &constants, allocator, dump)
             .map_err(|e| format!("Update {count} indirect card tiles: {e}"))
     }
 

@@ -1371,11 +1371,17 @@ pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, Strin
             "View.TranslatedWorldToClip",
             "ScreenTranslatedWorldToClip()",
         ),
-        ("View.ScreenPositionScaleBias.xy", "float2(0.5,-0.5)"),
-        ("View.ScreenPositionScaleBias.wz", "float2(0.5,0.5)"),
+        (
+            "View.ScreenPositionScaleBias.xy",
+            "LumenSceneScreenScaleBias().xy",
+        ),
+        (
+            "View.ScreenPositionScaleBias.wz",
+            "LumenSceneScreenScaleBias().wz",
+        ),
         (
             "SceneDepthTexture.SampleLevel(GlobalPointClampedSampler,",
-            "ScreenPointDepth(",
+            "LumenScenePointDepth(",
         ),
         ("ConvertFromDeviceZ(", "ScreenLinearDepth("),
         ("GetCameraVectorFromTranslatedWorldPosition(", "normalize("),
@@ -1385,16 +1391,34 @@ pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, Strin
         ),
         ("GetHistoryScreenPosition(", "ScreenHistoryPosition("),
         ("View.StateFrameIndexMod8", "(LumenViewFrameIndex()&7u)"),
-        ("PrevScreenPositionScaleBiasForDepth.xy", "float2(0.5,-0.5)"),
-        ("PrevScreenPositionScaleBiasForDepth.zw", "float2(0.5,0.5)"),
+        (
+            "PrevScreenPositionScaleBiasForDepth.xy",
+            "LumenSceneScreenScaleBias().xy",
+        ),
+        (
+            "PrevScreenPositionScaleBiasForDepth.zw",
+            "LumenSceneScreenScaleBias().wz",
+        ),
         (
             "Texture2DSampleLevel(HistorySceneDepth, GlobalPointClampedSampler,",
             "ScreenHistoryDepth(",
         ),
-        ("PrevScreenPositionScaleBias.xy", "float2(0.5,-0.5)"),
-        ("PrevScreenPositionScaleBias.zw", "float2(0.5,0.5)"),
-        ("PrevSceneColorBilinearUVMin", "(0.5/PrimaryExtent)"),
-        ("PrevSceneColorBilinearUVMax", "(1.0-0.5/PrimaryExtent)"),
+        (
+            "PrevScreenPositionScaleBias.xy",
+            "LumenSceneScreenScaleBias().xy",
+        ),
+        (
+            "PrevScreenPositionScaleBias.zw",
+            "LumenSceneScreenScaleBias().wz",
+        ),
+        (
+            "PrevSceneColorBilinearUVMin",
+            "(0.5*LumenSceneBufferSize().zw)",
+        ),
+        (
+            "PrevSceneColorBilinearUVMax",
+            "((float2(PrimaryExtent)-0.5)*LumenSceneBufferSize().zw)",
+        ),
         ("PrevSceneColorTexture, GlobalPointClampedSampler, ", ""),
         // Screen history stores linear radiance before pre-exposure.
         (

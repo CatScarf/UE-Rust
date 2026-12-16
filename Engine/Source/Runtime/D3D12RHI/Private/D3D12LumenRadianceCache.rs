@@ -415,6 +415,7 @@ impl FProbeAtlas {
 
 pub(super) struct FRadianceCache {
     pipeline: ID3D12PipelineState,
+    radiosity_allocator: render_core::render_graph_allocator::FRDGAllocator,
     storage: Option<(ID3D12Resource, usize)>,
 }
 
@@ -430,6 +431,7 @@ impl FRadianceCache {
         Ok(Self {
             pipeline,
             storage: None,
+            radiosity_allocator: Default::default(),
         })
     }
 
@@ -503,7 +505,7 @@ impl FRadianceCache {
 
     /// Record cache allocation and tracing before the screen probe path dispatch.
     pub(super) fn record(
-        &self,
+        &mut self,
         list: &ID3D12GraphicsCommandList,
         inline: Option<&ID3D12PipelineState>,
         mut dimensions: [u32; 8],
@@ -534,8 +536,14 @@ impl FRadianceCache {
                     .map_err(|e| format!("Convolve probe environment: {e}"))?;
             }
             if let Some((base, pipelines)) = schedule.radiosity {
-                base.light_radiosity(list, pipelines, tracing.min_surface_cache_distance, dump)
-                    .map_err(|e| format!("Render Lumen radiosity: {e}"))?;
+                base.light_radiosity(
+                    list,
+                    pipelines,
+                    tracing.min_surface_cache_distance,
+                    &mut self.radiosity_allocator,
+                    dump,
+                )
+                .map_err(|e| format!("Render Lumen radiosity: {e}"))?;
                 // Restore cache traversal limits before allocating and tracing probes.
                 tracing.bind(list);
                 list.SetComputeRoot32BitConstant(14, 0, 8);

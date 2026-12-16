@@ -2229,6 +2229,39 @@ impl FCardCopyPipeline {
     }
 }
 
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+pub(super) struct FRadiosityTexelTraceParameters {
+    pub page_data: u32,
+    pub update_data: u32,
+    pub card_tiles: u32,
+    pub probe_occlusion_strength: f32,
+    pub physical_size: u32,
+    pub sampling: u32,
+    pub max_trace_distance: f32,
+    pub diffuse_color_boost: f32,
+}
+
+impl FRadiosityTexelTraceParameters {
+    /// Decode the page tile count from the word shared with the shader dispatch guard.
+    fn tile_count(self) -> u32 {
+        self.sampling >> 7
+    }
+
+    /// Publish the two packed constant registers to all seven radiosity permutations.
+    fn bind(&self, list: &ID3D12GraphicsCommandList) {
+        use render_core::FShaderParameterStruct;
+        let bytes = self.parameter_bytes();
+        #[allow(unsafe_code)]
+        // SAFETY: The Pod layout fills the eight DWORDs reserved by root parameter four.
+        unsafe {
+            list.SetComputeRoot32BitConstants(4, 8, bytes.as_ptr().cast(), 0);
+        }
+    }
+}
+
 struct FCardRadiosityDispatch {
     tiles: ID3D12Resource,
     arguments: ID3D12Resource,
@@ -2295,96 +2328,45 @@ impl FCardRadiosityDispatch {
         }
     }
 
-    /// Order allocator reset, work compaction and argument generation on the graphics queue.
-    fn synchronize(list: &ID3D12GraphicsCommandList) {
-        let barrier = D3D12_RESOURCE_BARRIER {
-            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-            Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
-            },
-            ..Default::default()
-        };
-        #[allow(unsafe_code)]
-        // SAFETY: A null UAV resource orders all allocations used by the previous dispatch.
-        unsafe {
-            list.ResourceBarrier(&[barrier]);
-        }
-    }
-
-    /// Validate the upper bound from the page schedule without reading the GPU counter back.
-    fn validate(&self, constants: [u32; 8], tiles: u32) -> Result<u32, String> {
-        if tiles != constants[5] >> 7 {
-            return Err(format!("Mismatched radiosity schedule for {tiles} tiles"));
-        }
-        self.layout
-            .dispatch_capacity(tiles)
-            .map_err(|e| format!("Validate queue size: {e}"))
-    }
-
-    /// Compact valid texels once per probe and generate all dispatch counts on the device.
-    fn prepare(
-        &self,
+    /// Execute the allocator, compaction or argument shader on the bound queue.
+    fn dispatch_direct(
         list: &ID3D12GraphicsCommandList,
-        pipelines: &[ID3D12PipelineState; 7],
-        constants: [u32; 8],
-        tiles: u32,
+        pipeline: &ID3D12PipelineState,
+        groups: u32,
+    ) {
+        #[allow(unsafe_code)]
+        // SAFETY: The validated page count bounds each group and the PSO uses the active compute root.
+        unsafe {
+            list.SetPipelineState(pipeline);
+            list.Dispatch(groups, 1, 1);
+        }
+    }
+
+    /// Copy the compacted prefix capacity and generated dispatch records only on captured frames.
+    fn capture_work(
+        &self,
         dump: &mut dump_gpu::FDump,
+        stage: rhi::ERHIRadiosityPass,
+        work: u32,
     ) -> Result<(), String> {
-        let work = self
-            .validate(constants, tiles)
-            .map_err(|e| format!("Validate radiosity dispatch: {e}"))?;
-        dump.begin(
-            "LumenScene/Radiosity/BuildRadiosityTiles",
-            &[
-                "Lumen.Radiosity.CardTiles",
-                "Lumen.PageBuffer",
-                "Lumen.SurfaceCache.Depth",
-            ],
-        );
-        #[allow(unsafe_code)]
-        // SAFETY: Eight constants describe a validated immutable tile list and its retained output queue.
-        unsafe {
-            list.SetComputeRoot32BitConstants(4, 8, constants.as_ptr().cast(), 0);
-            list.SetPipelineState(&pipelines[4]);
-            list.Dispatch(1, 1, 1);
-            Self::synchronize(list);
-            list.SetPipelineState(&pipelines[5]);
-            list.Dispatch(tiles.div_ceil(64), 1, 1);
-            Self::synchronize(list);
+        use rhi::{ERHIRadiosityBinding as B, ERHIRadiosityPass as P};
+        if !dump.active() {
+            return Ok(());
         }
-        dump.end();
-        dump.buffer(
-            "Lumen.RadiosityTiles",
-            &self.tiles,
-            "PF_R32_UINT",
-            [work + 1, 1],
-        )
-        .map_err(|e| format!("Capture radiosity tile allocator: {e}"))?;
-        dump.begin(
-            "LumenScene/Radiosity/IndirectArgs",
-            &["Lumen.RadiosityTiles"],
-        );
-        #[allow(unsafe_code)]
-        // SAFETY: The argument shader writes five non-overlapping dispatch records.
-        unsafe {
-            list.SetPipelineState(&pipelines[6]);
-            list.Dispatch(1, 1, 1);
+        match stage {
+            P::Build => dump
+                .buffer(
+                    B::TileQueue.name(),
+                    &self.tiles,
+                    "PF_R32_UINT",
+                    [work + 1, 1],
+                )
+                .map_err(|e| format!("Read compacted probes: {e}")),
+            P::Arguments => dump
+                .buffer(B::Arguments.name(), &self.arguments, "PF_R32_UINT", [3, 5])
+                .map_err(|e| format!("Read dispatch arguments: {e}")),
+            _ => Ok(()),
         }
-        dump.end();
-        dump.buffer(
-            "Lumen.RadiosityIndirectArgs",
-            &self.arguments,
-            "PF_R32_UINT",
-            [3, 5],
-        )
-        .map_err(|e| format!("Capture radiosity dispatch counts: {e}"))?;
-        FD3D12DynamicRHI::transition(
-            list,
-            &self.arguments,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-        );
-        Ok(())
     }
 
     /// Execute the selected record without waiting for CPU visibility of the tile count.
@@ -2396,16 +2378,6 @@ impl FCardRadiosityDispatch {
             list.SetPipelineState(pipeline);
             list.ExecuteIndirect(&self.signature, 1, &self.arguments, offset, None, 0);
         }
-    }
-
-    /// Restore writable arguments before the next page update.
-    fn finish(&self, list: &ID3D12GraphicsCommandList) {
-        FD3D12DynamicRHI::transition(
-            list,
-            &self.arguments,
-            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        );
     }
 }
 
@@ -3048,6 +3020,7 @@ pub(super) struct FSurfaceCacheAtlas {
     pub(super) size: [u32; 2],
     images: [ID3D12Resource; 13],
     hit_distance: Option<ID3D12Resource>,
+    fresh_probes: [bool; 6],
     rtv: ID3D12DescriptorHeap,
     stride: usize,
 }
@@ -3104,6 +3077,152 @@ impl FSurfaceCacheAtlas {
         Ok([physical, history, rays, rays, probes, probes, probes])
     }
 
+    /// Allocate a single transport texture at its sampling resolution.
+    fn create_layer(
+        device: &ID3D12Device,
+        extent: [u32; 2],
+        index: usize,
+    ) -> Result<ID3D12Resource, String> {
+        FSceneTextures::create_image(
+            device,
+            extent,
+            Self::RADIOSITY_FORMATS[index],
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Allocate radiosity layer {index} at {extent:?}: {e}"))
+    }
+
+    /// Allocate visibility distances only when interpolation tests probe occlusion.
+    fn create_distances(
+        device: &ID3D12Device,
+        layout: rhi::FRHIRadiosityLayout,
+        radiosity: rhi::FRHIRadiosityParameters,
+    ) -> Result<Option<ID3D12Resource>, String> {
+        Ok(if radiosity.needs_hit_distance() {
+            Some(
+                FSceneTextures::create_image(
+                    device,
+                    layout.rays,
+                    DXGI_FORMAT_R16_FLOAT,
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
+                        | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+                .map_err(|e| {
+                    format!("Allocate radiosity hit distances at {:?}: {e}", layout.rays)
+                })?,
+            )
+        } else {
+            None
+        })
+    }
+
+    /// Rebuild the target descriptors for a mixed set of retained and fresh layers.
+    fn targets(
+        device: &ID3D12Device,
+        images: &[ID3D12Resource; 13],
+        hit_distance: Option<&ID3D12Resource>,
+        compressed: bool,
+    ) -> Result<(ID3D12DescriptorHeap, usize), String> {
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: images.len() as u32 + u32::from(hit_distance.is_some()),
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+            NodeMask: 0,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The heap contains one matching target descriptor per retained layer.
+        let (rtv, stride) = unsafe {
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&desc)
+                .map_err(|e| format!("Create physical card targets: {e}"))?;
+            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
+            let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
+            for (index, image) in images.iter().chain(hit_distance).enumerate() {
+                if !compressed || !(1..=3).contains(&index) {
+                    device.CreateRenderTargetView(image, None, slot);
+                }
+                slot.ptr += stride;
+            }
+            (heap, stride)
+        };
+        Ok((rtv, stride))
+    }
+
+    /// Resize only the probe resources whose native atlas descriptions no longer match.
+    pub(super) fn register_radiosity(
+        &mut self,
+        device: &ID3D12Device,
+        next: rhi::FRHIRadiosityParameters,
+    ) -> Result<(), String> {
+        self.fresh_probes = [false; 6];
+        if self.radiosity.compatible_atlas(next) {
+            self.radiosity = next;
+            return Ok(());
+        }
+        let layout = next
+            .layout(self.size)
+            .map_err(|e| format!("Validate changed probe grid: {e}"))?;
+        let previous = self.dispatch.layout;
+        let old = Self::radiosity_extents(previous)
+            .map_err(|e| format!("Inspect retained transport: {e}"))?;
+        let extents =
+            Self::radiosity_extents(layout).map_err(|e| format!("Inspect new transport: {e}"))?;
+        let mut images = self.images.clone();
+        let restart = !self.radiosity.enabled && next.enabled;
+        for (offset, image) in images[8..].iter_mut().enumerate() {
+            let layer = offset + 2;
+            if restart || old[layer] != extents[layer] {
+                *image = Self::create_layer(device, extents[layer], layer)
+                    .map_err(|e| format!("Replace probe target: {e}"))?;
+                self.fresh_probes[offset] = true;
+            }
+        }
+        let hit_distance = if next.needs_hit_distance()
+            && previous.rays == layout.rays
+            && self.hit_distance.is_some()
+        {
+            self.hit_distance.clone()
+        } else {
+            self.fresh_probes[5] = next.needs_hit_distance();
+            Self::create_distances(device, layout, next)
+                .map_err(|e| format!("Resize visibility: {e}"))?
+        };
+        let (rtv, stride) =
+            Self::targets(device, &images, hit_distance.as_ref(), self.is_compressed())
+                .map_err(|e| format!("Refresh probe target views: {e}"))?;
+        if previous != layout {
+            self.dispatch = FCardRadiosityDispatch::new(device, layout)
+                .map_err(|e| format!("Resize probe tile dispatch: {e}"))?;
+        }
+        self.images = images;
+        self.hit_distance = hit_distance;
+        self.rtv = rtv;
+        self.stride = stride;
+        self.radiosity = next;
+        Ok(())
+    }
+
+    /// Initialize fresh resources even on frames without material captures.
+    pub(super) fn clear_new_probes(&self, list: &ID3D12GraphicsCommandList) {
+        for (index, &fresh) in self.fresh_probes.iter().enumerate() {
+            if !fresh {
+                continue;
+            }
+            let clear = if index == 5 {
+                self.radiosity.max_trace_distance.min(65504.)
+            } else {
+                0.
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Fresh targets have a live RTV in the same slot and begin in render-target state.
+            unsafe {
+                let mut handle = self.rtv.GetCPUDescriptorHandleForHeapStart();
+                handle.ptr += (8 + index) * self.stride;
+                list.ClearRenderTargetView(handle, &[clear; 4], None);
+            }
+        }
+    }
+
     /// Allocate persistent card material, lighting, temporal and per-probe targets.
     pub(super) fn new(
         device: &ID3D12Device,
@@ -3120,16 +3239,7 @@ impl FSurfaceCacheAtlas {
             .map_err(|e| format!("Compute probe extents: {e}"))?;
         let extents = Self::radiosity_extents(layout)
             .map_err(|e| format!("Create surface cache layout: {e}"))?;
-        let layer = |i: usize| {
-            FSceneTextures::create_image(
-                device,
-                extents[i],
-                Self::RADIOSITY_FORMATS[i],
-                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
-                    | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            )
-            .map_err(|e| format!("Allocate radiosity layer {i} at {:?}: {e}", extents[i]))
-        };
+        let layer = |i: usize| Self::create_layer(device, extents[i], i);
         let lighting = || {
             FSceneTextures::create_image(
                 device,
@@ -3165,44 +3275,10 @@ impl FSurfaceCacheAtlas {
             layer(5)?,
             layer(6)?,
         ];
-        let hit_distance = if radiosity.needs_hit_distance() {
-            Some(
-                FSceneTextures::create_image(
-                    device,
-                    layout.rays,
-                    DXGI_FORMAT_R16_FLOAT,
-                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
-                        | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                )
-                .map_err(|e| {
-                    format!("Allocate radiosity hit distances at {:?}: {e}", layout.rays)
-                })?,
-            )
-        } else {
-            None
-        };
-        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
-            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            NumDescriptors: images.len() as u32 + u32::from(hit_distance.is_some()),
-            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-            NodeMask: 0,
-        };
-        #[allow(unsafe_code)]
-        // SAFETY: The heap contains one matching target descriptor per retained layer.
-        let (rtv, stride) = unsafe {
-            let heap: ID3D12DescriptorHeap = device
-                .CreateDescriptorHeap(&desc)
-                .map_err(|e| format!("Create physical card targets: {e}"))?;
-            let stride = device.GetDescriptorHandleIncrementSize(desc.Type) as usize;
-            let mut slot = heap.GetCPUDescriptorHandleForHeapStart();
-            for (index, image) in images.iter().chain(hit_distance.iter()).enumerate() {
-                if !compressed || !(1..=3).contains(&index) {
-                    device.CreateRenderTargetView(image, None, slot);
-                }
-                slot.ptr += stride;
-            }
-            (heap, stride)
-        };
+        let hit_distance = Self::create_distances(device, layout, radiosity)
+            .map_err(|e| format!("Prepare probe visibility: {e}"))?;
+        let (rtv, stride) = Self::targets(device, &images, hit_distance.as_ref(), compressed)
+            .map_err(|e| format!("Prepare surface target views: {e}"))?;
         let direct = FCardDirectLightingDispatch::new(device)
             .map_err(|e| format!("Create card light queues: {e}"))?;
         let dispatch = FCardRadiosityDispatch::new(device, layout)
@@ -3217,6 +3293,7 @@ impl FSurfaceCacheAtlas {
             images,
             hit_distance,
             direct,
+            fresh_probes: [false; 6],
             dispatch,
             rtv,
             stride,
@@ -3344,142 +3421,187 @@ impl FSurfaceCacheAtlas {
         Ok(())
     }
 
-    /// Transition only the writable layers, preserving shader access to previous bounce lighting.
-    fn transition_radiosity(
+    /// Resolve the graph identity against the atlas retained through the frame fence.
+    fn radiosity_resource(
         &self,
-        list: &ID3D12GraphicsCommandList,
-        outputs: &[(usize, &str)],
-        write: bool,
-    ) {
-        let srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        let (from, to) = if write { (srv, uav) } else { (uav, srv) };
-        for &(index, _) in outputs {
-            FD3D12DynamicRHI::transition(list, &self.images[index], from, to);
+        binding: rhi::ERHIRadiosityBinding,
+    ) -> Result<&ID3D12Resource, String> {
+        use rhi::{ERHIRadiosityBinding as B, ERHIRadiosityTexture as T};
+        match binding {
+            B::TileQueue => Ok(&self.dispatch.tiles),
+            B::Arguments => Ok(&self.dispatch.arguments),
+            B::Texture(T::HitDistance) => self
+                .hit_distance
+                .as_ref()
+                .ok_or_else(|| "Missing probe occlusion atlas".to_owned()),
+            B::Texture(layer) => self
+                .images
+                .get(layer as usize)
+                .ok_or_else(|| format!("Unknown surface cache layer {layer:?}")),
         }
     }
 
-    /// Run diffuse interreflection before the radiance cache queries the new outgoing radiance.
+    /// Apply resource transitions before binding the shader that consumes each version.
+    fn transition_radiosity(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        context: &render_core::render_graph_pass::FRDGPassContext<'_>,
+        command: rhi::FRHIRadiosityCommand,
+    ) -> Result<(), String> {
+        for transition in context.transitions {
+            let binding = command
+                .binding(transition.resource)
+                .map_err(|e| format!("Resolve {} transition: {e}", context.name))?;
+            let resource = self
+                .radiosity_resource(binding)
+                .map_err(|e| format!("Resolve {} storage: {e}", binding.name()))?;
+            FD3D12DynamicRHI::compute_barrier(list, resource, transition).map_err(|e| {
+                format!("Transition {} before {}: {e}", binding.name(), context.name)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Include scene table dependencies alongside the actual graph reads in the offline pass tree.
+    fn begin_radiosity(
+        dump: &mut dump_gpu::FDump,
+        context: &render_core::render_graph_pass::FRDGPassContext<'_>,
+        command: rhi::FRHIRadiosityCommand,
+    ) -> Result<(), String> {
+        use rhi::ERHIRadiosityPass as P;
+        if !dump.active() {
+            return Ok(());
+        }
+        let mut inputs = Vec::with_capacity(context.bindings.len() + 8);
+        for parameter in context.bindings {
+            if parameter.requires_input {
+                let binding = command
+                    .binding(parameter.resource)
+                    .map_err(|e| format!("Capture {} dependencies: {e}", context.name))?;
+                inputs.push(binding.name());
+            }
+        }
+        if matches!(command.stage, P::Build | P::Integrate) {
+            inputs.push("Lumen.Radiosity.CardTiles");
+        }
+        if matches!(
+            command.stage,
+            P::Build | P::Trace | P::Filter | P::Convert | P::Integrate
+        ) {
+            inputs.extend([
+                "Lumen.Cards",
+                "Lumen.PageBuffer",
+                "Lumen.CardPageUpdateDataBuffer",
+            ]);
+        }
+        if command.stage == P::Trace {
+            inputs.extend([
+                "Lumen.MeshCards",
+                "Lumen.PageTable",
+                "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
+                "PreviousEyeAdaptationBuffer",
+            ]);
+        }
+        dump.begin(&format!("LumenScene/Radiosity/{}", context.name), &inputs);
+        Ok(())
+    }
+
+    /// Snapshot a persistent layer in its current state before the graph's next transition.
+    fn capture_radiosity(
+        &self,
+        dump: &mut dump_gpu::FDump,
+        stage: rhi::ERHIRadiosityPass,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<(), String> {
+        if !dump.active() {
+            return Ok(());
+        }
+        for &layer in stage.outputs(self.hit_distance.is_some()) {
+            let texture = self
+                .radiosity_resource(rhi::ERHIRadiosityBinding::Texture(layer))
+                .map_err(|e| format!("Find {} output: {e}", layer.name()))?;
+            dump.texture(layer.name(), texture, state)
+                .map_err(|e| format!("Read {} output: {e}", layer.name()))?;
+        }
+        Ok(())
+    }
+
+    /// Expose the retained lighting planes even on a frame with no eligible indirect tiles.
+    fn capture_idle_radiosity(&self, dump: &mut dump_gpu::FDump) -> Result<(), String> {
+        use rhi::ERHIRadiosityPass as P;
+        for stage in [P::Trace, P::Filter, P::Convert, P::Integrate] {
+            if stage == P::Filter && self.radiosity.filter_kernel == 0 {
+                continue;
+            }
+            self.capture_radiosity(dump, stage, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)
+                .map_err(|e| format!("Read retained {stage:?} planes: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Record the compacted transport graph without synchronizing the GPU counter to the CPU.
     pub(super) fn update_radiosity(
         &self,
         list: &ID3D12GraphicsCommandList,
         pipelines: &[ID3D12PipelineState; 7],
-        constants: [u32; 8],
-        tiles: u32,
+        constants: &FRadiosityTexelTraceParameters,
+        allocator: &mut render_core::render_graph_allocator::FRDGAllocator,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
-        if tiles > 0 {
-            self.dispatch
-                .prepare(list, pipelines, constants, tiles, dump)
-                .map_err(|e| format!("Build indirect transport work: {e}"))?;
+        use rhi::ERHIRadiosityPass as P;
+        let tiles = constants.tile_count();
+        if tiles == 0 {
+            return self
+                .capture_idle_radiosity(dump)
+                .map_err(|e| format!("Capture idle surface cache: {e}"));
         }
-        let stages = [
-            (
-                "LumenScene/Radiosity/Trace",
-                &[
-                    "Lumen.RadiosityTiles",
-                    "Lumen.RadiosityIndirectArgs",
-                    "Lumen.SurfaceCache.Depth",
-                    "Lumen.SurfaceCache.Normal",
-                    "Lumen.Cards",
-                    "Lumen.PageBuffer",
-                    "Lumen.CardPageUpdateDataBuffer",
-                    "Lumen.SceneDirectLighting",
-                    "PreviousEyeAdaptationBuffer",
-                ][..],
-                &[(8, "Lumen.Radiosity.TraceRadianceAtlas")][..],
-                3,
-            ),
-            (
-                "LumenScene/Radiosity/SpatialFilterProbeRadiance",
-                &[
-                    "Lumen.Radiosity.TraceRadianceAtlas",
-                    "Lumen.SurfaceCache.Depth",
-                    "Lumen.SurfaceCache.Normal",
-                ][..],
-                &[(9, "Lumen.Radiosity.FilteredTraceRadianceAtlas")][..],
-                0,
-            ),
-            (
-                "LumenScene/Radiosity/ConvertToSH",
-                &[
-                    if self.radiosity.filter_kernel == 0 {
-                        "Lumen.Radiosity.TraceRadianceAtlas"
+        let layout = self.dispatch.layout;
+        let work = layout
+            .dispatch_capacity(tiles)
+            .map_err(|e| format!("Validate probe work queue: {e}"))?;
+        self.radiosity
+            .execute_graph(
+                allocator,
+                layout,
+                self.is_compressed(),
+                |context, command| {
+                    self.transition_radiosity(list, &context, command)
+                        .map_err(|e| format!("Prepare {}: {e}", context.name))?;
+                    dump.graph_pass("LumenScene/Radiosity", &context);
+                    let Some(index) = command.stage.pipeline() else {
+                        return Ok(());
+                    };
+                    let pipeline = pipelines
+                        .get(index)
+                        .ok_or_else(|| format!("Missing radiosity pipeline {index}"))?;
+                    Self::begin_radiosity(dump, &context, command)
+                        .map_err(|e| format!("Open {}: {e}", context.name))?;
+                    if let Some(slot) = command.stage.argument_slot() {
+                        self.dispatch.execute(list, pipeline, slot);
                     } else {
-                        "Lumen.Radiosity.FilteredTraceRadianceAtlas"
-                    },
-                    "Lumen.SurfaceCache.Normal",
-                ][..],
-                &[
-                    (10, "Lumen.Radiosity.ProbeSHRedAtlas"),
-                    (11, "Lumen.Radiosity.ProbeSHGreenAtlas"),
-                    (12, "Lumen.Radiosity.ProbeSHBlueAtlas"),
-                ][..],
-                2,
-            ),
-            (
-                "LumenScene/Radiosity/Integrate",
-                &[
-                    "Lumen.Radiosity.ProbeSHRedAtlas",
-                    "Lumen.Radiosity.ProbeSHGreenAtlas",
-                    "Lumen.Radiosity.ProbeSHBlueAtlas",
-                    "Lumen.SceneDirectLighting",
-                    "Lumen.SurfaceCache.Albedo",
-                    "Lumen.SurfaceCache.Emissive",
-                ][..],
-                &[
-                    (6, "Lumen.SceneIndirectLighting"),
-                    (7, "Lumen.Radiosity.NumFramesAccumulatedAtlas"),
-                    (5, "Lumen.SceneFinalLighting"),
-                ][..],
-                4,
-            ),
-        ];
-        for (pipeline, (name, inputs, outputs, slot)) in pipelines.iter().zip(stages) {
-            if slot == 0 && self.radiosity.filter_kernel == 0 {
-                continue;
-            }
-            const HIT: &str = "Lumen.Radiosity.TraceHitDistanceAtlas";
-            let trace_hit = self.hit_distance.as_ref().filter(|_| slot == 3);
-            let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-            let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-            if tiles != 0 {
-                if self.hit_distance.is_some() && matches!(slot, 0 | 4) && dump.active() {
-                    let mut sources = inputs.to_vec();
-                    sources.push(HIT);
-                    dump.begin(name, &sources);
-                } else {
-                    dump.begin(name, inputs);
-                }
-                self.transition_radiosity(list, outputs, true);
-                if let Some(hit) = trace_hit {
-                    FD3D12DynamicRHI::transition(list, hit, read, write);
-                }
-                self.dispatch.execute(list, pipeline, slot);
-                if let Some(hit) = trace_hit {
-                    FD3D12DynamicRHI::transition(list, hit, write, read);
-                }
-                self.transition_radiosity(list, outputs, false);
-                dump.end();
-            }
-            if let Some(hit) = trace_hit
-                && tiles != 0
-            {
-                dump.texture(HIT, hit, read)
-                    .map_err(|e| format!("Capture radiosity hit distance: {e}"))?;
-            }
-            for &(index, label) in outputs {
-                dump.texture(
-                    label,
-                    &self.images[index],
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                )
-                .map_err(|e| format!("Read back {label}: {e}"))?;
-            }
-        }
-        if tiles != 0 {
-            self.dispatch.finish(list);
-        }
+                        if command.stage == P::Clear {
+                            constants.bind(list);
+                        }
+                        let groups = if command.stage == P::Build {
+                            tiles.div_ceil(64)
+                        } else {
+                            1
+                        };
+                        FCardRadiosityDispatch::dispatch_direct(list, pipeline, groups);
+                    }
+                    dump.end();
+                    self.dispatch
+                        .capture_work(dump, command.stage, work)
+                        .map_err(|e| format!("Capture {} queue: {e}", context.name))?;
+                    self.capture_radiosity(
+                        dump,
+                        command.stage,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    )
+                    .map_err(|e| format!("Capture {} planes: {e}", context.name))
+                },
+            )
+            .map_err(|e| format!("Submit surface cache transport: {e}"))?;
         Ok(())
     }
 

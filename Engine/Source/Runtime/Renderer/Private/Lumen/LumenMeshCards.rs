@@ -672,6 +672,7 @@ pub(crate) struct FLumenSceneFrameTemporaries {
     parallel: bool,
     radiosity: rhi::FRHIRadiosityParameters,
     surface_cache: ue_engine::scalability::FSurfaceCacheSettings,
+    probe_history: rhi::FRHIRadiosityHistory,
     scene: FLumenSceneData,
     renderer: crate::lumen_scene_rendering::FLumenCardRenderer,
     lighting: crate::lumen_scene_lighting::FLumenSceneLighting,
@@ -695,7 +696,6 @@ impl FLumenSceneFrameTemporaries {
         let reuse = state.as_ref().is_some_and(|cache| {
             cache.surface_cache.retains_pages(surface_cache)
                 && cache.parallel == view.parallel
-                && cache.radiosity.compatible_atlas(radiosity)
                 && cache.ids.iter().copied().eq(ids.clone())
         });
         let origins = [card_view.origin];
@@ -758,6 +758,7 @@ impl FLumenSceneFrameTemporaries {
             .map_err(|e| format!("Prepare near-field captures: {e}"))?;
             *state = Some(Self {
                 ids: ids.collect(),
+                probe_history: Default::default(),
                 card_view,
                 detail,
                 radiosity,
@@ -786,9 +787,14 @@ impl FLumenSceneFrameTemporaries {
                 &cache.scene.instances,
                 &[camera],
                 view.post_process.lumen_scene_lighting_update_speed,
-                reuse && cache.radiosity.enabled && cache.renderer.frame > 2,
+                cache.probe_history.indirect_lighting_valid(cache.radiosity),
             )
             .map_err(|e| format!("Schedule surface lighting: {e}"))?;
+        cache.probe_history.finish_frame(
+            cache.radiosity,
+            !cache.renderer.initial_capture,
+            !cache.surface_cache.freeze,
+        );
         Ok(cache)
     }
 

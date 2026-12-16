@@ -4,6 +4,72 @@ use renderer::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use renderer::lumen_scene_rendering::FLumenCardRenderer;
 use ue_core::transform::FTransform;
 
+/// Exercise the real queue, trace, projection and persistent bounce barriers without a GPU.
+fn check_radiosity_graph(mut settings: rhi::FRHIRadiosityParameters) -> Result<(), String> {
+    use render_core::render_graph_definitions::ERHIAccess as A;
+    use rhi::{ERHIRadiosityBinding as B, ERHIRadiosityPass as P, ERHIRadiosityTexture as T};
+    let mut allocator = render_core::render_graph_allocator::FRDGAllocator::default();
+    for filter in [0, 1, 2] {
+        settings.filter_kernel = filter;
+        let layout = settings
+            .layout([128, 256])
+            .map_err(|e| format!("Plan graph layout: {e}"))?;
+        let mut stages = Vec::new();
+        let mut states = [A::SRV_COMPUTE; 14];
+        let mut args = A::UAV_COMPUTE;
+        let mut queue = A::UAV_COMPUTE;
+        let mut ordered = false;
+        let result = settings
+            .execute_graph(&mut allocator, layout, filter != 0, |context, cmd| {
+                for barrier in context.transitions {
+                    let binding = cmd
+                        .binding(barrier.resource)
+                        .map_err(|e| format!("Resolve test barrier: {e}"))?;
+                    let current = match binding {
+                        B::TileQueue => &mut queue,
+                        B::Arguments => &mut args,
+                        B::Texture(layer) => &mut states[layer as usize],
+                    };
+                    assert_eq!(*current, barrier.before.access);
+                    *current = barrier.after.access;
+                    if cmd.stage == P::Build && binding == B::TileQueue {
+                        ordered = true;
+                    }
+                }
+                if cmd.stage.argument_slot().is_some() {
+                    assert_eq!(args, A::INDIRECT_ARGS);
+                }
+                for &layer in cmd.stage.outputs(settings.needs_hit_distance()) {
+                    assert_eq!(states[layer as usize], A::UAV_COMPUTE);
+                }
+                if cmd.stage == P::Trace {
+                    assert_eq!(states[T::Final as usize], A::SRV_COMPUTE);
+                }
+                if cmd.stage == P::Convert {
+                    let input = if filter == 0 { T::Trace } else { T::Filtered };
+                    assert_eq!(states[input as usize], A::SRV_COMPUTE);
+                    assert!(
+                        context
+                            .bindings
+                            .iter()
+                            .any(|read| cmd.binding(read.resource) == Ok(B::Texture(input)))
+                    );
+                }
+                stages.push(cmd.stage);
+                Ok(())
+            })
+            .map_err(|e| format!("Run probe graph permutation {filter}: {e}"))?;
+        assert_eq!(result.culled, 0);
+        assert!(ordered);
+        assert_eq!(stages.len(), if filter == 0 { 7 } else { 8 });
+        assert_eq!(stages.contains(&P::Filter), filter != 0);
+        assert_eq!(stages.last(), Some(&P::Publish));
+        assert_eq!(args, A::UAV_COMPUTE);
+        assert!(states.iter().all(|&state| state == A::SRV_COMPUTE));
+    }
+    Ok(())
+}
+
 /// Check material, shadow and sidedness flags with independent instance addressing.
 fn check_hit_group_bindings() -> Result<(), String> {
     use renderer::lumen_hardware_ray_tracing_materials::FHitGroupRootConstants;
@@ -300,14 +366,36 @@ pub fn run() -> Result<(), String> {
         assert_eq!(params.temporal_period(false), 1);
         let mut changed = params;
         changed.enabled = true;
+        check_radiosity_graph(changed).map_err(|e| format!("Validate probe graph: {e}"))?;
         changed.probe_occlusion_strength = 0.25;
+        check_radiosity_graph(changed)
+            .map_err(|e| format!("Validate occluded probe graph: {e}"))?;
+        let mut history = rhi::FRHIRadiosityHistory::default();
+        assert!(history.indirect_lighting_valid(params));
+        assert!(!history.indirect_lighting_valid(changed));
+        history.finish_frame(changed, false, true);
+        assert!(!history.indirect_lighting_valid(changed));
+        history.finish_frame(changed, true, false);
+        assert!(!history.indirect_lighting_valid(changed));
+        history.finish_frame(changed, true, true);
+        assert!(history.indirect_lighting_valid(changed));
+        let mut unoccluded = changed;
+        unoccluded.probe_occlusion_strength = 0.;
+        assert!(history.indirect_lighting_valid(unoccluded));
+        history.finish_frame(unoccluded, true, true);
+        assert!(!history.indirect_lighting_valid(changed));
+        history.finish_frame(changed, true, true);
         assert!(!params.compatible_atlas(changed));
         let mut tuning = changed;
         tuning.probe_occlusion_strength = 0.75;
         tuning.temporal = false;
         assert!(changed.compatible_atlas(tuning));
+        assert!(history.indirect_lighting_valid(tuning));
         tuning.hemisphere_resolution *= 2;
         assert!(!changed.compatible_atlas(tuning));
+        assert!(!history.indirect_lighting_valid(tuning));
+        history.finish_frame(params, true, true);
+        assert!(!history.indirect_lighting_valid(changed));
         assert_eq!(params.temporal_period(true), 4);
         assert_eq!(params.filter_constants(true), [38, u32::MAX]);
         let layout = params

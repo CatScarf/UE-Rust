@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7), SRV(t41), UAV(u15,numDescriptors=2), SRV(t42), UAV(u17,numDescriptors=2), SRV(t43,numDescriptors=2), UAV(u19)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1), UAV(u20), SRV(t45), UAV(u21)), RootConstants(num32BitConstants=12,b6), StaticSampler(s2,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7), SRV(t41), UAV(u15,numDescriptors=2), SRV(t42), UAV(u17,numDescriptors=2), SRV(t43,numDescriptors=2), UAV(u19)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1), UAV(u20), SRV(t45), UAV(u21), SRV(t46,numDescriptors=2), UAV(u22), SRV(t48), UAV(u23), SRV(t49), UAV(u24)), RootConstants(num32BitConstants=12,b6), StaticSampler(s2,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
 #if !UE_EXTERNAL_BRDF
 Texture2D<float2> PreIntegratedGF : register(t18);
 SamplerState PreIntegratedGFSampler : register(s0);
@@ -317,7 +317,26 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
 #include "PostProcessTonemap.usf"
 #endif
 
-// Composite editor primitives in display space after the scene transform.
+Texture2D<float4> TonemapTexture : register(t46);
+Texture2D<float4> FxaaTexture : register(t47);
+RWTexture2D<unorm float4> TonemapOutput : register(u22);
+RWTexture2D<unorm float4> CompositeOutput : register(u23);
+
+// Resolve authoring elements against the view's original scene depth after antialiasing.
+float3 CompositeEditorDisplay(uint2 coord,float2 pixel,float3 display)
+{
+    int3 at=int3(coord,0);
+    float viewDepth=SceneViewDepth(at);
+    float2 delta=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
+    float3 ray=normalize(Scene[3].xyz+Scene[1].xyz*delta.x+Scene[2].xyz*delta.y);
+    float depth=viewDepth>0?viewDepth/max(1e-6,dot(ray,Scene[3].xyz)):1e9;
+    display=ApplyEditorGrid(pixel,depth,display);
+    display=DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
+    float4 overlay=EditorPrimitiveColor.Load(at);
+    return CompositeEditorSprites(pixel,viewDepth,lerp(display,overlay.rgb,overlay.a));
+}
+
+// Keep the unmetered path available for views without post processing.
 float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
 {
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
@@ -336,13 +355,10 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
     }
     if(MeterScene==0 && environment%9!=0)color=HeightFog(color,fog,ray,depth);
 #if UE_FILMIC_LUT
-    float3 display=ApplyEditorGrid(pixel,depth,FilmicDisplay(film,color*exposure,pixel));
+    return FilmicDisplay(film,color*exposure,pixel);
 #else
-    float3 display=ApplyEditorGrid(pixel,depth,FilmDisplay(film,color*exposure,pixel));
+    return CompositeEditorDisplay(coord,pixel,FilmDisplay(film,color*exposure,pixel));
 #endif
-    display=DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
-    float4 overlay=EditorPrimitiveColor.Load(at);
-    return CompositeEditorSprites(pixel,viewDepth,lerp(display,overlay.rgb,overlay.a));
 }
 
 

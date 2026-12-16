@@ -92,6 +92,42 @@ pub fn scalability() {
     assert_eq!(gather.normal_threshold(), None);
     assert_eq!(settings.downsample_factor, 32);
     assert_eq!(settings.probe_budget(1.5), 122);
+    check_display_settings(settings);
+}
+
+/// Check non-realtime fallback, sample selection and the active rect within padded targets.
+fn check_display_settings(mut settings: ue_engine::scalability::FQualityLevels) {
+    use renderer::{post_process_aa::get_fxaa_quality, post_process_upscale::get_upscale_method};
+    let Ok(config) = ue_core::config::FConfigFile::parse(
+        b"[View]\nr.MSAA.CompositingSampleCount=3\nr.AntiAliasingMethod=4\nr.FXAA.Quality=4\nr.Upscale.Quality=3\n",
+    ) else {
+        panic!("Invalid display fixture");
+    };
+    if let Err(e) = settings.apply_section(&config, "View") {
+        panic!("Read editor display settings: {e}");
+    }
+    assert_eq!(settings.editor_primitive_samples, 4);
+    assert_eq!(get_fxaa_quality(&settings, true), None);
+    assert_eq!(
+        get_fxaa_quality(&settings, false),
+        Some(rhi::EFXAAQuality::Q4)
+    );
+    let method = get_upscale_method(settings.upscale_quality);
+    assert_eq!(method, rhi::EUpscaleMethod::CatmullRom);
+    let active = [13, 7];
+    let extent = [16, 8];
+    let Ok(fxaa) = rhi::FFXAAParameters::new(active, extent) else {
+        panic!("Rejected padded FXAA input");
+    };
+    let Ok(upscale) = rhi::FUpscaleParameters::new(active, extent, [20, 10], method, 1.) else {
+        panic!("Rejected padded upscale input");
+    };
+    assert_eq!(fxaa.viewport_max, [12.5 / 16., 6.5 / 8.]);
+    assert_eq!(fxaa.inverse_extent, upscale.input_inverse);
+    assert_eq!(upscale.input_size, [13., 7.]);
+    assert_eq!(upscale.output_inverse, [0.05, 0.1]);
+    assert_eq!(std::mem::size_of_val(&fxaa), 48);
+    assert_eq!(std::mem::size_of_val(&upscale), 48);
 }
 
 /// Verify a monotonic response, neutral middle gray and a one-stop exposure change.

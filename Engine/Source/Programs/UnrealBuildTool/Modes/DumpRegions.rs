@@ -115,6 +115,9 @@ impl Attribution {
                         | "ReflectionWorld"
                         | "ReflectionResolve"
                         | "Tonemap"
+                        | "FXAA"
+                        | "Composite.Primitives"
+                        | "Composite.AuthoringOverlay"
                         | "Emissive"
                         | "DeferredLighting"
                 )

@@ -648,8 +648,135 @@ impl FRHIColorGradingParameters {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EFXAAQuality {
+    Q0,
+    Q1,
+    Q2,
+    Q3,
+    Q4,
+    Q5,
+}
+
+impl EFXAAQuality {
+    pub const ALL: [Self; 6] = [Self::Q0, Self::Q1, Self::Q2, Self::Q3, Self::Q4, Self::Q5];
+
+    /// Clamp a console quality level to a compiled desktop permutation.
+    pub const fn from_level(level: u32) -> Self {
+        match level {
+            0 => Self::Q0,
+            1 => Self::Q1,
+            2 => Self::Q2,
+            3 => Self::Q3,
+            4 => Self::Q4,
+            _ => Self::Q5,
+        }
+    }
+}
+
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+pub struct FFXAAParameters {
+    pub inverse_extent: [f32; 2],
+    pub viewport_min: [f32; 2],
+    pub viewport_max: [f32; 2],
+    pub subpixel: f32,
+    pub edge_threshold: f32,
+    pub edge_threshold_min: f32,
+    pub edge_sharpness: f32,
+    pub console_threshold: f32,
+    pub console_threshold_min: f32,
+}
+
+impl FFXAAParameters {
+    /// Convert the valid input rect into the padded texture's bilinear sampling bounds.
+    pub fn new([width, height]: [u32; 2], [x, y]: [u32; 2]) -> Result<Self, String> {
+        if width == 0 || height == 0 || width > x || height > y {
+            return Err(format!("Invalid FXAA rect {width}x{height} in {x}x{y}"));
+        }
+        let dx = 1. / x as f32;
+        let dy = 1. / y as f32;
+        Ok(Self {
+            inverse_extent: [dx, dy],
+            viewport_min: [0.5 * dx, 0.5 * dy],
+            viewport_max: [(width as f32 - 0.5) * dx, (height as f32 - 0.5) * dy],
+            subpixel: 0.75,
+            edge_threshold: 0.166,
+            edge_threshold_min: 0.0833,
+            edge_sharpness: 8.,
+            console_threshold: 0.125,
+            console_threshold_min: 0.05,
+        })
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EUpscaleMethod {
+    Nearest = 1,
+    Bilinear,
+    Directional,
+    CatmullRom,
+    Lanczos,
+    Gaussian,
+}
+
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+pub struct FUpscaleParameters {
+    pub input_extent: [f32; 2],
+    pub input_inverse: [f32; 2],
+    pub input_size: [f32; 2],
+    pub output_inverse: [f32; 2],
+    pub softness: f32,
+    pub method: u32,
+    pub output_size: [f32; 2],
+}
+
+impl FUpscaleParameters {
+    /// Map destination pixel centers into the valid portion of a padded primary attachment.
+    pub fn new(
+        input: [u32; 2],
+        size: [u32; 2],
+        output: [u32; 2],
+        method: EUpscaleMethod,
+        softness: f32,
+    ) -> Result<Self, String> {
+        if input.contains(&0)
+            || output.contains(&0)
+            || input[0] > size[0]
+            || input[1] > size[1]
+            || !softness.is_finite()
+        {
+            return Err(format!(
+                "Invalid upscale geometry {input:?} in {size:?} to {output:?}"
+            ));
+        }
+        let input_extent = size.map(|n| n as f32);
+        let output_size = output.map(|n| n as f32);
+        Ok(Self {
+            input_extent,
+            input_inverse: input_extent.map(f32::recip),
+            input_size: input.map(|n| n as f32),
+            output_inverse: output_size.map(f32::recip),
+            softness: softness.clamp(0., 1.),
+            method: method as u32,
+            output_size,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
+    pub upscale_method: EUpscaleMethod,
+    pub upscale_softness: f32,
+    pub editor_primitive_samples: u32,
+    pub fxaa: Option<EFXAAQuality>,
     pub color_grading: FRHIColorGradingParameters,
     pub color_correction: FRHIColorCorrectionParameters,
     pub compensation_curve: Option<FRHIExposureCompensationCurve>,

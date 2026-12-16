@@ -47,7 +47,7 @@ impl FD3D12CommandList<FClosed> {
 }
 
 impl FD3D12DynamicRHI {
-    /// Map the supported compute-buffer states shared by deferred subgraphs.
+    /// Map graph access to direct-queue states for compute and pixel passes.
     fn compute_state(
         access: render_core::render_graph_definitions::ERHIAccess,
     ) -> Result<D3D12_RESOURCE_STATES, String> {
@@ -56,11 +56,16 @@ impl FD3D12DynamicRHI {
             A::UNKNOWN => Ok(D3D12_RESOURCE_STATE_COMMON),
             A::SRV_COMPUTE => Ok(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
             A::UAV_COMPUTE => Ok(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            A::RTV => Ok(D3D12_RESOURCE_STATE_RENDER_TARGET),
+            A::COPY_SRC => Ok(D3D12_RESOURCE_STATE_COPY_SOURCE),
+            A::COPY_DEST => Ok(D3D12_RESOURCE_STATE_COPY_DEST),
+            A::SRV_GRAPHICS => Ok(D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE),
+            A::SRV_GRAPHICS_PIXEL => Ok(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
             _ => Err(format!("Unsupported compute access {access:?}")),
         }
     }
 
-    /// Encode one validated RDG transition against a retained raw buffer.
+    /// Record one validated graph transition for a resource on the direct queue.
     pub(super) fn compute_barrier(
         list: &ID3D12GraphicsCommandList,
         resource: &ID3D12Resource,

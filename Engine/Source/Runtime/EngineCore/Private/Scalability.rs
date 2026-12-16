@@ -379,6 +379,12 @@ pub struct FQualityLevels {
     radiance_cache_max_frames_accumulated: u32,
     pub gather: FScreenProbeGatherSettings,
     pub eye_adaptation: FEyeAdaptationSettings,
+    pub anti_aliasing_quality: u32,
+    pub anti_aliasing_method: u32,
+    pub editor_primitive_samples: u32,
+    pub fxaa_quality: u32,
+    pub upscale_quality: u32,
+    pub upscale_softness_bits: u32,
     pub post_process_quality: u32,
     pub bloom_quality: u32,
     pub filter_scale_milli: u32,
@@ -403,6 +409,12 @@ impl Default for FQualityLevels {
             radiance_cache_max_frames_accumulated: 4f32.to_bits(),
             gather: FScreenProbeGatherSettings::default(),
             eye_adaptation: FEyeAdaptationSettings::default(),
+            anti_aliasing_quality: 3,
+            anti_aliasing_method: 4,
+            editor_primitive_samples: 4,
+            fxaa_quality: 4,
+            upscale_quality: 3,
+            upscale_softness_bits: 1f32.to_bits(),
             post_process_quality: 3,
             bloom_quality: 5,
             filter_scale_milli: 1000,
@@ -659,6 +671,18 @@ impl FQualityLevels {
 
     /// Select a GI group from saved editor or game settings.
     pub fn load_state(&mut self, config: &FConfigFile) -> Result<(), String> {
+        let aa = Self::number(
+            config,
+            "ScalabilityGroups",
+            "sg.AntiAliasingQuality",
+            self.anti_aliasing_quality,
+        )
+        .map_err(|e| format!("Read anti-aliasing scalability: {e}"))?
+        .min(4);
+        if aa != self.anti_aliasing_quality {
+            self.anti_aliasing_quality = aa;
+            self.fxaa_quality = [0, 1, 3, 4, 5][aa as usize];
+        }
         let level = Self::number(
             config,
             "ScalabilityGroups",
@@ -701,6 +725,12 @@ impl FQualityLevels {
                 radiance_cache_max_frames_accumulated: self.radiance_cache_max_frames_accumulated,
                 gather: self.gather,
                 eye_adaptation: self.eye_adaptation,
+                anti_aliasing_quality: self.anti_aliasing_quality,
+                anti_aliasing_method: self.anti_aliasing_method,
+                editor_primitive_samples: self.editor_primitive_samples,
+                fxaa_quality: self.fxaa_quality,
+                upscale_quality: self.upscale_quality,
+                upscale_softness_bits: self.upscale_softness_bits,
                 post_process_quality: self.post_process_quality,
                 bloom_quality: self.bloom_quality,
                 filter_scale_milli: self.filter_scale_milli,
@@ -771,6 +801,41 @@ impl FQualityLevels {
             .gather
             .layered(config, section)
             .map_err(|e| format!("Resolve screen probe settings: {e}"))?;
+        let requested = Self::number(
+            config,
+            section,
+            "r.MSAA.CompositingSampleCount",
+            self.editor_primitive_samples,
+        )
+        .map_err(|e| format!("Read editor sample count: {e}"))?;
+        self.editor_primitive_samples = requested.clamp(1, 8).next_power_of_two();
+        self.upscale_quality =
+            Self::number(config, section, "r.Upscale.Quality", self.upscale_quality)
+                .map_err(|e| format!("Read upscale quality: {e}"))?
+                .min(5);
+        if let Some(raw) = config.values(section, "r.Upscale.Softness").last() {
+            let value = raw
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .parse::<f32>()
+                .map_err(|e| format!("Parse upscale softness {raw}: {e}"))?;
+            if !value.is_finite() {
+                return Err(format!("Non-finite upscale softness {raw}"));
+            }
+            self.upscale_softness_bits = value.clamp(0., 1.).to_bits();
+        }
+        self.fxaa_quality = Self::number(config, section, "r.FXAA.Quality", self.fxaa_quality)
+            .map_err(|e| format!("Read FXAA quality: {e}"))?
+            .min(5);
+        self.anti_aliasing_method = Self::number(
+            config,
+            section,
+            "r.AntiAliasingMethod",
+            self.anti_aliasing_method,
+        )
+        .map_err(|e| format!("Read anti-aliasing method: {e}"))?;
         self.bloom_quality = Self::number(config, section, "r.BloomQuality", self.bloom_quality)
             .map_err(|e| format!("Read bloom quality: {e}"))?
             .min(5);
@@ -825,6 +890,12 @@ impl FQualityLevels {
 
     /// Apply a mounted base or project scalability layer for the active quality group.
     pub fn apply_group(&mut self, config: &FConfigFile) -> Result<(), String> {
+        let aa = match self.anti_aliasing_quality {
+            4 => "Cine".to_owned(),
+            level => level.to_string(),
+        };
+        self.apply_section(config, &format!("AntiAliasingQuality@{aa}"))
+            .map_err(|e| format!("Apply anti-aliasing group {aa}: {e}"))?;
         let shadow = match self.volumetric_fog.shadow_quality {
             4 => "Cine".to_owned(),
             level => level.to_string(),

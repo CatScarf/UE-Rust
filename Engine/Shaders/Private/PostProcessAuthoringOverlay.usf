@@ -1,0 +1,58 @@
+Texture2D<float4> AuthoringOverlayTexture : register(t49);
+RWTexture2D<float4> AuthoringOverlayOutput : register(u24);
+
+#if UE_EXTERNAL_GAMMA
+#define DecodeDisplayColor(C) sRGBToLinear(max((C),0))
+#define EncodeDisplayColor(C) LinearToSrgb(max((C),0))
+#define LinearRec709ToDisplayLinear(C) (C)
+#include "/Engine/Generated/PostProcessAuthoringOverlay.usf"
+#undef DecodeDisplayColor
+#undef EncodeDisplayColor
+#undef LinearRec709ToDisplayLinear
+#else
+// Composite preview layers in display space when the native transfer functions are unavailable.
+float3 BlendAuthoringOverlay(float4 scene,float4 layer)
+{
+    return scene.rgb*(1-layer.a)+layer.rgb;
+}
+#endif
+
+// Convert ordinary coverage into a premultiplied contribution.
+float4 CoveredColor(float4 layer)
+{
+#if UE_EXTERNAL_GAMMA
+    layer.rgb=sRGBToLinear(max(layer.rgb,0));
+#endif
+    return float4(layer.rgb*layer.a,layer.a);
+}
+
+// Composite a foreground contribution without losing existing coverage.
+float4 OverlayOver(float4 foreground,float4 background)
+{
+    return foreground+background*(1-foreground.a);
+}
+
+// Keep the scene transform independent of selection, grid, gizmo and sprite coverage.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void ComposePrimitivesToOverlayCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
+    int3 at=int3(min(uint2(pixel-ViewMin),ViewExtent-1),0);
+    float forwardDepth=SceneViewDepth(at);
+    float2 screen=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
+    float3 direction=Scene[3].xyz+screen.x*Scene[1].xyz+screen.y*Scene[2].xyz;
+    float distanceAlongRay=forwardDepth>0?forwardDepth/max(dot(normalize(direction),Scene[3].xyz),1e-6):1e9;
+    float4 grid=CoveredColor(EditorGridLayer(pixel,distanceAlongRay));
+    float4 selection=SelectionOverlay(at.xy,pixel,SceneDepthTexture.Load(at));
+    float4 overlay=OverlayOver(float4(selection.rgb*selection.a,selection.a),grid);
+    float4 geometry=EditorPrimitiveColor.Load(at);
+    if(geometry.a>0)geometry=CoveredColor(float4(geometry.rgb/geometry.a,geometry.a));
+    overlay=OverlayOver(geometry,overlay);
+    float4 sprite=EditorSpriteLayer(pixel,forwardDepth);
+#if !UE_EXTERNAL_GAMMA
+    sprite.rgb=LinearToDisplay(sprite.rgb);
+#endif
+    AuthoringOverlayOutput[id.xy]=OverlayOver(sprite,overlay);
+}

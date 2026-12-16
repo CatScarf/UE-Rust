@@ -1,0 +1,17 @@
+#define EDITOR_DEPTH_ROOT "RootConstants(num32BitConstants=12,b0), DescriptorTable(SRV(t0)), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+Texture2D<float> DepthTexture : register(t0);
+SamplerState DepthSampler : register(s1);
+cbuffer FEditorDepthParameters : register(b0)
+{
+    float4 OutputViewRectMinAndInvSize;
+    float2 Depth_ViewportSize;
+    float2 Depth_ExtentInverse;
+    float2 Depth_UVViewportBilinearMin;
+    float2 Depth_UVViewportBilinearMax;
+};
+#define Depth_ViewportMin float2(0,0)
+#define DepthTextureJitter float2(0,0)
+#define USE_MSAA 1
+#define Texture2DSampleLevel(T,S,P,L) T.SampleLevel(S,P,L)
+[RootSignature(EDITOR_DEPTH_ROOT)]
+#include "/Engine/Generated/PostProcessCompositePrimitives.usf"

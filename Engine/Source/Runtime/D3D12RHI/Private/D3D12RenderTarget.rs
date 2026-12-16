@@ -6,6 +6,13 @@ pub(super) struct FSceneTextures {
     pub(super) images: [ID3D12Resource; 9],
     sky_view: Option<ID3D12Resource>,
     pub(super) color_grading: ID3D12Resource,
+    pub(super) display_extent: [u32; 2],
+    pub(super) tonemap: ID3D12Resource,
+    pub(super) fxaa: ID3D12Resource,
+    pub(super) overlay: ID3D12Resource,
+    pub(super) composite: ID3D12Resource,
+    pub(super) view_family: ID3D12Resource,
+    pub(super) family_extent: [u32; 2],
     sky_capture: FSkyLightCapture,
     probe_atlas: radiance_cache::FProbeAtlas,
     pub(super) depth: ID3D12Resource,
@@ -230,7 +237,7 @@ impl FSkyLightCapture {
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::GRADING_SLOT + 2;
+    const BASE: u32 = FSceneTextures::DISPLAY_SLOT + 7;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -352,6 +359,104 @@ impl FSkyLightCapture {
 
 impl FSceneTextures {
     const GRADING_SLOT: u32 = 55;
+    const DISPLAY_SLOT: u32 = Self::GRADING_SLOT + 2;
+
+    /// Publish compute output and shader inputs in the shared deferred descriptor heap.
+    fn init_display_views(&self, device: &ID3D12Device) {
+        #[allow(unsafe_code)]
+        // SAFETY: All display descriptors refer to single-mip images retained by the scene.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let stride = self.srv_stride as usize;
+            slot.ptr += Self::DISPLAY_SLOT as usize * stride;
+            device.CreateShaderResourceView(&self.tonemap, None, slot);
+            slot.ptr += stride;
+            device.CreateShaderResourceView(&self.fxaa, None, slot);
+            slot.ptr += stride;
+            device.CreateUnorderedAccessView(&self.tonemap, None, None, slot);
+            device.CreateRenderTargetView(&self.fxaa, None, self.fxaa_target());
+            slot.ptr += stride;
+            device.CreateShaderResourceView(&self.composite, None, slot);
+            slot.ptr += stride;
+            device.CreateUnorderedAccessView(&self.composite, None, None, slot);
+            slot.ptr += stride;
+            device.CreateShaderResourceView(&self.overlay, None, slot);
+            slot.ptr += stride;
+            device.CreateUnorderedAccessView(&self.overlay, None, None, slot);
+            device.CreateRenderTargetView(&self.view_family, None, self.family_target());
+        }
+    }
+
+    /// Return the screen pass input without disturbing the compute root tables.
+    pub(super) fn tonemap_view(&self) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        #[allow(unsafe_code)]
+        // SAFETY: The view remains in the bound shader-visible heap until frame completion.
+        let mut slot = unsafe { self.srv.GetGPUDescriptorHandleForHeapStart() };
+        slot.ptr += u64::from(Self::DISPLAY_SLOT) * self.srv_stride;
+        slot
+    }
+
+    /// Use a pair of packed pixels per shader element and an aligned texture-copy footprint.
+    pub(super) fn output_pitch(width: u32) -> u32 {
+        (4 * width).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT)
+    }
+
+    /// Bind the composed scene as the spatial upscaler input.
+    pub(super) fn composite_view(&self) -> D3D12_GPU_DESCRIPTOR_HANDLE {
+        let mut view = self.tonemap_view();
+        view.ptr += 3 * self.srv_stride;
+        view
+    }
+
+    /// Select the output attachment at the viewport's native resolution.
+    pub(super) fn family_target(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.target(Self::FORMATS.len() + 2)
+    }
+
+    /// Select the render target following the geometry and selection attachments.
+    pub(super) fn fxaa_target(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.target(Self::FORMATS.len() + 1)
+    }
+
+    /// Return post-process imports to their initial state at the graph boundary.
+    pub(super) fn release_display(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        filtered: bool,
+        upscale: bool,
+    ) {
+        let compute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let graphics = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+        let target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        FD3D12DynamicRHI::transition(list, &self.overlay, compute, target);
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.composite,
+            if upscale {
+                graphics
+            } else {
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+            },
+            target,
+        );
+        if upscale {
+            FD3D12DynamicRHI::transition(
+                list,
+                &self.view_family,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                target,
+            );
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.tonemap,
+            if filtered { graphics } else { compute },
+            target,
+        );
+        if filtered {
+            FD3D12DynamicRHI::transition(list, &self.fxaa, compute, target);
+        }
+    }
 
     /// Allocate a packed volume for hardware trilinear display lookup.
     fn create_grading_lut(device: &ID3D12Device) -> Result<ID3D12Resource, String> {
@@ -668,8 +773,40 @@ impl FSceneTextures {
     }
 
     /// Allocate the legacy GBuffer A/B/C targets, a scalar display conversion and shared depth.
-    pub(super) fn new(rhi: &FD3D12DynamicRHI, size: [u32; 2]) -> Result<Self, String> {
+    pub(super) fn new(
+        rhi: &FD3D12DynamicRHI,
+        size: [u32; 2],
+        family_extent: [u32; 2],
+    ) -> Result<Self, String> {
         let device = &rhi.device;
+        let display_extent = size.map(|n| n.next_multiple_of(8));
+        let format = DXGI_FORMAT_R10G10B10A2_UNORM;
+        let target = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        let tonemap = Self::create_image(
+            device,
+            display_extent,
+            format,
+            target | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Allocate packed tone output: {e}"))?;
+        let overlay = Self::create_image(
+            device,
+            display_extent,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            target | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Create linear overlay: {e}"))?;
+        let composite = Self::create_image(
+            device,
+            display_extent,
+            format,
+            target | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Allocate authoring composite: {e}"))?;
+        let view_family = Self::create_image(device, family_extent, format, target)
+            .map_err(|e| format!("Allocate output viewport: {e}"))?;
+        let fxaa = Self::create_image(device, display_extent, format, target)
+            .map_err(|e| format!("Allocate FXAA output: {e}"))?;
         let color = resolve::FPackedSceneColor::new(rhi, size)
             .map_err(|e| format!("GBuffer scene color: {e}"))?;
         let selection_depth = hit_proxy::FSelectionTargets::depth(device, size)
@@ -691,7 +828,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            Self::FORMATS.len() as u32 + 1,
+            Self::FORMATS.len() as u32 + 3,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -774,6 +911,13 @@ impl FSceneTextures {
             .map_err(|e| format!("Allocate sky view LUT: {e}"))?;
         let result = Self {
             sky_view,
+            display_extent,
+            tonemap,
+            fxaa,
+            overlay,
+            composite,
+            view_family,
+            family_extent,
             color_grading: Self::create_grading_lut(device)
                 .map_err(|e| format!("Initialize grading texture: {e}"))?,
             probe_atlas: radiance_cache::FProbeAtlas::new(rhi)
@@ -802,8 +946,21 @@ impl FSceneTextures {
             .ok_or("Missing BRDF system texture")?;
         result.init_views(device, &table.resource, rhi.blue_noise.as_ref());
         result.init_grading_views(device);
+        result.init_display_views(device);
         result.init_sky_tables(device);
         Ok(result)
+    }
+
+    /// Bind the opaque depth SRV for the sample-frequency editor depth prepass.
+    pub(super) fn bind_editor_depth(&self, list: &ID3D12GraphicsCommandList) {
+        #[allow(unsafe_code)]
+        // SAFETY: The read-only depth attachment is installed after the sampled material planes.
+        unsafe {
+            list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
+            let mut view = self.srv.GetGPUDescriptorHandleForHeapStart();
+            view.ptr += (4 + Self::SAMPLED.len() as u64) * self.srv_stride;
+            list.SetGraphicsRootDescriptorTable(1, view);
+        }
     }
 
     /// Expose reversed-Z samples without changing the depth allocation.

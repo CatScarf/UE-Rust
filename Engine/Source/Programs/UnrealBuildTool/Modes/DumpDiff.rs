@@ -918,7 +918,12 @@ fn read_stream(path: &Path) -> Outcome<Vec<Value>> {
 
 /// Extract the viewport before allocation padding from a native post-process event.
 fn view_extent(name: &str) -> Option<[usize; 2]> {
-    let dims = name.strip_prefix("Tonemap ")?.split_whitespace().next()?;
+    let dims = name
+        .rsplit('/')
+        .next()?
+        .strip_prefix("Tonemap ")?
+        .split_whitespace()
+        .next()?;
     let (x, y) = dims.split_once('x')?;
     Some([x.parse().ok()?, y.parse().ok()?])
 }
@@ -1291,7 +1296,7 @@ impl Frame {
             } else {
                 uid.to_owned()
             };
-            if !screen && !spatial && !gather && !bent && best.is_none() {
+            if !screen && !spatial && !gather && !bent && !blur && best.is_none() {
                 let initial = format!("{single}.v{}.bin", "0".repeat(uid.len()));
                 if self.folder.join("Resources").join(&initial).is_file() {
                     best = Some((d, initial, "External".into()));
@@ -1319,13 +1324,15 @@ impl Frame {
                 if screen && !event.starts_with("TraceScreen(") {
                     continue;
                 }
-                if blur
-                    && event.starts_with("GaussianBlur.")
-                    && let Some(view) = self.view
-                {
-                    let divisor = post_divisor(name)?;
-                    let [w, h] = view.map(|x| x.div_ceil(divisor));
-                    if !event.starts_with(&format!("GaussianBlur.{label} {w}x{h} ")) {
+                if blur {
+                    // Native blur targets share a label while standalone levels carry a suffix.
+                    if event.starts_with("GaussianBlur.") {
+                        let divisor = post_divisor(name)?;
+                        let [w, h] = self.view?.map(|x| x.div_ceil(divisor));
+                        if !event.starts_with(&format!("GaussianBlur.{label} {w}x{h} ")) {
+                            continue;
+                        }
+                    } else if label != name {
                         continue;
                     }
                 }
@@ -2158,7 +2165,12 @@ impl Surface {
 /// Preserve signed normals and scene-referred radiance when reporting lighting errors.
 fn physical(name: &str, value: f32, scale: f32) -> f64 {
     f64::from(match name {
-        "GBufferC" | "SlateOutputTexture" | "Tonemap" => linear(value),
+        "GBufferC"
+        | "SlateOutputTexture"
+        | "Tonemap"
+        | "FXAA"
+        | "Composite.Primitives"
+        | "ViewFamilyTexture" => linear(value),
         "GBufferA" => value * 2. - 1.,
         _ => value / scale,
     })
@@ -2419,7 +2431,11 @@ fn measure(
                 .map_err(|e| format!("Candidate exposure: {e}"))?[0]
         );
     }
-    let encoded = matches!(name, "SlateOutputTexture" | "Tonemap").then(|| {
+    let encoded = matches!(
+        name,
+        "SlateOutputTexture" | "Tonemap" | "FXAA" | "Composite.Primitives" | "ViewFamilyTexture"
+    )
+    .then(|| {
         (
             255. * sum.iter().sum::<f64>() / n,
             255. * (squared / n).sqrt(),

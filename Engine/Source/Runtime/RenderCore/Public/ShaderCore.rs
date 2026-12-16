@@ -62,7 +62,17 @@ impl FCardCaptureShaders {
     }
 }
 
+pub struct FFXAAShaderMap {
+    pub populate_depth: Vec<u8>,
+    pub upscale: Vec<u8>,
+    pub vertex: Vec<u8>,
+    pub pixel: Vec<Vec<u8>>,
+}
+
 pub struct FShaderMap {
+    pub authoring_overlay: Vec<u8>,
+    pub compose_display: [Vec<u8>; 2],
+    pub fxaa: Option<FFXAAShaderMap>,
     pub vertex: Vec<u8>,
     pub pixel: Vec<u8>,
     pub filter: Vec<u8>,
@@ -135,6 +145,35 @@ impl FShaderMap {
             vs
         };
         Ok(Self {
+            authoring_overlay: load(FGlobalShader::authoring_overlay())
+                .map_err(|e| format!("Load authoring overlay: {e}"))?,
+            compose_display: [
+                load(FGlobalShader::compose_display(false))
+                    .map_err(|e| format!("Load display composition: {e}"))?,
+                load(FGlobalShader::compose_display(true))
+                    .map_err(|e| format!("Load FXAA composition: {e}"))?,
+            ],
+            fxaa: if visibility_clear.is_some() {
+                let pixel = FGlobalShader::fxaa()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(level, s)| {
+                        load(s).map_err(|e| format!("Load FXAA quality {level}: {e}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("Load FXAA permutations: {e}"))?;
+                Some(FFXAAShaderMap {
+                    populate_depth: load(FGlobalShader::populate_depth())
+                        .map_err(|e| format!("Load editor depth population: {e}"))?,
+                    upscale: load(FGlobalShader::upscale())
+                        .map_err(|e| format!("Load spatial upscale pass: {e}"))?,
+                    vertex: load(FGlobalShader::fxaa_vertex())
+                        .map_err(|e| format!("Load FXAA vertex: {e}"))?,
+                    pixel,
+                })
+            } else {
+                None
+            },
             fog_material: load(FGlobalShader::fog_material())
                 .map_err(|e| format!("Load VolumetricFogMaterialSetupCS: {e}"))?,
             fog_light: load(FGlobalShader::fog_light())

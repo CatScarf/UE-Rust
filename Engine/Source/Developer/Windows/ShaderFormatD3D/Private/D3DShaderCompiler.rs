@@ -129,6 +129,10 @@ pub fn compile(root: &Path) -> Result<(), String> {
         ]
         .into_iter()
         .chain(FGlobalShader::radiosity())
+        .chain([FGlobalShader::populate_depth()])
+        .chain([FGlobalShader::upscale()])
+        .chain([FGlobalShader::fxaa_vertex()])
+        .chain(FGlobalShader::fxaa())
         .chain(FGlobalShader::surface_feedback())
         .chain([FGlobalShader::radiosity_without_history()])
         {
@@ -169,6 +173,9 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::eye_adaptation(),
         FGlobalShader::combine_luts(),
         FGlobalShader::tonemap(),
+        FGlobalShader::authoring_overlay(),
+        FGlobalShader::compose_display(false),
+        FGlobalShader::compose_display(true),
         FGlobalShader::reflections(),
         FGlobalShader::reflection_world(),
         FGlobalShader::reflection_resolve(),
@@ -197,7 +204,11 @@ pub fn compile(root: &Path) -> Result<(), String> {
 
 struct FSceneShaderLibrary {
     lighting: Vec<u8>,
+    populate_depth: Vec<u8>,
     surface_sampling: Vec<u8>,
+    upscale: Vec<u8>,
+    fxaa: Vec<u8>,
+    overlay: Vec<u8>,
     filmic: Vec<u8>,
     height_fog: (Vec<u8>, Vec<u8>),
     volumetric_fog: (Vec<u8>, Vec<u8>),
@@ -584,6 +595,28 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read froxel grid library: {e}"))?,
     )
     .map_err(|e| format!("Link volume grid and filters: {e}"))?;
+    let populate_depth = shader_compiler_common::minifier::populate_depth(
+        &read("/Engine/Private/PostProcessCompositePrimitives.usf")
+            .map_err(|e| format!("Read editor coverage pass: {e}"))?,
+    )
+    .map_err(|e| format!("Load native scene depth pass: {e}"))?;
+    let upscale = shader_compiler_common::minifier::upscale(
+        &read("/Engine/Private/PostProcessUpscale.usf")
+            .map_err(|e| format!("Read upscale pass: {e}"))?,
+        &read("/Engine/Private/TextureSampling.ush")
+            .map_err(|e| format!("Read texture filtering: {e}"))?,
+    )
+    .map_err(|e| format!("Link native spatial upscaling: {e}"))?;
+    let fxaa = shader_compiler_common::minifier::fxaa(
+        &read("/Engine/Private/FXAAShader.usf").map_err(|e| format!("Read FXAA shader: {e}"))?,
+        &read("/Engine/Private/Fxaa3_11.ush").map_err(|e| format!("Read FXAA kernels: {e}"))?,
+    )
+    .map_err(|e| format!("Assemble FXAA shader: {e}"))?;
+    let overlay = shader_compiler_common::minifier::authoring_overlay(
+        &read("/Engine/Private/PostProcessAuthoringOverlay.usf")
+            .map_err(|e| format!("Read authoring overlay: {e}"))?,
+    )
+    .map_err(|e| format!("Link display composition: {e}"))?;
     let filmic = shader_compiler_common::minifier::filmic_lut(
         &read("/Engine/Private/ACES/ACESCommon.ush")
             .map_err(|e| format!("Read ACES transforms: {e}"))?,
@@ -608,6 +641,10 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     )
     .map_err(|e| format!("Build hierarchical tracing library: {e}"))?;
     Ok(FSceneShaderLibrary {
+        populate_depth,
+        upscale,
+        fxaa,
+        overlay,
         filmic,
         height_fog,
         volumetric_fog,
@@ -652,6 +689,8 @@ fn compile_stage(
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
     let lut = resolve(root, "/Engine/Private/PostProcessCombineLUTs.usf")
         .map_err(|e| format!("Resolve LUT generation: {e}"))?;
+    let authoring = resolve(root, "/Engine/Private/PostProcessAuthoringOverlay.usf")
+        .map_err(|e| format!("Resolve authoring overlay: {e}"))?;
     let display = resolve(root, "/Engine/Private/PostProcessTonemap.usf")
         .map_err(|e| format!("Resolve display lookup: {e}"))?;
     let height_fog = resolve(root, "/Engine/Private/HeightFogCommon.ush")
@@ -795,6 +834,16 @@ fn compile_stage(
         key.append(&bytes.surface_sampling);
         key.append(&bytes.volumetric_fog.0);
         key.append(&bytes.volumetric_fog.1);
+        if shader.source == FGlobalShader::populate_depth().source {
+            key.append(&bytes.populate_depth);
+        }
+        if shader.source == FGlobalShader::upscale().source {
+            key.append(&bytes.upscale);
+        }
+        if shader.source == FGlobalShader::fxaa_vertex().source {
+            key.append(&bytes.fxaa);
+        }
+        key.append(&bytes.overlay);
         key.append(&bytes.filmic);
         key.append(&bytes.height_fog.0);
         key.append(&bytes.height_fog.1);
@@ -835,6 +884,7 @@ fn compile_stage(
         &bloom,
         &eye,
         &lut,
+        &authoring,
         &display,
         &height_fog,
         &volume,
@@ -887,7 +937,28 @@ fn compile_stage(
             "/Engine/Generated/PostProcessCombineLUTs.usf".into(),
             library.filmic.clone(),
         ));
-        input.push_str("#include \"/Engine/Generated/Lighting.ush\"\n");
+        generated.push((
+            "/Engine/Generated/PostProcessAuthoringOverlay.usf".into(),
+            library.overlay.clone(),
+        ));
+        if shader.source == FGlobalShader::populate_depth().source {
+            generated.push((
+                "/Engine/Generated/PostProcessCompositePrimitives.usf".into(),
+                library.populate_depth.clone(),
+            ));
+        } else if shader.source == FGlobalShader::upscale().source {
+            generated.push((
+                "/Engine/Generated/PostProcessUpscale.usf".into(),
+                library.upscale.clone(),
+            ));
+        } else if shader.source == FGlobalShader::fxaa_vertex().source {
+            generated.push((
+                "/Engine/Generated/FXAAShader.usf".into(),
+                library.fxaa.clone(),
+            ));
+        } else {
+            input.push_str("#include \"/Engine/Generated/Lighting.ush\"\n");
+        }
         generated.push((
             "/Engine/Generated/Lighting.ush".into(),
             library.lighting.clone(),

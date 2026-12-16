@@ -435,6 +435,7 @@ impl FBasePass {
         ps: &[u8],
         hit: &[u8],
         copies: Option<&render_core::shader::FCardCaptureShaders>,
+        screen: Option<&render_core::shader::FFXAAShaderMap>,
     ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, true)
             .map_err(|e| format!("GBuffer signature: {e}"))?;
@@ -486,7 +487,7 @@ impl FBasePass {
                 .map(|code| render_target::FCardCopyPipeline::new(device, code))
                 .transpose()
                 .map_err(|e| format!("Create card copy passes: {e}"))?,
-            editor: editor_primitives::FEditorPrimitives::new(device, vs, hit)
+            editor: editor_primitives::FEditorPrimitives::new(device, vs, hit, screen)
                 .map_err(|e| format!("Editor overlay: {e}"))?,
             vertex_code: vs.to_vec(),
             dynamic_pipelines: Vec::new(),
@@ -506,7 +507,17 @@ impl FBasePass {
         rhi: &mut FD3D12DynamicRHI,
         primary: Option<&FRHIBasePass>,
         additional: &[rhi::FRHIView],
+        output_size: Option<[u32; 2]>,
+        editor_samples: u32,
     ) -> Result<(), String> {
+        let editor_extent = primary
+            .filter(|p| {
+                matches!(p.channel, EGBufferChannel::Deferred) && !p.editor_triangles.is_empty()
+            })
+            .map(|p| [p.rect[2], p.rect[3]]);
+        self.editor
+            .prepare_targets(&rhi.device, editor_extent, editor_samples)
+            .map_err(|e| format!("Prepare editor coverage: {e}"))?;
         self.editor
             .prepare(
                 rhi,
@@ -525,7 +536,13 @@ impl FBasePass {
             let previous = self.views[index].take();
             if let Some(pass) = request {
                 let prepared = self
-                    .prepare_view(rhi, index, previous, pass)
+                    .prepare_view(
+                        rhi,
+                        index,
+                        previous,
+                        pass,
+                        if index == 0 { output_size } else { None },
+                    )
                     .map_err(|e| format!("Prepare pane {index}: {e}"))?;
                 self.views[index] = Some(prepared);
             }
@@ -549,9 +566,18 @@ impl FBasePass {
         index: usize,
         mut previous: Option<FPassView>,
         pass: &FRHIBasePass,
+        output_size: Option<[u32; 2]>,
     ) -> Result<FPassView, String> {
         let [l, t, w, h] = pass.rect;
         let offscreen = index == 0 && matches!(pass.channel, EGBufferChannel::Deferred);
+        let display_size = if offscreen {
+            output_size.unwrap_or([w, h])
+        } else {
+            [w, h]
+        };
+        if display_size.iter().any(|&n| n == 0 || n > 16384) {
+            return Err(format!("Invalid view family extent {display_size:?}"));
+        }
         if w == 0
             || h == 0
             || w > 16384
@@ -651,10 +677,14 @@ impl FBasePass {
         )
         .map_err(|e| format!("Prepare card capture for view {index}: {e}"))?;
         let mut textures = match previous {
-            Some(old) if old.textures.color.sizes == [w, h] => old.textures,
-            _ => {
-                FSceneTextures::new(rhi, [w, h]).map_err(|e| format!("GBuffer allocation: {e}"))?
+            Some(old)
+                if old.textures.color.sizes == [w, h]
+                    && old.textures.family_extent == display_size =>
+            {
+                old.textures
             }
+            _ => FSceneTextures::new(rhi, [w, h], display_size)
+                .map_err(|e| format!("GBuffer allocation: {e}"))?,
         };
         textures.near_clip = pass.transform[3][2];
         textures.set_surface_cache(
@@ -1379,10 +1409,9 @@ impl FBasePass {
         dump.end();
         dump.texture("Translucency", &textures.images[6], rt)
             .map_err(|e| format!("Dump translucency: {e}"))?;
-        dump.begin("Scene/SimpleElements", &["SceneDepth"]);
-        view.textures.bind_editor(list);
-        self.editor.draw(list, &shared.srv, &view.transform);
-        dump.end();
+        self.editor
+            .record(list, textures, &shared.srv, &view.transform, dump)
+            .map_err(|e| format!("Render editor primitives: {e}"))?;
         dump.texture("EditorPrimitiveColor", &textures.images[3], rt)
             .map_err(|e| format!("Dump editor primitives: {e}"))?;
         dump.begin("Scene/SelectionDepth", &[]);

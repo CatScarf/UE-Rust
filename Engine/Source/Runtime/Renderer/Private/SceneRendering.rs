@@ -55,6 +55,10 @@ mod lumen_screen_probe_gather;
 pub mod lumen_sparse_span_array;
 #[path = "Lumen/LumenSurfaceCacheFeedback.rs"]
 pub mod lumen_surface_cache_feedback;
+#[path = "PostProcess/PostProcessAA.rs"]
+pub mod post_process_aa;
+#[path = "PostProcess/PostProcessUpscale.rs"]
+pub mod post_process_upscale;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
 #[path = "RayTracing/RayTracingScene.rs"]
@@ -83,7 +87,7 @@ pub fn build_scene_graph(
         bytes_per_element: 8,
         elements: pixels,
     };
-    let output = graph.create_buffer("Tonemap", color)?;
+    let output = graph.create_buffer("EditorDisplay", color)?;
     graph.queue_buffer_extraction(output);
     let atlas = view
         .shadow_extent
@@ -232,7 +236,7 @@ pub fn build_scene_graph(
         Ok(Pass::PostProcessing)
     })?;
     if view.dump {
-        graph.add_pass("DumpGPU/Tonemap", F::READBACK, |p| {
+        graph.add_pass("DumpGPU/EditorDisplay", F::READBACK, |p| {
             p.copy_buffer(output, false)?;
             Ok(Pass::DumpGpu)
         })?;

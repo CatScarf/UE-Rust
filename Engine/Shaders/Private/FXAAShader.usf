@@ -1,0 +1,36 @@
+#define FXAA_ROOT "RootConstants(num32BitConstants=12,b0), DescriptorTable(SRV(t0)), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+
+#if UE_FXAA_VERTEX
+// Cover the exact viewport with a single triangle and no interpolated attributes.
+[RootSignature(FXAA_ROOT)]
+float4 FxaaVS(uint vertex : SV_VertexID) : SV_Position
+{
+    float2 corner=float2((vertex<<1)&2,vertex&2);
+    return float4(corner*float2(2,-2)+float2(-1,1),0,1);
+}
+#else
+Texture2D Input_Texture : register(t0);
+SamplerState Input_Sampler : register(s0);
+cbuffer FFXAAParameters : register(b0)
+{
+    float2 Input_ExtentInverse;
+    float2 Input_UVViewportBilinearMin;
+    float2 Input_UVViewportBilinearMax;
+    float fxaaQualitySubpix;
+    float fxaaQualityEdgeThreshold;
+    float fxaaQualityEdgeThresholdMin;
+    float fxaaConsoleEdgeSharpness;
+    float fxaaConsoleEdgeThreshold;
+    float fxaaConsoleEdgeThresholdMin;
+};
+
+#define SvPositionToInputTextureUV Input_ExtentInverse
+#define ApplyScreenTransform(P,T) ((P)*(T))
+
+#define FXAA_HLSL_5 1
+#define FXAA_MOBILE 0
+#define FXAA_360_OPT 0
+#define DIM_ALPHA_CHANNEL 0
+#define DECLARE_PARAMETER(a,b,c)
+#include "/Engine/Generated/FXAAShader.usf"
+#endif

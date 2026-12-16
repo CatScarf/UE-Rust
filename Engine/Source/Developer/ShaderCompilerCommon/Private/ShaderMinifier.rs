@@ -2886,3 +2886,87 @@ pub fn filmic_lut(
     out.extend_from_slice(b"return ColorAP1;\n}\n");
     Ok(out)
 }
+
+/// Bind the mounted desktop preset table, implementation and pixel entry to the screen pass.
+pub fn fxaa(shader: &[u8], library: &[u8]) -> Result<Vec<u8>, String> {
+    let source = std::str::from_utf8(shader).map_err(|e| format!("Decode FXAA source: {e}"))?;
+    let mut output = Vec::new();
+    let desktop = source
+        .find("#elif FXAA_PRESET == 0")
+        .ok_or("Missing desktop FXAA preset table")?;
+    let table = &source[desktop..];
+    let end = table.find("#endif").ok_or("Incomplete FXAA preset table")?;
+    output.extend_from_slice(b"#if FXAA_MOBILE\n");
+    output.extend_from_slice(&table.as_bytes()[..end]);
+    output.extend_from_slice(b"#endif\n");
+    output.extend_from_slice(library);
+    output.extend_from_slice(
+        br#"
+#define fxaaConsoleRcpFrameOpt (float4(-Input_ExtentInverse,Input_ExtentInverse)*0.5)
+#define fxaaConsoleRcpFrameOpt2 (float4(-Input_ExtentInverse,Input_ExtentInverse)*2.0)
+#define fxaaConsole360RcpFrameOpt2 float4(0,0,0,0)
+#define fxaaConsole360ConstDir float4(0,0,0,0)
+[RootSignature(FXAA_ROOT)]
+"#,
+    );
+    let definitions =
+        FShaderDefinitions::parse(shader).map_err(|e| format!("Index FXAA pass: {e}"))?;
+    let pixel = definitions
+        .extract("FxaaPS", None, true)
+        .map_err(|e| format!("Link desktop FXAA pass: {e}"))?;
+    output.extend_from_slice(pixel);
+    output.push(b'\n');
+    Ok(output)
+}
+
+/// Select the mounted screen-space sampling helpers for desktop scaling.
+pub fn upscale(shader: &[u8], sampling: &[u8]) -> Result<Vec<u8>, String> {
+    let source = std::str::from_utf8(shader).map_err(|e| format!("Decode upscale library: {e}"))?;
+    let sampling =
+        std::str::from_utf8(sampling).map_err(|e| format!("Decode Catmull-Rom library: {e}"))?;
+    let mut out = Vec::new();
+    group(
+        &mut out,
+        source,
+        "#define UPSCALE_METHOD_NEAREST",
+        "#define METHOD_SET_SIMPLE",
+    )
+    .map_err(|e| format!("Find desktop method IDs: {e}"))?;
+    group(
+        &mut out,
+        sampling,
+        "#define BICUBIC_CATMULL_ROM_SAMPLES",
+        "MaterialFloat4 Texture2DSampleBicubic",
+    )
+    .map_err(|e| format!("Find cubic kernel: {e}"))?;
+    group(
+        &mut out,
+        source,
+        "float Luma(float3 Color)",
+        "float4 ProcessAlpha(",
+    )
+    .map_err(|e| format!("Find spatial filter implementations: {e}"))?;
+    Ok(out)
+}
+
+/// Link the desktop authoring blend independently from optional overlay depth output.
+pub fn authoring_overlay(shader: &[u8]) -> Result<Vec<u8>, String> {
+    let source = std::str::from_utf8(shader).map_err(|e| format!("Decode authoring blend: {e}"))?;
+    let mut out =
+        b"float3 BlendAuthoringOverlay(float4 SceneColor,float4 Overlay){\nfloat4 OutColor=0;\n"
+            .to_vec();
+    group(&mut out, source, "if (any(Overlay != 0))", "FLATTEN")
+        .map_err(|e| format!("Locate overlay coverage: {e}"))?;
+    out.extend_from_slice(b"return OutColor.rgb;\n}\n");
+    Ok(out)
+}
+
+/// Extract the sample-frequency scene depth population entry from the mounted editor shader.
+pub fn populate_depth(shader: &[u8]) -> Result<Vec<u8>, String> {
+    let definitions =
+        FShaderDefinitions::parse(shader).map_err(|e| format!("Index editor depth shader: {e}"))?;
+    let entry = definitions
+        .extract("MainPopulateSceneDepthPS", None, true)
+        .map_err(|e| format!("Bind editor depth entry: {e}"))?;
+    Ok(entry.to_vec())
+}

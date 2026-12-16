@@ -342,5 +342,27 @@ void TonemapCS(uint3 id:SV_DispatchThreadID)
     uint2 bloomSize=BloomExtent(ExposurePercentiles.x);
     if(all(bloomSize>0))color+=BloomSample((id.xy+0.5)/PrimaryExtent,bloomSize,true,true)/BloomPreExposure();
     float exposure=asfloat(SceneInput[0].x)/max(ExposureCompensation(),1e-8);
-    SceneOutput[index]=EncodeSceneColor(DeferredDisplay(coord,pixel,color,exposure));
+    TonemapOutput[id.xy]=float4(DeferredDisplay(coord,pixel,color,exposure),1);
+}
+
+#include "PostProcessAuthoringOverlay.usf"
+// Publish the selected display-space texture after editor-only composition.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8,8,1)]
+void ComposeEditorDisplayCS(uint3 id:SV_DispatchThreadID)
+{
+    if(any(id.xy>=PrimaryExtent))return;
+    uint index=id.y*PrimaryExtent.x+id.x;
+    int3 address=int3(id.xy,0);
+#if UE_FILTERED_DISPLAY
+    float3 display=FxaaTexture.Load(address).rgb;
+#else
+    float3 display=TonemapTexture.Load(address).rgb;
+#endif
+    float4 overlay=AuthoringOverlayTexture.Load(address);
+    float3 result=BlendAuthoringOverlay(float4(display,1),overlay);
+    CompositeOutput[id.xy]=float4(result,1);
+#if !UE_EXTERNAL_GAMMA
+    SceneOutput[index]=EncodeSceneColor(result);
+#endif
 }

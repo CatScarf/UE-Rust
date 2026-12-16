@@ -147,7 +147,15 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .map_err(|e| format!("Prepare system textures: {e}"))?;
         }
         if let Some(mut pass) = self.base_pass.take() {
-            let result = pass.prepare(self, frame.base_pass, frame.additional_views);
+            let result = pass.prepare(
+                self,
+                frame.base_pass,
+                frame.additional_views,
+                frame.primary_view.map(|v| [v[2], v[3]]),
+                frame
+                    .eye_adaptation
+                    .map_or(1, |p| p.editor_primitive_samples),
+            );
             self.base_pass = Some(pass);
             result.map_err(|e| format!("Prepare native GBuffer: {e}"))?;
         } else if frame.base_pass.is_some()
@@ -349,7 +357,11 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             }
             self.reflections
                 .use_history(self.screen_history.available());
-            let bytes = x as usize * y as usize * 8;
+            let bytes = (x as usize * y as usize * 8).max(if frame.eye_adaptation.is_some() {
+                render_target::FSceneTextures::output_pitch(width) as usize * height as usize
+            } else {
+                0
+            });
             if self
                 .primary
                 .as_ref()
@@ -1277,16 +1289,26 @@ impl FD3D12DynamicRHI {
                                     .finish(
                                         list,
                                         &mut self.exposure_allocator,
-                                        &deferred.ok_or("Missing display LUT owner")?.color_grading,
+                                        deferred.ok_or("Missing post-process targets")?,
                                         self.view_frame_index,
-                                        source,
+                                        buffer,
                                         &mut dump,
                                     )
                                     .map_err(|e| format!("Resolve exposure: {e}"))?;
                             }
                             Pass::DumpGpu => {
-                                dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
-                                    .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
+                                if self.eye.packed_display() {
+                                    let textures = deferred.ok_or("No output family texture")?;
+                                    dump.texture(
+                                        "ViewFamilyTexture",
+                                        &textures.view_family,
+                                        D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                    )
+                                    .map_err(|e| format!("Dump view family: {e}"))?;
+                                } else {
+                                    dump.buffer("EditorDisplay", buffer, "PF_FloatRGBA", [x, y])
+                                        .map_err(|e| format!("Dump composed viewport: {e}"))?;
+                                }
                             }
                             Pass::Primary => {
                                 list.SetComputeRootUnorderedAccessView(5, source);
@@ -1441,7 +1463,11 @@ impl FD3D12DynamicRHI {
                                 );
                             }
                         }
-                        dimensions[6] = 0;
+                        dimensions[6] = if primary.is_some() && self.eye.packed_display() {
+                            render_target::FSceneTextures::output_pitch(dimensions[2]) / 8
+                        } else {
+                            0
+                        };
                         list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                         list.SetGraphicsRootShaderResourceView(6, source);
                         list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);

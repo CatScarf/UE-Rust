@@ -1,0 +1,35 @@
+#define UPSCALE_ROOT "RootConstants(num32BitConstants=12,b0), DescriptorTable(SRV(t0)), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+Texture2D SceneColorTexture : register(t0);
+SamplerState SceneColorSampler : register(s0);
+SamplerState PointSceneColorSampler : register(s1);
+cbuffer FUpscaleParameters : register(b0)
+{
+    float2 Input_Extent;
+    float2 Input_ExtentInverse;
+    float2 Input_ViewportSize;
+    float2 Output_ViewportSizeInverse;
+    float UpscaleSoftness;
+    uint UpscaleMethod;
+    float2 Output_ViewportSize;
+};
+#define Input_UVViewportBilinearMin (0.5 * Input_ExtentInverse)
+#define Input_UVViewportBilinearMax ((Input_ViewportSize-0.5)*Input_ExtentInverse)
+#define PointSceneColorTexture SceneColorTexture
+#define WORKING_COLOR_SPACE_IS_SRGB 1
+#define UNROLL [unroll]
+#define INCLUDE_UPSCALE_METHOD_NEAREST 1
+#define INCLUDE_UPSCALE_METHOD_BILINEAR 1
+#define INCLUDE_UPSCALE_METHOD_DIRECTIONAL 1
+#define INCLUDE_UPSCALE_METHOD_CATMULL_ROM 1
+#define INCLUDE_UPSCALE_METHOD_LANCZOS 1
+#define INCLUDE_UPSCALE_METHOD_GAUSSIAN 1
+#include "/Engine/Generated/PostProcessUpscale.usf"
+
+// Transform the output pixel center into the padded texture's valid input rectangle.
+[RootSignature(UPSCALE_ROOT)]
+float4 UpscalePS(float4 position:SV_Position):SV_Target0
+{
+    float2 uv=position.xy*Output_ViewportSizeInverse*Input_ViewportSize*Input_ExtentInverse;
+    float4 result=Upsample(uv,0,UpscaleMethod);
+    return float4(result.rgb,0);
+}

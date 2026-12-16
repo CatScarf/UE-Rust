@@ -1946,7 +1946,13 @@ impl FCapture {
                     | "LightingPair"
             ) && !matches!(
                 r.name.as_str(),
-                "GBufferA" | "Tonemap" | "ScreenSpaceBentNormal"
+                "GBufferA"
+                    | "Tonemap"
+                    | "FXAA"
+                    | "Composite.Primitives"
+                    | "ViewFamilyTexture"
+                    | "CombineLUTs"
+                    | "ScreenSpaceBentNormal"
             );
             let bent = r.format == "PF_R32_UINT"
                 && matches!(

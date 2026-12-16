@@ -304,6 +304,7 @@ impl FD3D12DynamicRHI {
                     pixel,
                     &stages[1],
                     shaders.card_copy.as_ref(),
+                    shaders.fxaa.as_ref(),
                 )
             })
             .transpose()

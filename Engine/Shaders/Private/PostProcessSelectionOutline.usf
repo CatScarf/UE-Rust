@@ -2,11 +2,11 @@
 static const uint HIDDEN_SELECTION = 0x80000000u;
 
 #ifdef DEFERRED_SCREEN_PROBES
-// Compare the nearest selected surface against opaque depth in device space.
-float3 DeferredSelectionOutline(float3 color,uint2 coord,float2 pixel,float opaqueDepth)
+// Recover selected coverage separately from the display image.
+float4 SelectionOverlay(uint2 coord,float2 pixel,float opaqueDepth)
 {
     float selected=EditorPrimitivesDepth.Load(int3(coord,0));
-    if(selected<=0)return color;
+    if(selected<=0)return 0;
     uint2 radius=max(1u,(ViewExtent+PrimaryExtent-1)/PrimaryExtent);
     int2 offsets[4]={int2(radius.x,0),int2(0,radius.y),-int2(radius.x,0),-int2(0,radius.y)};
     bool edge=false;
@@ -15,11 +15,18 @@ float3 DeferredSelectionOutline(float3 color,uint2 coord,float2 pixel,float opaq
         int2 neighbor=clamp(int2(coord)+offsets[i],0,int2(ViewExtent)-1);
         edge=edge || EditorPrimitivesDepth.Load(int3(neighbor,0))<=0;
     }
-    if(!edge)return color;
+    if(!edge)return 0;
     bool hidden=selected<opaqueDepth;
     uint2 cell=uint2(pixel*0.5);
     float alpha=hidden?(((cell.x^cell.y)&1u)?0.68:0.2):1;
-    return lerp(color,float3(1,0.55,0.035),alpha);
+    return float4(1,0.55,0.035,alpha);
+}
+
+// Blend the selection outline directly for views without an authoring overlay.
+float3 DeferredSelectionOutline(float3 color,uint2 coord,float2 pixel,float opaqueDepth)
+{
+    float4 selection=SelectionOverlay(coord,pixel,opaqueDepth);
+    return lerp(color,selection.rgb,selection.a);
 }
 #endif
 

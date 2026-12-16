@@ -18,17 +18,34 @@ enum EExposurePass {
     Bloom,
     CombineLuts,
     Tonemap,
+    Fxaa,
+    AuthoringOverlay,
+    EditorDisplay,
+    Upscale,
+    Publish,
 }
 
 struct FExposureCommand {
     stage: EExposurePass,
     resources: [FRDGResourceHandle; 6],
     lut: FRDGResourceHandle,
+    tonemap: FRDGResourceHandle,
+    fxaa: FRDGResourceHandle,
+    overlay: FRDGResourceHandle,
+    composite: FRDGResourceHandle,
+    family: FRDGResourceHandle,
 }
 
 impl FExposureCommand {
     /// Describe the direct-queue exposure chain and its persistent history imports.
-    fn setup(graph: &mut FRDGBuilder<'_, Self>, [full, half]: [usize; 2]) -> Result<(), String> {
+    fn setup(
+        graph: &mut FRDGBuilder<'_, Self>,
+        [full, half]: [usize; 2],
+        [width, height]: [u32; 2],
+        filtered: bool,
+        family_extent: [u32; 2],
+        upscale: bool,
+    ) -> Result<(), String> {
         let raw = |bytes: usize| -> Result<FRDGBufferDesc, String> {
             let elements =
                 u32::try_from(bytes / 4).map_err(|e| format!("Raw buffer size {bytes}: {e}"))?;
@@ -68,10 +85,40 @@ impl FExposureCommand {
             rhi::FRHIColorGradingParameters::descriptor(),
             A::SRV_COMPUTE,
         )?;
+        let display = render_core::render_graph_resources::FRDGTextureDesc {
+            extent: [width, height, 1],
+            mip_count: 1,
+            array_size: 1,
+            format: "PF_A2B10G10R10",
+        };
+        let tone = graph.register_external_texture("Tonemap", display, A::RTV)?;
+        let fxaa = graph.register_external_texture("FXAA", display, A::RTV)?;
+        let overlay = graph.register_external_texture(
+            "Composite.AuthoringOverlay",
+            render_core::render_graph_resources::FRDGTextureDesc {
+                format: "PF_FloatRGBA",
+                ..display
+            },
+            A::RTV,
+        )?;
+        let composite = graph.register_external_texture("Composite.Primitives", display, A::RTV)?;
+        let family = graph.register_external_texture(
+            "ViewFamilyTexture",
+            render_core::render_graph_resources::FRDGTextureDesc {
+                extent: [family_extent[0], family_extent[1], 1],
+                ..display
+            },
+            A::RTV,
+        )?;
         let command = |stage| Self {
             stage,
             resources,
             lut: lut.handle(),
+            tonemap: tone.handle(),
+            fxaa: fxaa.handle(),
+            overlay: overlay.handle(),
+            composite: composite.handle(),
+            family: family.handle(),
         };
         graph.add_pass("Downsample/Bilinear", F::COMPUTE, |p| {
             p.buffer_srv(scene)?;
@@ -111,7 +158,8 @@ impl FExposureCommand {
             p.uav(lut)?;
             Ok(command(EExposurePass::CombineLuts))
         })?;
-        let tonemap = graph.add_pass("Tonemap", F::COMPUTE | F::NEVER_CULL, |p| {
+        let tonemap = graph.add_pass("Tonemap", F::COMPUTE, |p| {
+            p.uav(tone)?;
             p.srv(lut)?;
             p.buffer_srv(scene)?;
             p.buffer_srv(next)?;
@@ -119,7 +167,45 @@ impl FExposureCommand {
         })?;
         graph
             .add_pass_dependency(bloom, tonemap)
-            .map_err(|e| format!("Bind bloom output: {e}"))
+            .map_err(|e| format!("Bind bloom output: {e}"))?;
+        let source = if filtered {
+            graph.add_pass("FXAA", F::RASTER, |p| {
+                p.srv(tone)?;
+                p.rtv(fxaa, false)?;
+                Ok(command(EExposurePass::Fxaa))
+            })?;
+            fxaa
+        } else {
+            tone
+        };
+        graph.add_pass("ComposePrimitivesToOverlay", F::COMPUTE, |p| {
+            p.uav(overlay)?;
+            Ok(command(EExposurePass::AuthoringOverlay))
+        })?;
+        graph
+            .add_pass(
+                "CompositeAuthoringOverlay",
+                F::COMPUTE | F::NEVER_CULL,
+                |p| {
+                    p.srv(source)?;
+                    p.srv(overlay)?;
+                    p.uav(composite)?;
+                    Ok(command(EExposurePass::EditorDisplay))
+                },
+            )
+            .map_err(|e| format!("Schedule editor display: {e}"))?;
+        if upscale {
+            graph.add_pass("Upscale", F::RASTER, |p| {
+                p.srv(composite)?;
+                p.rtv(family, false)?;
+                Ok(command(EExposurePass::Upscale))
+            })?;
+            graph.add_pass("ViewFamilyToSlate", F::COPY | F::NEVER_CULL, |p| {
+                p.copy_source(family)?;
+                Ok(command(EExposurePass::Publish))
+            })?;
+        }
+        Ok(())
     }
 
     /// Resolve graph transitions against the persistent physical buffer pool.
@@ -128,7 +214,7 @@ impl FExposureCommand {
         context: &FRDGPassContext<'_>,
         list: &ID3D12GraphicsCommandList,
         buffers: &FExposureBuffers,
-        color_grading: &ID3D12Resource,
+        textures: &render_target::FSceneTextures,
     ) -> Result<(), String> {
         let physical = [
             &buffers.scene,
@@ -139,9 +225,24 @@ impl FExposureCommand {
             &buffers.history[1],
         ];
         for barrier in context.transitions {
-            if barrier.resource == self.lut {
-                FD3D12DynamicRHI::compute_barrier(list, color_grading, barrier)
-                    .map_err(|e| format!("Transition color grading volume: {e}"))?;
+            let texture = if barrier.resource == self.lut {
+                Some(&textures.color_grading)
+            } else if barrier.resource == self.tonemap {
+                Some(&textures.tonemap)
+            } else if barrier.resource == self.fxaa {
+                Some(&textures.fxaa)
+            } else if barrier.resource == self.overlay {
+                Some(&textures.overlay)
+            } else if barrier.resource == self.composite {
+                Some(&textures.composite)
+            } else if barrier.resource == self.family {
+                Some(&textures.view_family)
+            } else {
+                None
+            };
+            if let Some(image) = texture {
+                FD3D12DynamicRHI::compute_barrier(list, image, barrier)
+                    .map_err(|e| format!("Transition {} surface: {e}", context.name))?;
                 continue;
             }
             let index = self
@@ -289,7 +390,156 @@ impl FExposureCompensationCurve {
     }
 }
 
+/// Hold the six desktop permutations and the screen-pass root shared by their vertex stage.
+struct FFXAAPass {
+    root: ID3D12RootSignature,
+    pipelines: Vec<ID3D12PipelineState>,
+    upscale: ID3D12PipelineState,
+}
+
+impl FFXAAPass {
+    /// Build the packed output pipelines only when the mounted library is present.
+    fn new(
+        device: &ID3D12Device,
+        shaders: &render_core::shader::FFXAAShaderMap,
+    ) -> Result<Self, String> {
+        #[allow(unsafe_code)]
+        // SAFETY: The vertex object contains the same serialized signature used by all pixel permutations.
+        let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, &shaders.vertex) }
+            .map_err(|e| format!("Create FXAA signature: {e}"))?;
+        let mut pipelines = Vec::with_capacity(rhi::EFXAAQuality::ALL.len());
+        for quality in rhi::EFXAAQuality::ALL {
+            let pixel = shaders
+                .pixel
+                .get(quality as usize)
+                .ok_or_else(|| format!("Missing {quality:?} FXAA permutation"))?;
+            let state = FD3D12DynamicRHI::graphics_pipeline(
+                device,
+                &root,
+                &shaders.vertex,
+                pixel,
+                |desc| {
+                    desc.RTVFormats[0] = DXGI_FORMAT_R10G10B10A2_UNORM;
+                },
+            )
+            .map_err(|e| format!("Create {quality:?} FXAA pipeline: {e}"))?;
+            pipelines.push(state);
+        }
+        let upscale = FD3D12DynamicRHI::graphics_pipeline(
+            device,
+            &root,
+            &shaders.vertex,
+            &shaders.upscale,
+            |desc| {
+                desc.RTVFormats[0] = DXGI_FORMAT_R10G10B10A2_UNORM;
+            },
+        )
+        .map_err(|e| format!("Create upscale PSO: {e}"))?;
+        Ok(Self {
+            root,
+            pipelines,
+            upscale,
+        })
+    }
+
+    /// Rasterize the active rectangle while leaving viewport padding outside the filter domain.
+    fn draw(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        textures: &render_target::FSceneTextures,
+        quality: rhi::EFXAAQuality,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        use render_core::FShaderParameterStruct;
+        let params = rhi::FFXAAParameters::new(extent, textures.display_extent)
+            .map_err(|e| format!("Prepare FXAA viewport: {e}"))?;
+        let pipeline = self
+            .pipelines
+            .get(quality as usize)
+            .ok_or_else(|| format!("No FXAA state for {quality:?}"))?;
+        self.screen_pass(
+            list,
+            pipeline,
+            params.parameter_bytes(),
+            textures.tonemap_view(),
+            textures.fxaa_target(),
+            extent,
+        );
+        Ok(())
+    }
+
+    /// Scale the post-composite texture at the secondary screen percentage.
+    fn upscale(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        textures: &render_target::FSceneTextures,
+        extent: [u32; 2],
+        settings: &FRHIEyeAdaptationParameters,
+    ) -> Result<(), String> {
+        use render_core::FShaderParameterStruct;
+        let params = rhi::FUpscaleParameters::new(
+            extent,
+            textures.display_extent,
+            textures.family_extent,
+            settings.upscale_method,
+            settings.upscale_softness,
+        )
+        .map_err(|e| format!("Map upscale rect: {e}"))?;
+        self.screen_pass(
+            list,
+            &self.upscale,
+            params.parameter_bytes(),
+            textures.composite_view(),
+            textures.family_target(),
+            textures.family_extent,
+        );
+        Ok(())
+    }
+
+    /// Bind the shared screen triangle and draw into an isolated packed render target.
+    fn screen_pass(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        pipeline: &ID3D12PipelineState,
+        parameters: &[u8],
+        view_handle: D3D12_GPU_DESCRIPTOR_HANDLE,
+        target: D3D12_CPU_DESCRIPTOR_HANDLE,
+        [w, h]: [u32; 2],
+    ) {
+        debug_assert_eq!(parameters.len(), 48);
+        let view = D3D12_VIEWPORT {
+            Width: w as f32,
+            Height: h as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        let scissor = RECT {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: The graph holds the input as a shader resource and the output as the sole render target.
+        unsafe {
+            list.SetGraphicsRootSignature(&self.root);
+            list.SetPipelineState(pipeline);
+            list.SetGraphicsRoot32BitConstants(0, 12, parameters.as_ptr().cast(), 0);
+            list.SetGraphicsRootDescriptorTable(1, view_handle);
+            list.RSSetViewports(&[view]);
+            list.RSSetScissorRects(&[scissor]);
+            list.OMSetRenderTargets(1, Some(&target), false, None);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.DrawInstanced(3, 1, 0, 0);
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+    }
+}
+
 pub(super) struct FEyeAdaptationPass {
+    fxaa: Option<FFXAAPass>,
+    authoring_overlay: ID3D12PipelineState,
+    compose: [ID3D12PipelineState; 2],
     curve: Option<FExposureCompensationCurve>,
     correction: Option<ID3D12Resource>,
     pub(super) bloom: bloom::FBloomPass,
@@ -331,6 +581,20 @@ impl FEyeAdaptationPass {
             combine_luts: pipeline(&shaders.combine_luts)
                 .map_err(|e| format!("Combine LUTs PSO: {e}"))?,
             tonemap: pipeline(&shaders.tonemap).map_err(|e| format!("Tonemap PSO: {e}"))?,
+            fxaa: shaders
+                .fxaa
+                .as_ref()
+                .map(|map| FFXAAPass::new(device, map))
+                .transpose()
+                .map_err(|e| format!("Create FXAA: {e}"))?,
+            authoring_overlay: pipeline(&shaders.authoring_overlay)
+                .map_err(|e| format!("Create overlay PSO: {e}"))?,
+            compose: [
+                pipeline(&shaders.compose_display[0])
+                    .map_err(|e| format!("Create editor display pipeline: {e}"))?,
+                pipeline(&shaders.compose_display[1])
+                    .map_err(|e| format!("Create filtered display pipeline: {e}"))?,
+            ],
             settings: None,
             curve: None,
             correction: None,
@@ -644,14 +908,19 @@ impl FEyeAdaptationPass {
         }
     }
 
+    /// Report whether the primary buffer uses packed viewport rows for the Slate pass.
+    pub(super) fn packed_display(&self) -> bool {
+        self.settings.is_some() && self.fxaa.is_some()
+    }
+
     /// Dispatch metering and adaptation entirely on the graphics queue before the final display pass.
     pub(super) fn finish(
         &self,
         list: &ID3D12GraphicsCommandList,
         allocator: &mut FRDGAllocator,
-        color_grading: &ID3D12Resource,
+        textures: &render_target::FSceneTextures,
         frame_index: u32,
-        display: u64,
+        output: &ID3D12Resource,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         let Some(settings) = self.settings else {
@@ -662,6 +931,8 @@ impl FEyeAdaptationPass {
             .as_ref()
             .ok_or("Missing adaptation resources")?;
         let [w, h] = self.extent;
+        let filter = settings.fxaa.zip(self.fxaa.as_ref());
+        let filtered = filter.is_some();
         let [previous, next] = &buffers.history;
         let force_target = settings.force_target || self.last.is_none();
         dump.metering(
@@ -679,11 +950,20 @@ impl FEyeAdaptationPass {
             FRDGBuilder::execute(
                 allocator,
                 owner,
-                |graph| FExposureCommand::setup(graph, buffers.capacity),
+                |graph| {
+                    FExposureCommand::setup(
+                        graph,
+                        buffers.capacity,
+                        textures.display_extent,
+                        filtered,
+textures.family_extent,
+self.packed_display(),
+                    )
+                },
                 |context, command| {
                     dump.graph_pass("PostProcessing", &context);
                     command
-                        .transition(&context, list, buffers, color_grading)
+                        .transition(&context, list, buffers, textures)
                         .map_err(|e| format!("Apply exposure barriers: {e}"))?;
                     #[allow(unsafe_code)]
                     // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
@@ -846,7 +1126,7 @@ impl FEyeAdaptationPass {
                                 );
                                 dump.texture(
                                     "CombineLUTs",
-                                    color_grading,
+                                    &textures.color_grading,
                                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                 )
                                 .map_err(|e| format!("Capture grading volume: {e}"))?;
@@ -862,23 +1142,73 @@ impl FEyeAdaptationPass {
                                     6,
                                     next.GetGPUVirtualAddress(),
                                 );
-                                list.SetComputeRootUnorderedAccessView(5, display);
-                                let inputs = [
+let inputs=[
                                     "SceneColor",
                                     "EyeAdaptationBuffer",
                                     "Translucency",
-                                    "EditorPrimitiveColor",
                                     "CombineLUTs",
-                                    "EditorPrimitivesDepth",
                                     bloom.unwrap_or_default(),
                                 ];
                                 dump.begin(
-                                    "PostProcessing/Tonemap",
-                                    &inputs[..6 + usize::from(bloom.is_some())],
+&format!("PostProcessing/Tonemap {w}x{h}"),
+                                    &inputs[..4 + usize::from(bloom.is_some())],
                                 );
                                 list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                                dump.texture(
+                                    "Tonemap",
+                                    &textures.tonemap,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                )
+                                .map_err(|e| format!("Capture tone output: {e}"))?;
                                 dump.end();
                             }
+                            EExposurePass::Fxaa => {
+                                let (quality, pass) =
+                                    filter.ok_or("FXAA scheduled without a pixel shader")?;
+                                dump.begin(
+                                    &format!("PostProcessing/FXAA(Quality={})", quality as u8),
+                                    &["Tonemap"],
+                                );
+                                pass.draw(list, textures, quality, self.extent)
+                                    .map_err(|e| format!("Draw FXAA: {e}"))?;
+                                dump.texture(
+                                    "FXAA",
+                                    &textures.fxaa,
+                                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                )
+                                .map_err(|e| format!("Capture FXAA: {e}"))?;
+                                dump.end();
+                            }
+EExposurePass::AuthoringOverlay=>{
+ dump.begin("PostProcessing/ComposePrimitivesToOverlay",&["EditorPrimitiveColor","EditorPrimitivesDepth","SceneDepth"]);
+ list.SetPipelineState(&self.authoring_overlay);
+ list.Dispatch(w.div_ceil(8),h.div_ceil(8),1);
+ dump.texture("Composite.AuthoringOverlay",&textures.overlay,D3D12_RESOURCE_STATE_UNORDERED_ACCESS).map_err(|e|format!("Capture editor overlay: {e}"))?;
+ dump.end();
+}
+EExposurePass::EditorDisplay=>{
+let source=if filtered{"FXAA"}else{"Tonemap"};
+dump.begin("PostProcessing/CompositeAuthoringOverlay",&[source,"Composite.AuthoringOverlay"]);
+list.SetPipelineState(&self.compose[usize::from(filtered)]);
+list.SetComputeRootUnorderedAccessView(5,output.GetGPUVirtualAddress());
+list.Dispatch(w.div_ceil(8),h.div_ceil(8),1);
+dump.texture("Composite.Primitives",&textures.composite,D3D12_RESOURCE_STATE_UNORDERED_ACCESS).map_err(|e|format!("Read authoring overlay: {e}"))?;
+dump.end();
+}
+EExposurePass::Upscale=>{
+let pass=self.fxaa.as_ref().ok_or("No spatial filter pipeline")?;
+let [width,height]=textures.family_extent;
+dump.begin(&format!("PostProcessing/Upscale(PrimaryToOutput Method={}) {w}x{h} -> {width}x{height}",settings.upscale_method as u32),&["Composite.Primitives"]);
+pass.upscale(list,textures,self.extent,&settings).map_err(|e|format!("Scale primary view: {e}"))?;
+dump.end();
+}
+EExposurePass::Publish=>{
+let [width,height]=textures.family_extent;
+let pitch=render_target::FSceneTextures::output_pitch(width);
+FD3D12DynamicRHI::transition(list,output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST);
+FD3D12DynamicRHI::copy_format(list,&textures.view_family,output,[width,height,1],pitch,DXGI_FORMAT_R10G10B10A2_UNORM);
+FD3D12DynamicRHI::transition(list,output,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+}
                         }
                     }
                     Ok(())
@@ -886,6 +1216,7 @@ impl FEyeAdaptationPass {
             )
         })
         .map_err(|e| format!("Run exposure passes: {e}"))?;
+        textures.release_display(list, filtered, self.packed_display());
         Ok(())
     }
 

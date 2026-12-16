@@ -76,6 +76,10 @@ pub(super) fn parameters(
         ]
     });
     Some(FRHIEyeAdaptationParameters {
+        editor_primitive_samples: quality.editor_primitive_samples,
+        fxaa: crate::post_process_aa::get_fxaa_quality(&quality, view.realtime_update),
+        upscale_method: crate::post_process_upscale::get_upscale_method(quality.upscale_quality),
+        upscale_softness: f32::from_bits(quality.upscale_softness_bits),
         color_grading: crate::combine_luts::parameters(settings),
         color_correction: rhi::FRHIColorCorrectionParameters {
             operators: settings.color_grading,

@@ -142,6 +142,71 @@ impl FGlobalShader {
         }
     }
 
+    /// Seed the multisampled editor attachment from opaque scene depth.
+    pub fn populate_depth() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessCompositePrimitives.usf",
+            entry: "MainPopulateSceneDepthPS",
+            profile: "ps_6_0",
+            defines: &[],
+        }
+    }
+    /// Compile the screen pass over the active view rectangle.
+    pub fn upscale() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessUpscale.usf",
+            entry: "UpscalePS",
+            profile: "ps_6_0",
+            defines: &[],
+        }
+    }
+    /// Build a premultiplied authoring layer before display-space composition.
+    pub fn authoring_overlay() -> Self {
+        Self {
+            entry: "ComposePrimitivesToOverlayCS",
+            ..Self::deferred()
+        }
+    }
+    /// Select the independent display-overlay kernel after filtering.
+    pub fn compose_display(filtered: bool) -> Self {
+        Self {
+            entry: "ComposeEditorDisplayCS",
+            defines: if filtered {
+                &["-DUE_FILTERED_DISPLAY=1"]
+            } else {
+                &[]
+            },
+            ..Self::deferred()
+        }
+    }
+
+    /// Resolve a full-screen triangle for the FXAA pixel pipeline.
+    pub fn fxaa_vertex() -> Self {
+        Self {
+            source: "/Engine/Private/FXAAShader.usf",
+            entry: "FxaaVS",
+            profile: "vs_6_0",
+            defines: &["-DUE_FXAA_VERTEX=1"],
+        }
+    }
+
+    /// Register the desktop quality permutations in increasing quality order.
+    pub fn fxaa() -> [Self; 6] {
+        const LEVELS: [&[&str]; 6] = [
+            &["-DFXAA_PRESET=0"],
+            &["-DFXAA_PRESET=1"],
+            &["-DFXAA_PRESET=2"],
+            &["-DFXAA_PRESET=3"],
+            &["-DFXAA_PRESET=4"],
+            &["-DFXAA_PRESET=5"],
+        ];
+        LEVELS.map(|defines| Self {
+            source: "/Engine/Private/FXAAShader.usf",
+            entry: "FxaaPS",
+            profile: "ps_6_0",
+            defines,
+        })
+    }
     /// Bind the TonemapCS kernel to the deferred scene resources.
     pub fn tonemap() -> Self {
         Self {

@@ -32,6 +32,7 @@ mod enhanced_input;
 mod latent;
 mod light;
 mod lumen_mesh_cards;
+mod mesh_simplify;
 mod movie_scene;
 mod reference_skeleton;
 mod render_graph;
@@ -347,6 +348,7 @@ fn stacked_geometry() {
 pub fn run() -> Result<(), String> {
     render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
     distance_field::run().map_err(|e| format!("Mesh distance field: {e}"))?;
+    mesh_simplify::run().map_err(|e| format!("Mesh simplification: {e}"))?;
     lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     audio_algorithms::run().map_err(|e| format!("Audio algorithms: {e}"))?;

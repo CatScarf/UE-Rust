@@ -61,6 +61,8 @@ members = [
     "Engine/Source/Runtime/Renderer",
     "Engine/Source/Developer/MeshBuilder",
     "Engine/Source/Developer/MeshUtilities",
+    "Engine/Source/Developer/MeshSimplifier",
+    "Engine/Source/Developer/NaniteUtilities",
     "Engine/Source/Developer/NaniteBuilder",
     "Engine/Source/Developer/TextureCompressor",
     "Engine/Source/Developer/ShaderCompilerCommon",
@@ -79,6 +81,7 @@ bumpalo = "3"
 slotmap = "1"
 crc32fast = "1"
 smallvec = "1"
+metis = "0.2.2"
 hashbrown = "0.15"
 parking_lot = "0.12"
 crossbeam-queue = "0.3"

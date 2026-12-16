@@ -1,0 +1,21 @@
+[package]
+name = "mesh-simplifier"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/MeshSimplify.rs"
+test = false
+doctest = false
+
+[dependencies]
+nanite-utilities = { path = "../NaniteUtilities" }
+ue-core = { path = "../../Runtime/Core" }
+hashbrown.workspace = true
+smallvec.workspace = true
+
+[lints]
+workspace = true

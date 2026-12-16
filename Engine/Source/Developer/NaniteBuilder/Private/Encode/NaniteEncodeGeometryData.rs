@@ -1,5 +1,11 @@
+#[path = "../Cluster.rs"]
+pub mod cluster;
+#[path = "../ClusterDAG.rs"]
+pub mod cluster_dag;
 #[path = "NaniteEncode.rs"]
 mod encode;
+#[path = "../GraphPartitioner.rs"]
+pub mod graph_partitioner;
 pub use encode::FPositionGrid;
 use rayon::prelude::*;
 

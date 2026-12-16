@@ -1,0 +1,15 @@
+[package]
+name = "nanite-utilities"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Public/MatrixUtil.rs"
+test = false
+doctest = false
+
+[lints]
+workspace = true

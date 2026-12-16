@@ -1,3 +1,9 @@
+#[path = "Deformable/ChaosDeformableSolver.rs"]
+pub mod chaos_deformable_solver;
+#[path = "NeohookeanModel.rs"]
+pub mod neohookean_model;
+#[path = "PBDTriangleMeshIntersections.rs"]
+pub mod pbd_triangle_mesh_intersections;
 use ue_core::transform::FVector;
 
 use crate::pbd_bending_constraints::FPBDBendingConstraints;

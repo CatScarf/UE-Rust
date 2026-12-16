@@ -74,6 +74,36 @@ impl FLocalPlanarSimplify {
         (developable, is_flat && developable, normal_a)
     }
 
+    /// Check manifold link condition so edge collapse never creates duplicate or non-manifold edges.
+    fn violates_link_condition(mesh: &FDynamicMesh3, eid: i32, remove_v: i32, keep_v: i32) -> bool {
+        let e = mesh.edges[eid as usize];
+        let expected_shared = if e.tri.b != INVALID_ID {
+            2usize
+        } else {
+            1usize
+        };
+        let mut nbr_remove = Vec::new();
+        for tid in FDynamicMeshQueries::get_vtx_triangles(mesh, remove_v) {
+            let tri = mesh.get_triangle(tid);
+            for v in [tri.a, tri.b, tri.c] {
+                if v != remove_v && v != keep_v && !nbr_remove.contains(&v) {
+                    nbr_remove.push(v);
+                }
+            }
+        }
+        let mut shared = 0usize;
+        for tid in FDynamicMeshQueries::get_vtx_triangles(mesh, keep_v) {
+            let tri = mesh.get_triangle(tid);
+            for v in [tri.a, tri.b, tri.c] {
+                if v != remove_v && v != keep_v && nbr_remove.contains(&v) {
+                    nbr_remove.retain(|&x| x != v);
+                    shared += 1;
+                }
+            }
+        }
+        shared != expected_shared
+    }
+
     /// Test whether collapsing `remove_v` onto `keep_v` would invert any remaining incident triangle.
     pub fn collapse_would_hurt_triangle_quality(
         mesh: &FDynamicMesh3,
@@ -119,7 +149,10 @@ impl FLocalPlanarSimplify {
             }
             let (developable, _, _) =
                 Self::is_developable_along_edge(mesh, eid, remove_v, self.dot_tolerance);
-            if !developable || Self::collapse_would_hurt_triangle_quality(mesh, remove_v, keep_v) {
+            if !developable
+                || Self::violates_link_condition(mesh, eid, remove_v, keep_v)
+                || Self::collapse_would_hurt_triangle_quality(mesh, remove_v, keep_v)
+            {
                 continue;
             }
             let incident = FDynamicMeshQueries::get_vtx_triangles(mesh, remove_v);
@@ -142,7 +175,7 @@ impl FLocalPlanarSimplify {
                 rebuilt.push((mapped, gid));
             }
             for &tid in &incident {
-                mesh.remove_triangle(tid, true);
+                mesh.remove_triangle(tid, false);
             }
             for (tri, gid) in rebuilt {
                 mesh.append_triangle(tri, gid);

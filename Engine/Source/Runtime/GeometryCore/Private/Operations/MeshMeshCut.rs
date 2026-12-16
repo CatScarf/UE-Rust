@@ -236,8 +236,8 @@ fn barycentric_clamped(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f
     if denom.abs() <= 1.0e-12 {
         return [1.0 / 3.0; 3];
     }
-    let v = ((d11 * d20 - d01 * d21) / denom).clamp(0.05, 0.9);
-    let w = ((d00 * d21 - d01 * d20) / denom).clamp(0.05, 0.9 - v);
+    let v = ((d11 * d20 - d01 * d21) / denom).clamp(0.05, 0.85);
+    let w = ((d00 * d21 - d01 * d20) / denom).clamp(0.05, (0.95 - v).max(0.05));
     let u = (1.0 - v - w).max(0.05);
     let sum = u + v + w;
     [u / sum, v / sum, w / sum]

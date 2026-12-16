@@ -1,3 +1,17 @@
+#[path = "../../Private/GeometryCollection/Facades/CollectionHierarchyFacade.rs"]
+pub mod collection_hierarchy_facade;
+#[path = "../../Private/GeometryCollection/Facades/CollectionTransformFacade.rs"]
+pub mod collection_transform_facade;
+#[path = "../../Private/Chaos/Levelset.rs"]
+pub mod levelset;
+#[path = "../../Private/Chaos/Collision/PBDCollisionSolver.rs"]
+pub mod pbd_collision_solver;
+#[path = "../../Private/Chaos/PBDRigidsEvolutionGBF.rs"]
+pub mod pbd_rigids_evolution_gbf;
+#[path = "../../Private/Chaos/Evolution/SolverBody.rs"]
+pub mod solver_body;
+#[path = "../../Private/Chaos/UniformGrid.rs"]
+pub mod uniform_grid;
 use ue_core::transform::{FQuat, FVector};
 
 use crate::collision_one_shot_manifolds::collide;

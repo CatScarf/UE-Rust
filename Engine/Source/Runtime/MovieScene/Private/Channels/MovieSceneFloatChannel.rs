@@ -387,17 +387,92 @@ use ue_core::archive::FArchive;
 mod double;
 pub use double::FMovieSceneDoubleChannel;
 
+/// Programmatic keyframe specification for constructing `FMovieSceneFloatChannel` curves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FMovieSceneFloatKeySpec {
+    pub frame: i32,
+    pub value: f64,
+    pub arrive_tangent: f32,
+    pub leave_tangent: f32,
+    pub arrive_weight: f32,
+    pub leave_weight: f32,
+    pub interpolation: u8,
+    pub weight_mode: u8,
+}
+
+impl FMovieSceneFloatKeySpec {
+    /// Construct a linear keyframe (`interpolation = 0`).
+    pub fn linear(frame: i32, value: f64) -> Self {
+        Self {
+            frame,
+            value,
+            arrive_tangent: 0.0,
+            leave_tangent: 0.0,
+            arrive_weight: 0.0,
+            leave_weight: 0.0,
+            interpolation: 0,
+            weight_mode: 0,
+        }
+    }
+
+    /// Construct a constant-hold keyframe (`interpolation = 1`).
+    pub fn constant(frame: i32, value: f64) -> Self {
+        Self {
+            interpolation: 1,
+            ..Self::linear(frame, value)
+        }
+    }
+
+    /// Construct an unweighted cubic Hermite keyframe (`interpolation = 2`).
+    pub fn cubic(frame: i32, value: f64, arrive_tangent: f32, leave_tangent: f32) -> Self {
+        Self {
+            frame,
+            value,
+            arrive_tangent,
+            leave_tangent,
+            arrive_weight: 0.0,
+            leave_weight: 0.0,
+            interpolation: 2,
+            weight_mode: 0,
+        }
+    }
+
+    /// Construct a weighted cubic Bezier keyframe (`weight_mode`: 1=arrive, 2=leave, 3=both).
+    pub fn weighted_cubic(
+        frame: i32,
+        value: f64,
+        arrive_tangent: f32,
+        leave_tangent: f32,
+        arrive_weight: f32,
+        leave_weight: f32,
+        weight_mode: u8,
+    ) -> Self {
+        Self {
+            frame,
+            value,
+            arrive_tangent,
+            leave_tangent,
+            arrive_weight,
+            leave_weight,
+            interpolation: 2,
+            weight_mode,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FMovieSceneFloatValue {
     value: f64,
     arrive: f32,
     leave: f32,
+    arrive_weight: f32,
+    leave_weight: f32,
     interpolation: u8,
     weight: u8,
 }
 
 impl FMovieSceneFloatValue {
-    /// Decode the little-endian value and tangent fields without casting archive memory.
+    /// Decode the little-endian value, tangents, and tangent weights without casting archive memory.
     fn read(ar: &mut FArchive<'_>, wide: bool) -> Result<Self, String> {
         let value = component(ar, "value", wide).map_err(|e| format!("Key value: {e}"))?;
         let arrive = number(ar, "arrive tangent").map_err(|e| format!("Key tangent: {e}"))?;
@@ -405,16 +480,28 @@ impl FMovieSceneFloatValue {
         let flags = ar
             .take(16)
             .map_err(|e| format!("Key weights and modes: {e}"))?;
+        let arrive_weight = f32::from_le_bytes([flags[0], flags[1], flags[2], flags[3]]);
+        let leave_weight = f32::from_le_bytes([flags[4], flags[5], flags[6], flags[7]]);
         Ok(Self {
             value,
             arrive,
             leave,
+            arrive_weight: if arrive_weight.is_finite() {
+                arrive_weight
+            } else {
+                0.0
+            },
+            leave_weight: if leave_weight.is_finite() {
+                leave_weight
+            } else {
+                0.0
+            },
             weight: flags[8],
             interpolation: flags[12],
         })
     }
 
-    /// Evaluate linear, constant or unweighted cubic interpolation between adjacent keys.
+    /// Evaluate linear, constant, unweighted cubic Hermite, or weighted cubic Bezier interpolation.
     fn between(self, next: Self, span: f64, t: f64) -> Result<f64, String> {
         let a = self.value;
         let b = next.value;
@@ -429,10 +516,83 @@ impl FMovieSceneFloatValue {
                     + b * t * t * (1. + 2. * u)
                     + t * u * (u * slope0 - t * slope1))
             }
-            2 => Err("Weighted cubic channel requires a weighted evaluator".into()),
+            2 => Ok(eval_weighted_cubic_bezier(self, next, span, t)),
             kind => Err(format!("Invalid curve interpolation {kind}")),
         }
     }
+}
+
+/// Evaluate 2D weighted cubic Bezier curve `(X(u), Y(u))` matching UE 6 `WeightedEvalForTwoKeys`.
+fn eval_weighted_cubic_bezier(
+    k0: FMovieSceneFloatValue,
+    k1: FMovieSceneFloatValue,
+    span: f64,
+    t_norm: f64,
+) -> f64 {
+    let one_third = span / 3.0;
+    let leave_slope = f64::from(k0.leave);
+    let arrive_slope = f64::from(k1.arrive);
+
+    let (dx0, dy0) = if (k0.weight & 2) != 0 {
+        let inv_hypot = 1.0 / (1.0 + leave_slope * leave_slope).sqrt();
+        let dx = (f64::from(k0.leave_weight) * inv_hypot).clamp(0.0, span);
+        (dx, dx * leave_slope)
+    } else {
+        (one_third, one_third * leave_slope)
+    };
+    let (dx1, dy1) = if (k1.weight & 1) != 0 {
+        let inv_hypot = 1.0 / (1.0 + arrive_slope * arrive_slope).sqrt();
+        let dx = (f64::from(k1.arrive_weight) * inv_hypot).clamp(0.0, span);
+        (dx, dx * arrive_slope)
+    } else {
+        (one_third, one_third * arrive_slope)
+    };
+
+    let x1 = dx0;
+    let x2 = span - dx1;
+    let target_x = (t_norm * span).clamp(0.0, span);
+
+    // Solve monotone cubic Bezier X(u) = target_x via guarded Newton-Raphson + bisection.
+    let eval_x = |u: f64| {
+        let mu = 1.0 - u;
+        3.0 * mu * mu * u * x1 + 3.0 * mu * u * u * x2 + u * u * u * span
+    };
+    let eval_dx = |u: f64| {
+        let mu = 1.0 - u;
+        3.0 * mu * mu * x1 + 6.0 * mu * u * (x2 - x1) + 3.0 * u * u * (span - x2)
+    };
+    let mut lo = 0.0;
+    let mut hi = 1.0;
+    let mut u = t_norm.clamp(0.0, 1.0);
+    for _ in 0..24 {
+        let err = eval_x(u) - target_x;
+        if err.abs() <= 1e-12 {
+            break;
+        }
+        if err < 0.0 {
+            lo = u;
+        } else {
+            hi = u;
+        }
+        let deriv = eval_dx(u);
+        let candidate = if deriv.abs() > 1e-12 {
+            u - err / deriv
+        } else {
+            0.5 * (lo + hi)
+        };
+        u = if candidate > lo && candidate < hi {
+            candidate
+        } else {
+            0.5 * (lo + hi)
+        };
+    }
+
+    let y0 = k0.value;
+    let y1 = y0 + dy0;
+    let y3 = k1.value;
+    let y2 = y3 - dy1;
+    let mu = 1.0 - u;
+    mu * mu * mu * y0 + 3.0 * mu * mu * u * y1 + 3.0 * mu * u * u * y2 + u * u * u * y3
 }
 
 /// Decode finite float values with the original bit pattern.
@@ -467,6 +627,46 @@ pub struct FMovieSceneFloatChannel {
 }
 
 impl FMovieSceneFloatChannel {
+    /// Construct a validated float channel programmatically from sorted key specifications.
+    pub fn from_keys(
+        keys: Vec<FMovieSceneFloatKeySpec>,
+        extrapolation: [u8; 2],
+    ) -> Result<Self, String> {
+        let mut times = Vec::with_capacity(keys.len());
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            if !key.value.is_finite()
+                || !key.arrive_tangent.is_finite()
+                || !key.leave_tangent.is_finite()
+            {
+                return Err(format!("Non-finite keyframe at frame {}", key.frame));
+            }
+            if times.last().is_some_and(|&last| key.frame <= last) {
+                return Err(format!(
+                    "Keys must be strictly increasing at frame {}",
+                    key.frame
+                ));
+            }
+            times.push(key.frame);
+            values.push(FMovieSceneFloatValue {
+                value: key.value,
+                arrive: key.arrive_tangent,
+                leave: key.leave_tangent,
+                arrive_weight: key.arrive_weight,
+                leave_weight: key.leave_weight,
+                interpolation: key.interpolation,
+                weight: key.weight_mode,
+            });
+        }
+        Ok(Self {
+            times,
+            values,
+            default: None,
+            extrapolation,
+            tick_resolution: [24_000, 1],
+        })
+    }
+
     /// Decode the versioned native float channel representation used by editor sequences.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
         Self::decode(bytes, false).map_err(|e| format!("Float channel: {e}"))
@@ -505,27 +705,32 @@ impl FMovieSceneFloatChannel {
             .count("key values")
             .map_err(|e| format!("Value count: {e}"))?;
         if stride != if wide { 32 } else { 28 } || n != count {
-            return Err(format!("Invalid values {n} x {stride} for {count} times"));
+            return Err(format!("Invalid value layout {n} x {stride}"));
         }
-        let mut values = Vec::with_capacity(n);
-        for i in 0..n {
+        let mut values = Vec::with_capacity(count);
+        for i in 0..count {
             values.push(
                 FMovieSceneFloatValue::read(&mut ar, wide)
-                    .map_err(|e| format!("Curve key {i}: {e}"))?,
+                    .map_err(|e| format!("Key {i} value: {e}"))?,
             );
         }
-        let value =
-            component(&mut ar, "channel default", wide).map_err(|e| format!("Default: {e}"))?;
-        let default = ar
-            .boolean()
-            .map_err(|e| format!("Default marker: {e}"))?
-            .then_some(value);
+        let default = if wide {
+            let v = component(&mut ar, "default", true).map_err(|e| format!("Default: {e}"))?;
+            ar.boolean()
+                .map_err(|e| format!("Has default: {e}"))?
+                .then_some(v)
+        } else {
+            let v = number(&mut ar, "default").map_err(|e| format!("Default: {e}"))?;
+            ar.boolean()
+                .map_err(|e| format!("Has default: {e}"))?
+                .then_some(f64::from(v))
+        };
         let numerator = ar
-            .i32("numerator")
-            .map_err(|e| format!("Channel rate: {e}"))?;
+            .i32("tick resolution numerator")
+            .map_err(|e| format!("Tick resolution numerator: {e}"))?;
         let denominator = ar
-            .i32("denominator")
-            .map_err(|e| format!("Channel rate: {e}"))?;
+            .i32("tick resolution denominator")
+            .map_err(|e| format!("Tick resolution denominator: {e}"))?;
         if ar.position != bytes.len() {
             ar.boolean().map_err(|e| format!("Curve visibility: {e}"))?;
         }

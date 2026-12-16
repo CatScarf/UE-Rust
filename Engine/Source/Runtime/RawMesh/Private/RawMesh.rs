@@ -4,6 +4,15 @@ use ue_core::archive::FArchive;
 pub struct FRawMeshBulkData;
 
 impl FRawMeshBulkData {
+    /// Advance past a preceding raw source model and its serialized identity.
+    pub fn skip<'a>(ar: &mut FArchive<'a>, bytes: &'a [u8], base: usize) -> Result<(), String> {
+        core_uobject::bulk::FByteBulkData::read(ar, bytes, base, 256 << 20)
+            .map_err(|e| format!("Skip raw mesh data: {e}"))?;
+        ar.guid().map_err(|e| format!("Read raw mesh GUID: {e}"))?;
+        ar.boolean()
+            .map_err(|e| format!("Read raw mesh hash flag: {e}"))?;
+        Ok(())
+    }
     /// Borrow raw model data directly and inflate compressed source models on demand.
     pub fn read<'a>(
         ar: &mut FArchive<'a>,
@@ -137,6 +146,14 @@ impl FRawMesh {
             let group = u32::from_le_bytes(groups[i]) as usize;
             if group >= out.materials.len().max(1) || corners.iter().any(|&v| v >= points.len()) {
                 return Err(format!("Invalid raw face {i}"));
+            }
+            if !colors.is_empty() {
+                // Raw FColor wedges are already sRGB, with BGRA bytes on little-endian archives.
+                let rgba = std::array::from_fn(|j| {
+                    let [b, g, r, a] = colors[3 * i + j];
+                    [r, g, b, a]
+                });
+                FMeshDescription::append_colors(&mut out.colors, i, rgba);
             }
             out.polygon_groups.push(group);
             out.triangles.push(corners);

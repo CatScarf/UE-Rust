@@ -29,6 +29,7 @@ fn scene_with_basis(
     for (name, y, color) in [("Near", 0., [0.25, 0.5, 1.]), ("Far", 100., [1., 0., 0.])] {
         world.spawn_box(name, [0., y, 0.], [120., 1., 120.]);
         let description = mesh::FMeshDescription {
+            colors: Vec::new(),
             positions: vec![[-60., y, -60.], [60., y, -60.], [0., y, 60.]],
             triangles: vec![[0, 1, 2]],
             normals: normals.into_iter().collect(),

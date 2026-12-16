@@ -206,6 +206,18 @@ impl<'a> Attribute<'a> {
         Ok(())
     }
 
+    /// Pack a linear vertex-instance color into the RGBA stream consumed by the vertex factory.
+    pub(super) fn color(&self, index: usize) -> Result<[u8; 4], String> {
+        let color = self
+            .vector::<4>(0, index)
+            .map_err(|e| format!("Vertex instance {index} color: {e}"))?;
+        if color == [1.; 4] {
+            return Ok([255; 4]);
+        }
+        let [b, g, r, a] = ue_core::color::FLinearColor(color).to_bgra();
+        Ok([r, g, b, a])
+    }
+
     /// Decode one vector at the requested row of a dense channel.
     fn vector_at<const N: usize>(
         &self,

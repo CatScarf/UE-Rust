@@ -371,6 +371,11 @@ impl FMaterialInstanceEditor {
                         format!("Static switch    {v}")
                     }
                 }
+                Value::StaticComponentMask(mask) => ['R', 'G', 'B', 'A']
+                    .into_iter()
+                    .zip(mask)
+                    .filter_map(|(channel, &selected)| selected.then_some(channel))
+                    .collect(),
                 Value::TextureExport { object, .. } => object.clone(),
                 Value::Texture(path) => path.as_deref().unwrap_or("None").to_owned(),
             };

@@ -18,6 +18,7 @@ fn scene(roughness: f32) -> Result<UWorld, String> {
     ] {
         let [[x0, y0], [x1, y1]] = edge;
         let quad = mesh::FMeshDescription {
+            colors: Vec::new(),
             positions: vec![[x0, y0, -48.], [x1, y1, -48.], [x1, y1, 48.], [x0, y0, 48.]],
             triangles: vec![[0, 1, 2], [0, 2, 3]],
             normals: vec![],

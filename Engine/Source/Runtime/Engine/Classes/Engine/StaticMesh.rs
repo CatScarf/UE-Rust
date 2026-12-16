@@ -14,7 +14,7 @@ impl FStaticMaterial {
         let asset = package
             .exports
             .iter()
-            .find(|e| e.asset)
+            .find(|e| e.asset && e.outer == 0 && package.object(e.class) == Ok("StaticMesh"))
             .ok_or("Missing mesh asset")?;
         let fields = FPropertyTag::read(bytes, package, asset)
             .map_err(|e| format!("Static mesh tags failed: {e}"))?;
@@ -22,7 +22,11 @@ impl FStaticMaterial {
             return Ok(Vec::new());
         };
         let items = array
-            .structures(&package.names, package.summary.ue5, "StaticMaterial")
+            .structures(
+                &package.names,
+                package.summary.property_version(),
+                "StaticMaterial",
+            )
             .map_err(|e| format!("Static material list failed: {e}"))?;
         let mut slots = Vec::new();
         for props in items {

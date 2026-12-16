@@ -316,6 +316,9 @@ impl FActorMesh {
         if !custom.len().is_multiple_of(instances.len()) || custom.iter().any(|v| !v.is_finite()) {
             return Err(format!("Invalid custom float stream for {name}"));
         }
+        if !source.colors.is_empty() && source.colors.len() != source.triangles.len() {
+            return Err(format!("Invalid vertex color stream for {name}"));
+        }
         let width = custom.len() / instances.len();
         let mut groups = BTreeMap::new();
         let faces = instances
@@ -369,6 +372,12 @@ impl FActorMesh {
                 count,
             );
             Self::channel(&mut self.mesh.uv0, &source.uv0, prior, count);
+            if !source.colors.is_empty() {
+                self.mesh.colors.resize(prior, [[255; 4]; 3]);
+                self.mesh.colors.extend_from_slice(&source.colors);
+            } else if !self.mesh.colors.is_empty() {
+                self.mesh.colors.resize(prior + count, [[255; 4]; 3]);
+            }
             let streams = &mut self.mesh.extra_uvs;
             streams.resize_with(streams.len().max(source.extra_uvs.len()), Vec::new);
             for (index, stream) in streams.iter_mut().enumerate() {

@@ -66,7 +66,7 @@ impl FMaterialProgram {
 
 impl FMaterialCompiler<'_> {
     /// Resolve the shading model on the material owner independently of editor-only graph data.
-    pub(super) fn uses_subsurface(scope: &Scope<'_>) -> Result<bool, String> {
+    pub(super) fn shading_model(scope: &Scope<'_>) -> Result<Option<String>, String> {
         let asset = scope
             .package
             .exports
@@ -80,17 +80,14 @@ impl FMaterialCompiler<'_> {
             .rev()
             .find(|t| matches!(t.name.as_str(), "ShadingModel" | "LightingModel"))
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let name = scope
             .package
             .names
             .resolve(&mut FArchive::new(tag.data))
             .map_err(|e| format!("Shading model name: {e}"))?;
-        Ok(matches!(
-            name.rsplit("::").next(),
-            Some("MSM_Subsurface" | "MLM_Subsurface")
-        ))
+        Ok(Some(name))
     }
 
     /// Connect only the optical properties consumed by the selected blend policy.

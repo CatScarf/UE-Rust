@@ -7,6 +7,7 @@ fn scene() -> Result<UWorld, String> {
     let mut world = UWorld::default();
     world.spawn_box("Two materials", [0.; 3], [120., 1., 120.]);
     let description = mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![
             [-60., 0., -60.],
             [0., 0., -60.],

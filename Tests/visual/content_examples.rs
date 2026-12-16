@@ -69,24 +69,43 @@ fn display_parameters(world: &UWorld) -> Result<(), String> {
     Ok(())
 }
 
-/// Load the requested example directly for isolated event playback.
-pub(super) fn focused(map: &std::path::Path) -> Result<(), String> {
-    let path = match map.file_name().and_then(|s| s.to_str()) {
-        Some("ExampleProjectWelcome.umap") => WELCOME,
-        Some("Blueprint_Input_Examples.umap") => landscape::MAP,
-        Some("Blueprint_EnhancedInput.umap") => enhanced::MAP,
-        Some("Blueprint_ProceduralMesh.umap") => procedural::MAP,
-        Some("Blueprint_Mouse_Interaction.umap") => mouse::MAP,
-        Some("Blueprint_Advanced.umap") => advanced::MAP,
-        Some("Blueprint_Communication.umap") => communication::MAP,
-        Some("Blueprint_Overview.umap") => overview::MAP,
-        Some("Blueprint_Splines.umap") => splines::MAP,
-        _ => return Err(format!("Unknown example {}", map.display())),
-    };
+/// Identify loose example maps without confusing ordinary project or fixture inputs.
+pub(super) fn is_example_map(map: &Path) -> bool {
+    map.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("umap"))
+        && map
+            .ancestors()
+            .find(|parent| parent.file_name().is_some_and(|name| name == "Content"))
+            .is_some_and(|content| {
+                map.starts_with(content.join("Maps"))
+                    && content.join("Maps/ExampleProjectWelcome.umap").is_file()
+            })
+}
+
+/// Derive the package from the mounted content root so sublevels retain their directory names.
+pub(super) fn focused(map: &Path) -> Result<(), String> {
     let content = map
         .ancestors()
         .find(|parent| parent.file_name().is_some_and(|name| name == "Content"))
         .ok_or("Missing map content directory")?;
+    let relative = map
+        .strip_prefix(content)
+        .map_err(|e| format!("Resolve example mount: {e}"))?
+        .with_extension("");
+    if relative
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!("Invalid game package {}", relative.display()));
+    }
+    let package = format!(
+        "/Game/{}",
+        relative
+            .to_str()
+            .ok_or("Non-Unicode package name")?
+            .replace('\\', "/")
+    );
+    let path = package.as_str();
     let folder = content.parent().ok_or("Missing project directory")?;
     let mut project = None;
     for entry in std::fs::read_dir(folder).map_err(|e| format!("List example project: {e}"))? {

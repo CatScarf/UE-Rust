@@ -151,6 +151,18 @@ impl FResidentSpan {
 }
 
 impl FD3D12Buffer {
+    /// Transfer only the immutable layout and keep the old device allocation alive until retirement.
+    pub(super) fn inherit_scene(&mut self, old: Self) {
+        let Some(last) = old.spans.last() else { return };
+        self.previous = Some(super::FResidentTransfer {
+            source: old.device,
+            bytes: last.destination.end,
+        });
+        self.spans = old.spans;
+        self.shadow = old.shadow;
+        self.resident = true;
+    }
+
     /// Build changed destination ranges while preserving the order of the shader's source blocks.
     pub(super) fn write_scene(
         &mut self,
@@ -158,6 +170,9 @@ impl FD3D12Buffer {
         layout: &FRHISceneLayout<'_>,
     ) -> Result<bool, String> {
         self.dirty.clear();
+        if !self.resident {
+            self.previous = None;
+        }
         let mut spans = Vec::with_capacity(layout.parts().len());
         let mut writes = Vec::new();
         let mut offset = 0;
@@ -167,7 +182,7 @@ impl FD3D12Buffer {
             let old = self
                 .spans
                 .get(index)
-                .filter(|s| self.resident && s.destination == next.destination);
+                .filter(|s| self.resident && s.destination.start == next.destination.start);
             if let Some(FResidentSpan {
                 source: FSource::Header(range),
                 ..
@@ -193,7 +208,15 @@ impl FD3D12Buffer {
         if offset != layout.byte_count() || offset > self.capacity {
             return Err(format!("Invalid scene end {offset}"));
         }
-        let unchanged = writes.is_empty() && self.spans.len() == spans.len() && self.resident;
+        let unchanged = self.previous.is_none()
+            && writes.is_empty()
+            && self.spans.len() == spans.len()
+            && self.resident
+            && self
+                .spans
+                .iter()
+                .zip(&spans)
+                .all(|(old, new)| old.destination == new.destination);
         if !writes.is_empty() {
             self.resident = false;
             FD3D12DynamicRHI::upload_regions(&self.upload, &writes)

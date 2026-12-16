@@ -112,8 +112,8 @@ impl FEditorBulkData {
         {
             return Err("Texture source data stripped".into());
         }
-        let meta = Self::read_location(&mut ar, texture)
-            .map_err(|e| format!("Editor record failed: {e}"))?;
+        let meta =
+            Self::read_location(&mut ar, true).map_err(|e| format!("Editor record failed: {e}"))?;
         if !texture {
             ar.guid().map_err(|e| format!("Mesh GUID failed: {e}"))?;
             ar.boolean()
@@ -123,6 +123,60 @@ impl FEditorBulkData {
             }
         }
         Ok(meta)
+    }
+
+    /// Resolve one per-LOD mesh wrapper by identity, retaining offsets for pre-trailer versions.
+    pub fn mesh_payload<'a>(
+        bytes: &'a [u8],
+        package: &FPackage,
+        item: &FObjectExport,
+    ) -> Result<Option<FCompressedBuffer<'a>>, String> {
+        let class = package
+            .object(item.class)
+            .map_err(|e| format!("Read mesh wrapper class: {e}"))?;
+        if class != "StaticMeshDescriptionBulkData" {
+            return Err(format!("Expected a mesh description instead of {class}"));
+        }
+        let meta = Self::export(bytes, package, item, false)
+            .map_err(|e| format!("Mesh metadata {}: {e}", item.name))?;
+        if meta.raw_size == 0 {
+            return Ok(None);
+        }
+        let buffer = if let Some(table) =
+            FPackageTrailer::lookup(bytes).map_err(|e| format!("Mesh trailer: {e}"))?
+        {
+            table
+                .load_local_payload(&meta.content_id)
+                .map_err(|e| format!("Mesh payload {}: {e}", item.name))?
+        } else {
+            if meta.offset
+                < Self::payload_start(package).map_err(|e| format!("Mesh exports: {e}"))?
+            {
+                return Err(format!("{} payload overlaps exports", item.name));
+            }
+            let body = bytes
+                .strip_suffix(&0x9e2a83c1u32.to_le_bytes())
+                .ok_or("No package end marker")?;
+            meta.buffer(body)
+                .map_err(|e| format!("Legacy mesh description {}: {e}", item.name))?
+        };
+        if meta.raw_size != buffer.raw_size {
+            return Err(format!("Mesh payload size mismatch for {}", item.name));
+        }
+        Ok(Some(buffer))
+    }
+
+    /// Find the first legal byte for a legacy out-of-line payload.
+    fn payload_start(package: &FPackage) -> Result<usize, String> {
+        let mut first = package.summary.header;
+        for item in &package.exports {
+            let end = item
+                .offset
+                .checked_add(item.size)
+                .ok_or("Export end overflow")?;
+            first = first.max(usize::try_from(end).map_err(|e| format!("Export end failed: {e}"))?);
+        }
+        Ok(first)
     }
 
     /// Select a texture by its serialized content identifier when several pages share a package.
@@ -171,14 +225,8 @@ impl FEditorBulkData {
             ));
         }
         let body = &bytes[..bytes.len() - 4];
-        let mut first = package.summary.header;
-        for item in &package.exports {
-            let end = item
-                .offset
-                .checked_add(item.size)
-                .ok_or("Export end overflow")?;
-            first = first.max(usize::try_from(end).map_err(|e| format!("Export end failed: {e}"))?);
-        }
+        let first =
+            Self::payload_start(package).map_err(|e| format!("Find editor payload range: {e}"))?;
         let mut result = Vec::new();
         for item in &package.exports {
             let class = package

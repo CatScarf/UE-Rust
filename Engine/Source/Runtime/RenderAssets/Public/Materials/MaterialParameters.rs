@@ -90,6 +90,7 @@ pub enum FMaterialParameterValue {
     Texture(Option<String>),
     TextureExport { index: i32, object: String },
     StaticSwitch(bool),
+    StaticComponentMask([bool; 4]),
 }
 
 impl FMaterialParameterValue {

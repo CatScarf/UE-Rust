@@ -324,17 +324,19 @@ impl FExpressionInput {
         }
         let fields = FPropertyTag::read(bytes, package, export)
             .map_err(|e| format!("Parameter node failed: {e}"))?;
-        let prop = fields
+        let name = fields
             .iter()
             .find(|f| f.name == "ParameterName")
-            .ok_or("Missing parameter name")?;
-        let name = package
-            .names
-            .resolve(&mut FArchive::new(prop.data))
+            .map(|prop| package.names.resolve(&mut FArchive::new(prop.data)))
+            .transpose()
             .map_err(|e| format!("Parameter lookup failed: {e}"))?;
-        if let Some(value) = UMaterialInstance::resolve(instances, &name, vector) {
+        if let Some(value) = name
+            .as_deref()
+            .and_then(|key| UMaterialInstance::resolve(instances, key, vector))
+        {
             return Ok(Some(select(value.clone())));
         }
+        let name = name.as_deref().unwrap_or("None");
         let default = fields.iter().find(|f| f.name == "DefaultValue");
         let value = match (vector, default) {
             (true, Some(v)) => Value::Vector(

@@ -347,6 +347,8 @@ pub fn graph() {
         "ScalarMaterialInput",
         "Specular",
         "Parent",
+        "StaticComponentMaskParameters",
+        "StaticComponentMaskParameter",
     ];
     let empty = Table {
         count: 0,
@@ -509,6 +511,15 @@ pub fn graph() {
         switches.extend([0; 8]);
     }
     let mut runtime = tag(19, &[(10, 1), (4, 1), (20, 0)], &switches);
+    let mut mask = 1i32.to_le_bytes().to_vec();
+    mask.extend(tag(12, &[(4, 1), (13, 0)], &info));
+    for key in [22, 32, 25] {
+        let mut flag = tag(key, &[(21, 0)], &[]);
+        flag[24] = 16;
+        mask.extend(flag);
+    }
+    mask.extend([0; 8]);
+    runtime.extend(tag(48, &[(10, 1), (4, 1), (49, 0)], &mask));
     runtime.extend([0; 8]);
     data.extend(tag(17, &[(4, 1), (18, 0)], &runtime));
     data.extend([0; 8]);
@@ -530,7 +541,11 @@ pub fn graph() {
     };
     assert_eq!(decoded.parameters[0].info.name, "Paint");
     assert_eq!(decoded.parameters[0].value, Value::Scalar(0.875));
-    assert_eq!(decoded.parameters.len(), 2);
+    assert_eq!(decoded.parameters.len(), 3);
+    assert_eq!(
+        UMaterialInstance::component_mask(std::slice::from_ref(&decoded), "paint"),
+        Some([true, false, true, false])
+    );
     assert_eq!(decoded.parameters[1].value, Value::StaticSwitch(false));
     let instance_exports = std::mem::replace(&mut package.exports, graph_exports);
     bytes[output] = 0;

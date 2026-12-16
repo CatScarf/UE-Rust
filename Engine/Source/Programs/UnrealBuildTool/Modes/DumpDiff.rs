@@ -2150,14 +2150,27 @@ impl Surface {
 
     /// Map pixel centers to a shared view when the primary and full-resolution targets differ.
     fn sample(&self, x: usize, y: usize, size: [usize; 2]) -> Outcome<[f32; 4]> {
+        self.sample_covered(x, y, size)
+            .map_err(|e| format!("Read required {} sample: {e}", self.format))?
+            .ok_or_else(|| format!("Unwritten {} sample at {x},{y}", self.format))
+    }
+
+    /// Keep unwritten texels distinct from valid samples in normalized and HDR formats.
+    fn sample_covered(&self, x: usize, y: usize, size: [usize; 2]) -> Outcome<Option<[f32; 4]>> {
         let sx = (2 * x + 1) * self.active[0] / (2 * size[0]);
         let sy = (2 * y + 1) * self.active[1] / (2 * size[1]);
         let index = sy * self.width + sx;
-        if self.valid_trace.as_ref().is_some_and(|mask| !mask[index]) {
-            return Ok([65024., 65024., 64512., 0.]);
+        if let Some(mask) = &self.valid_trace {
+            let written = mask
+                .get(index)
+                .ok_or_else(|| format!("Missing coverage at {sx},{sy}"))?;
+            if !written {
+                return Ok(None);
+            }
         }
         let start = index * self.stride;
         dump_gpu::pixel(&self.format, &self.bytes[start..])
+            .map(Some)
             .ok_or_else(|| format!("Invalid {} pixel at {sx},{sy}", self.format))
     }
 }
@@ -2296,21 +2309,18 @@ fn measure(
     };
     for y in 0..h {
         for x in 0..w {
-            if card_capture
-                && [left, right].iter().any(|s| {
-                    s.valid_trace
-                        .as_ref()
-                        .is_some_and(|mask| !mask[y * s.width + x])
-                })
-            {
+            let Some(a) = left
+                .sample_covered(x, y, [w, h])
+                .map_err(|e| format!("Reference: {e}"))?
+            else {
                 continue;
-            }
-            let a = left
-                .sample(x, y, [w, h])
-                .map_err(|e| format!("Reference: {e}"))?;
-            let b = right
-                .sample(x, y, [w, h])
-                .map_err(|e| format!("Candidate: {e}"))?;
+            };
+            let Some(b) = right
+                .sample_covered(x, y, [w, h])
+                .map_err(|e| format!("Candidate: {e}"))?
+            else {
+                continue;
+            };
             if reflection && (!valid(left, a) || !valid(right, b)) {
                 continue;
             }

@@ -18,6 +18,7 @@ fn plane(side: usize) -> mesh::FMeshDescription {
         }
     }
     mesh::FMeshDescription {
+        colors: Vec::new(),
         positions,
         triangles,
         normals: vec![],

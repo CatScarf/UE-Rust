@@ -65,6 +65,7 @@ pub struct FMeshDescription {
     pub positions: Vec<[f32; 3]>,
     pub triangles: Vec<[usize; 3]>,
     pub normals: Vec<[[f32; 3]; 3]>,
+    pub colors: Vec<[[u8; 4]; 3]>,
     pub tangents: Vec<[[f32; 4]; 3]>,
     pub extra_uvs: Vec<Vec<[[f32; 2]; 3]>>,
     pub uv0: Vec<[[f32; 2]; 3]>,
@@ -73,6 +74,18 @@ pub struct FMeshDescription {
 }
 
 impl FMeshDescription {
+    /// Keep the default white stream implicit until the first painted corner is encountered.
+    pub fn append_colors(stream: &mut Vec<[[u8; 4]; 3]>, face: usize, rgba: [[u8; 4]; 3]) {
+        const WHITE: [[u8; 4]; 3] = [[255; 4]; 3];
+        if stream.is_empty() {
+            if rgba == WHITE {
+                return;
+            }
+            stream.resize(face, WHITE);
+        }
+        stream.push(rgba);
+    }
+
     /// Read modern dense element maps and resolve vertex instances to indexed triangles.
     pub fn read(raw: &[u8], fortnite_main: Option<i32>) -> Result<Self, String> {
         Self::read_with_edges(raw, fortnite_main, None)
@@ -147,6 +160,7 @@ impl FMeshDescription {
         let vertex = instances
             .field("VertexIndex")
             .map_err(|e| format!("Vertex references failed: {e}"))?;
+        let color = instances.attrs.get("Color").filter(|a| a.first.is_some());
         let normal = instances.attrs.get("Normal").filter(|a| a.first.is_some());
         let tangent = instances
             .attrs
@@ -181,6 +195,7 @@ impl FMeshDescription {
                     .map_err(|e| format!("Position {i} failed: {e}"))?,
             );
         }
+        let mut colors = Vec::new();
         let mut triangles = Vec::new();
         let mut normals = Vec::new();
         let mut tangents = Vec::new();
@@ -191,6 +206,7 @@ impl FMeshDescription {
                 .row::<12>(4, 3, i)
                 .map_err(|e| format!("Triangle {i} failed: {e}"))?;
             let mut indices = [0; 3];
+            let mut rgba = [[255; 4]; 3];
             let mut directions = [[0.; 3]; 3];
             let mut basis = [[0.; 4]; 3];
             let mut instances = [0; 3];
@@ -203,6 +219,11 @@ impl FMeshDescription {
                 indices[j] = u32::from_le_bytes(value) as usize;
                 if indices[j] >= positions.len() {
                     return Err(format!("Triangle {i} references a missing vertex"));
+                }
+                if let Some(channel) = color {
+                    rgba[j] = channel
+                        .color(index)
+                        .map_err(|e| format!("Triangle {i} corner {j}: {e}"))?;
                 }
                 if let Some(channel) = normal {
                     directions[j] = channel
@@ -235,6 +256,7 @@ impl FMeshDescription {
                 ));
             }
             polygon_groups.push(index);
+            Self::append_colors(&mut colors, triangles.len(), rgba);
             triangles.push(indices);
             if tangent.is_some() {
                 tangents.push(basis);
@@ -266,6 +288,7 @@ impl FMeshDescription {
             polygon_groups,
             positions,
             triangles,
+            colors,
             normals,
             tangents,
             uv0,

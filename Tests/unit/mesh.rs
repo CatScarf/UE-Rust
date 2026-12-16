@@ -36,10 +36,62 @@ pub(super) fn package() -> Vec<u8> {
     bytes
 }
 
+/// Exercise shared access, per-payload access and filtered trailer entries with the same bytes.
+fn trailer_versions(file: &[u8]) {
+    use core_uobject::trailer::EPayloadAccessMode;
+    for version in 0u32..=2 {
+        let mut bytes = file[..24].to_vec();
+        bytes[8..12].copy_from_slice(&version.to_le_bytes());
+        if version == 0 {
+            bytes.push(0);
+        }
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend([9; 20]);
+        bytes.extend(u64::MAX.to_le_bytes());
+        bytes.extend(u64::MAX.to_le_bytes());
+        bytes.extend(128u64.to_le_bytes());
+        if version == 2 {
+            bytes.extend([0; 4]);
+        }
+        if version != 0 {
+            bytes.push(2);
+        }
+        bytes.extend(&file[28..72]);
+        if version == 2 {
+            bytes.extend([0, 0, 16, 0]);
+        }
+        if version != 0 {
+            bytes.push(0);
+        }
+        let head = bytes.len() as u32;
+        bytes[12..16].copy_from_slice(&head.to_le_bytes());
+        bytes.extend(&file[77..]);
+        let len = bytes.len();
+        bytes[len - 12..len - 4].copy_from_slice(&(len as u64).to_le_bytes());
+        let Ok(Some(table)) = FPackageTrailer::lookup(&bytes) else {
+            panic!("Invalid version {version} table");
+        };
+        assert_eq!(
+            table.entries[0].access_mode,
+            EPayloadAccessMode::Virtualized
+        );
+        assert_eq!(
+            table.entries[1].filter_flags,
+            if version == 2 { 16 } else { 0 }
+        );
+        assert!(table.load_local_payload(&[9; 20]).is_err());
+        let Ok(source) = table.load_local_payload(&table.entries[1].identifier) else {
+            panic!("Missing local LOD payload");
+        };
+        assert_eq!(source.decompress(64), Ok(b"abcdefgh".repeat(8)));
+    }
+}
+
 /// Check the CRC independently, enforce the output cap and detect malformed packet data.
 pub fn compressed() {
     assert_eq!(FCompressedBuffer::header_crc(b"123456789"), 0xcbf43926);
     let mut file = package();
+    trailer_versions(&file);
     let Ok(entries) = FPackageTrailer::local_payloads(&file) else {
         panic!("Valid trailer rejected")
     };
@@ -120,7 +172,13 @@ pub fn description() {
         &[1, 2, 0],
     );
     let count_offset = instance_start + 4 + "VertexInstances".len() + 1 + 5 * 4;
-    data[count_offset] = 2;
+    data[count_offset] = 3;
+    key(&mut data, "Color");
+    key_fields(&mut data, &[0, 1, 3, 1, 1, 16, 3]);
+    for value in [1f32, 0., 0., 1., 0., 0.5, 1., 0.5, 1., 1., 1., 1.] {
+        data.extend(value.to_le_bytes());
+    }
+    data.extend([0; 20]);
     key(&mut data, "Normal");
     key_fields(&mut data, &[1, 1, 3, 1, 1, 12, 3]);
     for f in [1_f32, 0., 0., 1., 1., 0., 0., 0., 1.] {
@@ -161,6 +219,10 @@ pub fn description() {
     else {
         panic!("Invalid normal transform")
     };
+    assert_eq!(
+        instance.vertex_colors(0),
+        [[0, 188, 255, 128], [255, 0, 0, 255], [255; 4]]
+    );
     let n = instance.normals()[0][0];
     assert!((n[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
     assert_eq!(n[1], n[0]);

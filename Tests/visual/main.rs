@@ -73,22 +73,7 @@ fn retained_window() -> Result<(), String> {
 fn main() -> Result<(), String> {
     if let Some(path) = std::env::args_os().nth(1) {
         let project = std::path::Path::new(&path);
-        if project.file_name().is_some_and(|name| {
-            matches!(
-                name.to_str(),
-                Some(
-                    "ExampleProjectWelcome.umap"
-                        | "Blueprint_Input_Examples.umap"
-                        | "Blueprint_EnhancedInput.umap"
-                        | "Blueprint_ProceduralMesh.umap"
-                        | "Blueprint_Mouse_Interaction.umap"
-                        | "Blueprint_Advanced.umap"
-                        | "Blueprint_Overview.umap"
-                        | "Blueprint_Splines.umap"
-                        | "Blueprint_Communication.umap"
-                )
-            )
-        }) {
+        if content_examples::is_example_map(project) {
             return content_examples::focused(project).map_err(|e| format!("Example map: {e}"));
         }
         if content_examples::matches_project(project)
@@ -1203,6 +1188,7 @@ fn compare_grid(
     use ue_engine::mesh;
     world.spawn_box("Grid probe", [50., 0., 50.], [202., 1., 202.]);
     let triangle = mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![[-51., 0., -51.], [151., 0., -51.], [-51., 0., 151.]],
         triangles: vec![[0, 1, 2]],
         normals: vec![],
@@ -1559,6 +1545,7 @@ fn staged_scene(
     {
         use ue_engine::mesh;
         let mut triangle = mesh::FMeshDescription {
+            colors: Vec::new(),
             positions: vec![[-300., 0., -300.], [300., 0., -300.], [0., 0., 300.]],
             triangles: vec![[0, 1, 2]],
             normals: Vec::new(),
@@ -1717,6 +1704,7 @@ fn staged_scene(
     {
         use ue_engine::mesh;
         let mut geometry = mesh::FMeshDescription {
+            colors: Vec::new(),
             positions: vec![
                 [-300., 0., -300.],
                 [300., 0., -300.],

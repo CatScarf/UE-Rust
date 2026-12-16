@@ -9,6 +9,8 @@ mod particle;
 #[path = "../Private/Materials/MaterialExpressionDynamicParameter.rs"]
 mod particle_program;
 pub use particle_program::FParticleMaterialProgram;
+#[path = "../Private/Materials/MaterialBuildEngineFixups.rs"]
+mod fixups;
 #[path = "../Private/Materials/HLSLMaterialTranslator.rs"]
 mod translator;
 pub use translator::FHLSLMaterialTranslator;
@@ -590,9 +592,10 @@ impl<'a> FMaterialCompiler<'a> {
             package,
             args: BTreeMap::new(),
         };
-        let mut color = None;
-        let subsurface =
-            Self::uses_subsurface(&scope).map_err(|e| format!("Shading model: {e}"))?;
+        let model = Self::shading_model(&scope).map_err(|e| format!("Shading model: {e}"))?;
+        let shading = model.as_deref().and_then(|s| s.rsplit("::").next());
+        let unlit = matches!(shading, Some("MSM_Unlit" | "MLM_Unlit"));
+        let subsurface = matches!(shading, Some("MSM_Subsurface" | "MLM_Subsurface"));
         if subsurface {
             let default = compiler
                 .push(0, [1.; 3])
@@ -615,8 +618,17 @@ impl<'a> FMaterialCompiler<'a> {
                 .finish(None)
                 .map_err(|e| format!("Link layer shader: {e}"));
         }
+        let mut color = compiler
+            .backwards_compatibility_input_conversion(&scope, &fields, unlit)
+            .map_err(|e| format!("Convert legacy inputs: {e}"))?;
+        let converted = color.is_some();
         for field in fields {
             let key = field.name.as_str();
+            if matches!(key, "DiffuseColor" | "SpecularColor")
+                || (converted && matches!(key, "BaseColor" | "Specular" | "Metallic"))
+            {
+                continue;
+            }
             if compiler
                 .optical_input(&scope, &field)
                 .map_err(|e| format!("Material optics: {e}"))?
@@ -1100,6 +1112,28 @@ impl<'a> FMaterialCompiler<'a> {
             .ok_or_else(|| format!("Missing {key}"))
     }
 
+    /// Follow material function redirectors without losing the caller's endpoint identities.
+    fn load_function(&self, path: &str) -> Result<(Vec<u8>, FPackage), String> {
+        let mut current = path.to_owned();
+        let mut visited = std::collections::BTreeSet::new();
+        loop {
+            if !visited.insert(current.clone()) {
+                return Err(format!("Circular function redirect to {current}"));
+            }
+            let bytes = self
+                .load(&current)
+                .map_err(|e| format!("Read function {current}: {e}"))?;
+            let package =
+                FPackage::read(&bytes).map_err(|e| format!("Read {current} header: {e}"))?;
+            match core_uobject::redirector::UObjectRedirector::destination(&bytes, &package)
+                .map_err(|e| format!("Read {current} redirect: {e}"))?
+            {
+                Some(dest) => current = dest.to_owned(),
+                None => return Ok((bytes, package)),
+            }
+        }
+    }
+
     /// Inline the requested output after binding caller pins to callee GUIDs.
     fn call<T>(
         &mut self,
@@ -1125,16 +1159,19 @@ impl<'a> FMaterialCompiler<'a> {
             .ok_or_else(|| format!("Missing output {output} on {path}"))?;
         let id = Self::guid(target, "ExpressionOutputId")
             .map_err(|e| format!("Output identity failed: {e}"))?;
-        let bytes = self
-            .load(path)
+        let (bytes, func) = self
+            .load_function(path)
             .map_err(|e| format!("Function {path} failed: {e}"))?;
-        let func = FPackage::read(&bytes).map_err(|e| format!("{path} header failed: {e}"))?;
         let attribute_inputs = Self::attribute_inputs(&bytes, &func)
             .map_err(|e| format!("Function {path} input types: {e}"))?;
         let mut args = BTreeMap::new();
-        for row in ports("FunctionInputs", "FunctionExpressionInput")
-            .map_err(|e| format!("Inputs failed: {e}"))?
-        {
+        let inputs = if fields.iter().any(|f| f.name == "FunctionInputs") {
+            ports("FunctionInputs", "FunctionExpressionInput")
+                .map_err(|e| format!("Inputs failed: {e}"))?
+        } else {
+            Vec::new()
+        };
+        for row in inputs {
             let key = Self::guid(&row, "ExpressionInputId")
                 .map_err(|e| format!("Input identity failed: {e}"))?;
             let pin = Self::pin(package, &row, "Input")
@@ -1216,12 +1253,76 @@ impl<'a> FMaterialCompiler<'a> {
         Ok(index)
     }
 
-    /// Expand a static planar rotation into derivative-preserving vector arithmetic.
-    fn rotate_uv(&mut self, uv: usize, [x, y]: [f32; 2], angle: f32) -> Result<usize, String> {
-        if angle == 0. {
+    /// Lower component masks to the original expression's alpha output or an RGB swizzle.
+    fn component_mask(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        mask: [bool; 4],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let mut pin =
+            Self::pin(scope.package, tags, "Input").map_err(|e| format!("Mask source: {e}"))?;
+        if mask[3] {
+            if mask[..3].contains(&true) || pin.expression <= 0 || pin.output != 0 {
+                return Err(format!("Unsupported four-channel swizzle {mask:?}"));
+            }
+            let source = scope
+                .package
+                .exports
+                .get(pin.expression as usize - 1)
+                .ok_or("Missing mask source")?;
+            let class = scope
+                .package
+                .object(source.class)
+                .map_err(|e| format!("Read mask source class: {e}"))?;
+            match class {
+                "MaterialExpressionConstant4Vector" => pin.mask = [1, 0, 0, 0, 1],
+                "MaterialExpressionTextureSample"
+                | "MaterialExpressionTextureSampleParameter2D"
+                | "MaterialExpressionVectorParameter"
+                | "MaterialExpressionVertexColor"
+                | "MaterialExpressionParticleColor" => {
+                    pin.output = 4;
+                    pin.mask = [1, 0, 0, 0, 1];
+                }
+                _ => return Err(format!("Missing alpha output on {class}")),
+            }
+            return self
+                .emit(scope, pin, depth)
+                .map_err(|e| format!("Emit alpha: {e}"));
+        }
+        let mut selected = (0..3).filter(|&i| mask[i]);
+        let first = selected.next().ok_or("No channels selected")?;
+        let second = selected.next().unwrap_or(first);
+        let source = self
+            .emit(scope, pin, depth)
+            .map_err(|e| format!("Emit mask input: {e}"))?;
+        if selected.next().is_some() {
+            return Ok(source);
+        }
+        self.push(3, [source as f32, first as f32, second as f32])
+            .map_err(|e| format!("Emit swizzle: {e}"))
+    }
+
+    /// Rotate XY around a texture pivot while retaining the original third coordinate.
+    fn rotate_uv(
+        &mut self,
+        uv: Register,
+        [x, y]: [f32; 2],
+        angle: Register,
+    ) -> Result<Register, String> {
+        if self.program.parameter_slot(angle).is_none()
+            && self.program.instructions[angle] == [0.; 4]
+        {
             return Ok(uv);
         }
-        let (sin, cos) = angle.sin_cos();
+        let sine = self
+            .push(30, [angle as f32, 0., 0.])
+            .map_err(|e| format!("Rotation sine: {e}"))?;
+        let cosine = self
+            .push(31, [angle as f32, 0., 0.])
+            .map_err(|e| format!("Rotation cosine: {e}"))?;
         let origin = self
             .push(0, [x, y, 0.])
             .map_err(|e| format!("UV pivot: {e}"))?;
@@ -1231,12 +1332,24 @@ impl<'a> FMaterialCompiler<'a> {
         let swapped = self
             .push(3, [centered as f32, 1., 0.])
             .map_err(|e| format!("Swap XY: {e}"))?;
+        let xy = self
+            .push(0, [1., 1., 0.])
+            .map_err(|e| format!("Rotation plane: {e}"))?;
+        let z = self
+            .push(0, [0., 0., 1.])
+            .map_err(|e| format!("Rotation depth: {e}"))?;
+        let signs = self
+            .push(0, [-1., 1., 0.])
+            .map_err(|e| format!("Rotation signs: {e}"))?;
+        let scaled = self
+            .push(6, [cosine as f32, xy as f32, 0.])
+            .map_err(|e| format!("Rotation scale: {e}"))?;
         let diagonal = self
-            .push(0, [cos, cos, 1.])
-            .map_err(|e| format!("Cosine vector: {e}"))?;
+            .push(4, [scaled as f32, z as f32, 0.])
+            .map_err(|e| format!("Preserve rotation depth: {e}"))?;
         let off_diagonal = self
-            .push(0, [-sin, sin, 0.])
-            .map_err(|e| format!("Sine vector: {e}"))?;
+            .push(6, [sine as f32, signs as f32, 0.])
+            .map_err(|e| format!("Rotation cross terms: {e}"))?;
         let u = self
             .push(6, [centered as f32, diagonal as f32, 0.])
             .map_err(|e| format!("Scale XY: {e}"))?;
@@ -1374,9 +1487,12 @@ impl<'a> FMaterialCompiler<'a> {
                 input(self, if reg[1] != 0. { "A" } else { "B" })
                     .map_err(|e| format!("Switch branch failed: {e}"))
             }
-            "ScalarParameter" | "VectorParameter" if self.dynamic => self
-                .dynamic_input(scope, &pin, &tags, kind == "VectorParameter")
-                .map_err(|e| format!("Uniform input: {e}")),
+            "ScalarParameter" | "VectorParameter"
+                if self.dynamic && tags.iter().any(|f| f.name == "ParameterName") =>
+            {
+                self.dynamic_input(scope, &pin, &tags, kind == "VectorParameter")
+                    .map_err(|e| format!("Uniform input: {e}"))
+            }
             "ScalarParameter" | "VectorParameter" => {
                 let value = pin
                     .evaluate(scope.bytes, p, self.instances)
@@ -1709,30 +1825,24 @@ impl<'a> FMaterialCompiler<'a> {
             }
             "Rotator" => {
                 let speed = scalar("Speed", 0.25).map_err(|e| format!("Rotation speed: {e}"))?;
-                let angle = if speed == 0. {
-                    0.
-                } else if connected("Time").map_err(|e| format!("Rotation clock: {e}"))? {
-                    let time = input(self, "Time").map_err(|e| format!("Rotation time: {e}"))?;
-                    let row = self.program.instructions[time];
-                    if row[0] != 0. {
-                        return Err("Rotator requires varying time".into());
-                    }
-                    speed * row[1]
+                let time = if connected("Time").map_err(|e| format!("Rotation clock: {e}"))? {
+                    input(self, "Time")
                 } else {
-                    return Err("Rotator needs game time".into());
-                };
+                    self.push(29, [0.; 3])
+                }
+                .map_err(|e| format!("Rotation time: {e}"))?;
+                let rate = self
+                    .push(0, [speed; 3])
+                    .map_err(|e| format!("Rotation speed literal: {e}"))?;
+                let angle = self
+                    .push(6, [time as f32, rate as f32, 0.])
+                    .map_err(|e| format!("Rotation angle: {e}"))?;
                 let uv = if connected("Coordinate").map_err(|e| format!("Rotation UV: {e}"))? {
-                    input(self, "Coordinate").map_err(|e| format!("Rotation coordinates: {e}"))?
+                    input(self, "Coordinate")
                 } else {
-                    if tags
-                        .iter()
-                        .any(|t| t.name == "ConstCoordinate" && t.data.iter().any(|&v| v != 0))
-                    {
-                        return Err("Rotator requires a secondary UV set".into());
-                    }
-                    self.push(12, [1., 1., 0.])
-                        .map_err(|e| format!("Default UV: {e}"))?
-                };
+                    self.texture_coordinates(&tags)
+                }
+                .map_err(|e| format!("Rotation coordinates: {e}"))?;
                 let x = scalar("CenterX", 0.5).map_err(|e| format!("Rotation center X: {e}"))?;
                 let y = scalar("CenterY", 0.5).map_err(|e| format!("Rotation center Y: {e}"))?;
                 self.rotate_uv(uv, [x, y], angle)
@@ -1841,22 +1951,21 @@ impl<'a> FMaterialCompiler<'a> {
                     .map_err(|e| format!("V component: {e}"))?;
                 self.push(4, [a as f32, b as f32, 0.])
             }
-            "ComponentMask" => {
-                let a = input(self, "Input").map_err(|e| format!("Mask failed: {e}"))?;
-                let channels: Vec<_> = ["R", "G", "B"]
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(i, name)| flag(name).then_some(i as f32))
-                    .collect();
-                if flag("A") || channels.is_empty() {
-                    return Err("Unsupported component mask".into());
-                }
-                let x = channels[0];
-                let y = channels.get(1).copied().unwrap_or(x);
-                if channels.len() == 3 {
-                    return Ok(a);
-                }
-                self.push(3, [a as f32, x, y])
+            "ComponentMask" | "StaticComponentMaskParameter" => {
+                let mask = if kind == "StaticComponentMaskParameter" {
+                    let defaults = ["DefaultR", "DefaultG", "DefaultB", "DefaultA"].map(flag);
+                    tags.iter()
+                        .find(|t| t.name == "ParameterName")
+                        .map(|tag| p.names.resolve(&mut FArchive::new(tag.data)))
+                        .transpose()
+                        .map_err(|e| format!("Read component mask name: {e}"))?
+                        .and_then(|name| UMaterialInstance::component_mask(self.instances, &name))
+                        .unwrap_or(defaults)
+                } else {
+                    ["R", "G", "B", "A"].map(flag)
+                };
+                self.component_mask(scope, &tags, mask, depth)
+                    .map_err(|e| format!("Compile {kind}: {e}"))
             }
             "Add" | "Subtract" | "Multiply" | "Divide" => {
                 let mut operands = [0.; 3];

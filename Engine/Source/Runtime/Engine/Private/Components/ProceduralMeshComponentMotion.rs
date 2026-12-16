@@ -72,6 +72,7 @@ impl FStaticMeshInstance {
         retain(&mut mesh.normals, &faces);
         retain(&mut mesh.tangents, &faces);
         retain(&mut mesh.uv0, &faces);
+        retain(&mut mesh.colors, &faces);
         for uv in &mut mesh.extra_uvs {
             retain(uv, &faces)
         }
@@ -80,15 +81,13 @@ impl FStaticMeshInstance {
         merged.component_slots = self.component_materials.slots.clone();
         merged.component_slots.retain(|(id, _), _| !skip(*id));
         let mut resources: Vec<_> = (0..merged.slots.len()).map(|i| self.binding(i)).collect();
-        let mut colors = faces
-            .iter()
-            .map(|&i| self.vertex_colors(i))
-            .collect::<Vec<_>>();
+
         for (&id, body) in &state.meshes {
             if removed.contains(&id) {
                 continue;
             }
-            let proxy = body.mesh.scene_proxy();
+            let mut proxy = body.mesh.scene_proxy();
+            proxy.mesh.colors = proxy.colors;
             if proxy.mesh.triangles.is_empty() {
                 continue;
             }
@@ -137,7 +136,6 @@ impl FStaticMeshInstance {
                     &[],
                 )
                 .map_err(|e| format!("Append component {id}: {e}"))?;
-            colors.extend(proxy.colors);
         }
         let mut result = Self::source(self.package.clone(), &merged.mesh, base)
             .map_err(|e| format!("Clipped geometry: {e}"))?;
@@ -159,7 +157,7 @@ impl FStaticMeshInstance {
             .refit(base)
             .map_err(|e| format!("Clipped body pose: {e}"))?;
         result.collision = Some(Box::new(collision));
-        result.vertex_colors = colors;
+
         result.component_materials.slots = merged.component_slots;
         Ok(result)
     }

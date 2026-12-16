@@ -19,6 +19,8 @@ pub mod package;
 pub mod package_name;
 #[path = "../../Private/UObject/PropertyTag.rs"]
 pub mod property;
+#[path = "../../Private/UObject/ObjectRedirector.rs"]
+pub mod redirector;
 #[path = "../../Private/UObject/ObjectResource.rs"]
 pub mod resource;
 #[path = "../../Private/UObject/SavePackage2.rs"]

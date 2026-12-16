@@ -242,6 +242,7 @@ fn narrow_receiver(
     let columns = 64 / spacing - 1;
     view.resolution_fraction = Some((columns * spacing) as f32 / 64.);
     let plane = ue_engine::mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![
             [-1.2, 0., -60.],
             [1.2, 0., -60.],
@@ -312,6 +313,7 @@ fn emissive_bounce(
     view.post_process.lumen_gi = true;
     view.origin = [0., -200., 0.];
     let plane = ue_engine::mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![
             [-200., -240., -50.],
             [200., -240., -50.],

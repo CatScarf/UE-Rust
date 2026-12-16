@@ -27,6 +27,7 @@ mod spline_motion;
 mod text_motion;
 pub use material_instance::FMaterialUpdateContext;
 pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
+pub use source_data::FStaticMeshLODIndex;
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
 
@@ -51,7 +52,7 @@ enum Geometry {
 }
 
 impl Geometry {
-    /// Decode the single local source model supported by the mesh inspector.
+    /// Build collision and rendering data from the base source model.
     fn source(bytes: &[u8], package: &core_uobject::package::FPackage) -> Result<Self, String> {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
         let (mesh, slots, nanite, settings) = render_model_with_settings(bytes, package)
@@ -65,7 +66,18 @@ pub fn load_source_model(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
-    source_with_edges(bytes, package, None).map_err(|e| format!("Read source model: {e}"))
+    load_source_lod(bytes, package, FStaticMeshLODIndex::BASE)
+        .map_err(|e| format!("Read source model: {e}"))
+}
+
+/// Decode an authored source LOD before reduction, Nanite packing or tangent recomputation.
+pub fn load_source_lod(
+    bytes: &[u8],
+    package: &core_uobject::package::FPackage,
+    lod: FStaticMeshLODIndex,
+) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
+    source_with_edges(bytes, package, lod, None)
+        .map_err(|e| format!("Load static mesh LOD {}: {e}", lod.0))
 }
 
 /// Build the renderable vertex basis without changing imported geometry or collision data.
@@ -104,7 +116,7 @@ fn render_model_with_settings(
         .as_ref()
         .is_some_and(|s| !nanite.enabled && s.recompute_normals)
         .then_some(&mut hard);
-    let (mut mesh, slots) = source_with_edges(bytes, package, edges)
+    let (mut mesh, slots) = source_with_edges(bytes, package, FStaticMeshLODIndex::BASE, edges)
         .map_err(|e| format!("Decode LOD geometry: {e}"))?;
     if nanite.enabled {
         // Larger meshes need the partitioner's leaf bounds to choose the grid.
@@ -137,19 +149,15 @@ fn render_model_with_settings(
 fn source_with_edges(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
+    lod: FStaticMeshLODIndex,
     hard: Option<&mut std::collections::BTreeSet<[usize; 2]>>,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
     if package.summary.ue5 == 0 {
-        return legacy_source(bytes, package).map_err(|e| format!("Read legacy mesh source: {e}"));
+        return legacy_source(bytes, package, lod)
+            .map_err(|e| format!("Read legacy mesh source: {e}"));
     }
-    let buffers = core_uobject::editor_bulk::FEditorBulkData::local_payloads(bytes, package)
+    let buffer = source_data::FStaticMeshSourceModel::payload(bytes, package, lod)
         .map_err(|e| format!("Source lookup failed: {e}"))?;
-    let [buffer] = buffers.as_slice() else {
-        return Err(format!(
-            "Expected one source payload, got {}",
-            buffers.len()
-        ));
-    };
     let raw = buffer
         .decompress(256 << 20)
         .map_err(|e| format!("Source decompression failed: {e}"))?;
@@ -164,6 +172,7 @@ fn source_with_edges(
 fn legacy_source(
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
+    lod: FStaticMeshLODIndex,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
     use core_uobject::property::FPropertyTag;
     use ue_core::archive::FArchive;
@@ -187,12 +196,11 @@ fn legacy_source(
         .iter()
         .find(|t| t.name == "SourceModels")
         .ok_or("No source models")?;
-    if FArchive::new(sources.data)
+    let count = FArchive::new(sources.data)
         .count("source models")
-        .map_err(|e| format!("LOD count: {e}"))?
-        == 0
-    {
-        return Err("Empty mesh source".into());
+        .map_err(|e| format!("LOD count: {e}"))?;
+    if lod.0 as usize >= count {
+        return Err(format!("Source LOD {} outside {count} models", lod.0));
     }
     let mut slots = Vec::new();
     if let Some(array) = tags.iter().find(|t| t.name == "Materials") {
@@ -237,14 +245,15 @@ fn legacy_source(
     ar.take(sockets * 4)
         .map_err(|e| format!("Socket references: {e}"))?;
     if summary.editor_version() >= 35 {
-        let count = FArchive::new(sources.data)
-            .count("SourceModels")
-            .map_err(|e| format!("Source LOD count: {e}"))?;
-        return source_data::read(&mut ar, bytes, package, count)
+        return source_data::read(&mut ar, bytes, package, count, lod)
             .map_err(|e| format!("Inline MeshDescription: {e}"));
     }
+    for level in 0..lod.0 {
+        raw_mesh::FRawMeshBulkData::skip(&mut ar, bytes, summary.bulk_data_start)
+            .map_err(|e| format!("Skip source LOD {level}: {e}"))?;
+    }
     let raw = raw_mesh::FRawMeshBulkData::read(&mut ar, bytes, summary.bulk_data_start)
-        .map_err(|e| format!("Source model 0: {e}"))?;
+        .map_err(|e| format!("Read source LOD {}: {e}", lod.0))?;
     let materials = slots.iter().map(|s| s.imported_name.clone()).collect();
     let mesh = raw_mesh::FRawMesh::description(&raw, materials)
         .map_err(|e| format!("Legacy source topology: {e}"))?;
@@ -603,6 +612,7 @@ impl FStaticMeshInstance {
             || (mesh.materials.len() > 1
                 && mesh.polygon_groups.is_empty()
                 && !mesh.triangles.is_empty())
+            || (!mesh.colors.is_empty() && mesh.colors.len() != mesh.triangles.len())
             || (!mesh.normals.is_empty() && mesh.normals.len() != mesh.triangles.len())
             || (!mesh.tangents.is_empty() && mesh.tangents.len() != mesh.triangles.len())
             || mesh
@@ -676,7 +686,7 @@ impl FStaticMeshInstance {
             local_tangents: mesh.tangents.clone(),
             tangents: Self::world_tangents(&mesh.tangents, t),
             normals: Self::world_normals(&mesh.normals, t),
-            vertex_colors: Vec::new(),
+            vertex_colors: mesh.colors.clone(),
             uv0: mesh.uv0.clone(),
             extra_uvs: mesh.extra_uvs.clone(),
             slots: mesh.materials.clone(),
@@ -790,13 +800,7 @@ impl FStaticMeshScene {
                 fs::read(&path).map_err(|e| format!("Mesh {} read failed: {e}", path.display()))?;
             let package = core_uobject::package::FPackage::read(&bytes)
                 .map_err(|e| format!("{name} header failed: {e}"))?;
-            let legacy = package.summary.ue5 < 1010
-                && package.summary.name == "None"
-                && package
-                    .exports
-                    .iter()
-                    .any(|e| Some(e.name.as_str()) == name.rsplit('/').next());
-            if !legacy && package.summary.name != name {
+            if !package.matches_asset(name, "StaticMesh") {
                 return Err(format!(
                     "Package {} does not match {name}",
                     package.summary.name
@@ -886,7 +890,7 @@ impl FStaticMeshScene {
             let mut nanite_ranges = Vec::new();
             let mut card_sources = Vec::new();
             let mut collision = FStaticMeshCollision::default();
-            let mut vertex_colors = Vec::new();
+            let mut has_procedural = false;
             let mut component_slots = BTreeMap::new();
             let mut terrain = None;
             let mut spline_sources = BTreeMap::new();
@@ -988,7 +992,7 @@ impl FStaticMeshScene {
                 }
                 for child in children {
                     if let Some(component) = &child.procedural {
-                        let proxy = component.scene_proxy();
+                        let mut proxy = component.scene_proxy();
                         if proxy.mesh.triangles.is_empty() {
                             continue;
                         }
@@ -1022,6 +1026,7 @@ impl FStaticMeshScene {
                                 interface: None,
                             })
                             .collect::<Vec<_>>();
+                        proxy.mesh.colors = proxy.colors;
                         merged
                             .append(
                                 (child.export, &child.name),
@@ -1032,10 +1037,7 @@ impl FStaticMeshScene {
                                 &[],
                             )
                             .map_err(|e| format!("Procedural surface {}: {e}", child.name))?;
-                        if merged.mesh.triangles.len() > first {
-                            vertex_colors.resize(first, [[255; 4]; 3]);
-                            vertex_colors.extend(proxy.colors);
-                        }
+                        has_procedural |= merged.mesh.triangles.len() > first;
                         continue;
                     }
                     let (path, bindings, body, spline) = match templates.resolve(child, &resolve) {
@@ -1285,10 +1287,9 @@ impl FStaticMeshScene {
                             component_slots.insert((component.export, index), vec![index]);
                         }
                     }
-                    if !vertex_colors.is_empty() {
+                    if has_procedural {
                         instance.procedural_source = Some(mesh.clone())
                     }
-                    instance.vertex_colors = vertex_colors;
                     instance.component_materials.slots = component_slots;
                     instance.landscape = terrain;
                     instance.spline_sources = spline_sources;

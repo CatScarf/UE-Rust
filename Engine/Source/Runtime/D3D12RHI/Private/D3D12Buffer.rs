@@ -3,7 +3,59 @@ use super::*;
 mod heap;
 pub(super) use heap::FUploadHeap;
 
+struct FResidentTransfer {
+    source: ID3D12Resource,
+    bytes: usize,
+}
+
+impl FResidentTransfer {
+    /// Move only surviving bytes between disjoint device allocations before applying CPU writes.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        destination: &ID3D12Resource,
+        dirty: &[std::ops::Range<usize>],
+    ) {
+        let mut cursor = 0;
+        let mut copied = false;
+        let mut preserve = |start: usize, end: usize| {
+            if start >= end {
+                return;
+            }
+            if !copied {
+                FD3D12DynamicRHI::transition(
+                    list,
+                    &self.source,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                );
+                copied = true;
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: The old fenced allocation and its larger successor both span the retained range.
+            unsafe {
+                list.CopyBufferRegion(
+                    destination,
+                    start as u64,
+                    &self.source,
+                    start as u64,
+                    (end - start) as u64,
+                );
+            }
+        };
+        for write in dirty {
+            preserve(cursor, write.start.min(self.bytes));
+            cursor = write.end;
+            if cursor >= self.bytes {
+                break;
+            }
+        }
+        preserve(cursor, self.bytes);
+    }
+}
+
 pub(super) struct FD3D12Buffer {
+    previous: Option<FResidentTransfer>,
     upload: ID3D12Resource,
     pub(super) device: ID3D12Resource,
     capacity: usize,
@@ -36,13 +88,17 @@ impl FD3D12DynamicRHI {
             .as_ref()
             .is_none_or(|b| b.capacity < capacity)
         {
+            // Retain the unused tail of the final committed page for changes to the scene tables.
+            let capacity = capacity
+                .checked_next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as usize)
+                .ok_or_else(|| format!("Upload capacity overflow at {capacity}"))?;
             let upload = self
                 .buffer(capacity, D3D12_HEAP_TYPE_UPLOAD)
                 .map_err(|e| format!("Allocate staging buffer: {e}"))?;
             let device = self
                 .buffer(capacity, D3D12_HEAP_TYPE_DEFAULT)
                 .map_err(|e| format!("Allocate device buffer: {e}"))?;
-            self.uploads[index] = Some(FD3D12Buffer {
+            let mut replacement = FD3D12Buffer {
                 upload,
                 device,
                 capacity,
@@ -50,7 +106,16 @@ impl FD3D12DynamicRHI {
                 spans: Vec::new(),
                 resident: false,
                 dirty: Vec::new(),
-            });
+                previous: None,
+            };
+            if index == 0
+                && let Some(old) = self.uploads[index]
+                    .take()
+                    .filter(|b| b.resident && b.previous.is_none())
+            {
+                replacement.inherit_scene(old);
+            }
+            self.uploads[index] = Some(replacement);
         }
         self.uploads[index]
             .as_mut()
@@ -111,18 +176,19 @@ impl FD3D12Buffer {
 
     /// Permit reuse only when the direct queue has completed all pending copies.
     pub(super) fn complete(&mut self) {
+        self.previous = None;
         self.resident = true;
         self.dirty.clear();
     }
 
     /// Identify which device state follows the pending upload.
     pub(super) fn has_writes(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.previous.is_some()
     }
 
     /// Copy modified pages before shader reads and rely on buffer decay after queue execution.
     pub(super) fn copy_to_device(&self, list: &ID3D12GraphicsCommandList) {
-        if self.dirty.is_empty() {
+        if !self.has_writes() {
             return;
         }
         FD3D12DynamicRHI::transition(
@@ -131,6 +197,9 @@ impl FD3D12Buffer {
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_COPY_DEST,
         );
+        if let Some(previous) = &self.previous {
+            previous.record(list, &self.device, &self.dirty);
+        }
         #[allow(unsafe_code)]
         // SAFETY: Both fenced buffers cover all staged regions and remain alive through submission.
         unsafe {

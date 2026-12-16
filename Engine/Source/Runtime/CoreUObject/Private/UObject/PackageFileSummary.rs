@@ -378,6 +378,27 @@ pub struct FSoftObjectPath {
 }
 
 impl FPackage {
+    /// Match old folder-only summaries through the public asset's comparison name.
+    pub fn matches_asset(&self, path: &str, class: &str) -> bool {
+        if self.summary.ue5 >= 1010
+            || (!self.summary.name.is_empty() && !self.summary.name.eq_ignore_ascii_case("None"))
+        {
+            return self.summary.name.eq_ignore_ascii_case(path);
+        }
+        let Some((_, leaf)) = path.rsplit_once('/') else {
+            return false;
+        };
+        !leaf.is_empty()
+            && self.exports.iter().any(|e| {
+                e.outer == 0
+                    && e.asset
+                    && e.name.eq_ignore_ascii_case(leaf)
+                    && self
+                        .object(e.class)
+                        .is_ok_and(|name| name.eq_ignore_ascii_case(class))
+            })
+    }
+
     /// Resolve an indexed editor reference without loading the referenced package.
     pub fn soft_object_path(
         &self,

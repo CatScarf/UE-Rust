@@ -108,6 +108,23 @@ impl UMaterialInstance {
             .map(|p| &p.value)
     }
 
+    /// Select a static component mask using the nearest instance's global override.
+    pub fn component_mask(instances: &[Self], name: &str) -> Option<[bool; 4]> {
+        instances
+            .iter()
+            .flat_map(|i| &i.parameters)
+            .find_map(|parameter| {
+                if parameter.info.index == -1
+                    && parameter.info.association == "GlobalParameter"
+                    && parameter.info.name.eq_ignore_ascii_case(name)
+                    && let FMaterialParameterValue::StaticComponentMask(channels) = parameter.value
+                {
+                    return Some(channels);
+                }
+                None
+            })
+    }
+
     /// Keep map-local render targets distinct from imported texture packages.
     pub fn texture_override<'a>(
         instances: &'a [Self],
@@ -223,10 +240,15 @@ impl UMaterialInstance {
         if ar.position != field.data.len() {
             return Err("Trailing runtime parameter bytes".into());
         }
-        for switches in fields.iter().filter(|p| p.name == "StaticSwitchParameters") {
+        for switches in &fields {
+            let kind = match switches.name.as_str() {
+                "StaticSwitchParameters" => "StaticSwitchParameter",
+                "StaticComponentMaskParameters" => "StaticComponentMaskParameter",
+                _ => continue,
+            };
             let rows = switches
-                .structures(&package.names, version, "StaticSwitchParameter")
-                .map_err(|e| format!("Switch array failed: {e}"))?;
+                .structures(&package.names, version, kind)
+                .map_err(|e| format!("{kind} array failed: {e}"))?;
             for (i, row) in rows.iter().enumerate() {
                 let flag = |key: &str| -> Result<bool, String> {
                     let Some(p) = row.iter().find(|p| p.name == key) else {
@@ -244,11 +266,19 @@ impl UMaterialInstance {
                 }
                 let info = FMaterialParameterInfo::from_fields(row, &package.names, version)
                     .map_err(|e| format!("Switch {i} identity: {e}"))?;
-                let value = flag("Value").map_err(|e| format!("Switch {i} value failed: {e}"))?;
-                self.parameters.push(FMaterialOverride {
-                    info,
-                    value: FMaterialParameterValue::StaticSwitch(value),
-                });
+                let value = if kind == "StaticComponentMaskParameter" {
+                    let mut mask = [false; 4];
+                    for (component, key) in mask.iter_mut().zip(["R", "G", "B", "A"]) {
+                        *component =
+                            flag(key).map_err(|e| format!("Component mask {i} {key}: {e}"))?;
+                    }
+                    FMaterialParameterValue::StaticComponentMask(mask)
+                } else {
+                    FMaterialParameterValue::StaticSwitch(
+                        flag("Value").map_err(|e| format!("Switch {i} value failed: {e}"))?,
+                    )
+                };
+                self.parameters.push(FMaterialOverride { info, value });
             }
         }
         Ok(())

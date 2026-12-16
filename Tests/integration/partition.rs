@@ -1078,6 +1078,7 @@ fn check_slot_picker(editor: &mut SLevelEditor) -> Result<(), String> {
         .ok_or("Missing test partition")?
         .transforms[0];
     let description = mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]],
         triangles: vec![[0, 1, 2]],
         materials: vec!["Trim".into()],
@@ -1554,6 +1555,7 @@ fn surface_drag(e: &mut SLevelEditor, dx: i32) -> Result<(), String> {
         .and_then(|s| s.components[0].as_mut())
         .ok_or("Missing floor")?;
     let ramp = ue_engine::mesh::FMeshDescription {
+        colors: Vec::new(),
         positions: vec![[60., 160., 0.], [140., 160., 40.], [100., 240., 20.]],
         triangles: vec![[0, 1, 2]],
         normals: Vec::new(),

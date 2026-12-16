@@ -141,11 +141,13 @@ impl<'a> FTopology<'a> {
     ) -> Result<(), String> {
         let faces = FMeshElementArray::read(ar).map_err(|e| format!("Triangles: {e}"))?;
         let channel = |name: &str| attributes.attrs.get(name).filter(|a| a.first.is_some());
+        let color = channel("Color");
         let normal = channel("Normal");
         let tangent = channel("Tangent").zip(channel("BinormalSign"));
         let texture = channel("TextureCoordinate");
         for face in faces.ids() {
             let mut indices = [0; 3];
+            let mut rgba = [[255; 4]; 3];
             let mut normals = [[0.; 3]; 3];
             let mut tangents = [[0.; 4]; 3];
             let mut instances = [0; 3];
@@ -156,6 +158,11 @@ impl<'a> FTopology<'a> {
                     .reference(ar)
                     .map_err(|e| format!("Face {face} corner {j}: {e}"))?;
                 indices[j] = self.instance_vertices[k];
+                if let Some(channel) = color {
+                    rgba[j] = channel
+                        .color(k)
+                        .map_err(|e| format!("Legacy face {face} corner {j}: {e}"))?;
+                }
                 if let Some(n) = normal {
                     normals[j] = n.vector(1, k).map_err(|e| format!("Normal {k}: {e}"))?
                 }
@@ -173,6 +180,7 @@ impl<'a> FTopology<'a> {
                 .polygons
                 .reference(ar)
                 .map_err(|e| format!("Face {face} polygon: {e}"))?;
+            FMeshDescription::append_colors(&mut mesh.colors, mesh.triangles.len(), rgba);
             mesh.triangles.push(indices);
             mesh.polygon_groups.push(self.polygon_groups[polygon]);
             if normal.is_some() {

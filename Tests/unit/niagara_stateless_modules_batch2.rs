@@ -1,3 +1,5 @@
+#[path = "niagara_stateless_modules_batch3.rs"]
+mod niagara_stateless_modules_batch3;
 use niagara::niagara_stateless_common::{ENiagaraCoordinateSpace, STATELESS_FEATURE_EXECUTE_CPU};
 use niagara::niagara_stateless_draw_debug_context::FNiagaraStatelessDrawDebugContext;
 use niagara::niagara_stateless_module_add_velocity as add_vel;
@@ -13,6 +15,7 @@ pub fn run() -> Result<(), String> {
     test_scale_mesh_and_sprite_by_speed()?;
     test_initial_mesh_orientation()?;
     test_add_velocity()?;
+    niagara_stateless_modules_batch3::run()?;
     Ok(())
 }
 

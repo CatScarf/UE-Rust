@@ -1,3 +1,5 @@
+#[path = "audio_ue6_mixer_parity.rs"]
+mod audio_ue6_mixer_parity;
 use audio_mixer::FPlaybackParameters;
 use audio_mixer::audio_mixer_clock_handle::{UQuartzClockHandle, capture_quartz_script_errors};
 use audio_mixer::bus::{FAudioBusKey, FSendFilterSettings};
@@ -924,5 +926,6 @@ pub fn run() -> Result<(), String> {
     mixer_architecture_reference().map_err(|e| format!("UE6 mixer architecture reference: {e}"))?;
     quartz_clock_handle_reference().map_err(|e| format!("UE6 Quartz handle reference: {e}"))?;
     quartz_subsystem_reference().map_err(|e| format!("UE6 Quartz subsystem reference: {e}"))?;
+    audio_ue6_mixer_parity::run().map_err(|e| format!("UE6 mixer parity: {e}"))?;
     Ok(())
 }

@@ -1,3 +1,5 @@
+#[path = "niagara_ue6_runtime_parity.rs"]
+mod niagara_ue6_runtime_parity;
 use niagara::compiled_data::{
     ENiagaraSimTarget, FNiagaraDataSetCompiledData, FNiagaraVariableBase,
     FNiagaraVariableLayoutInfo,
@@ -32,6 +34,7 @@ pub fn run() -> Result<(), String> {
     data_set_cpu_storage_contracts()?;
     data_channel_islands_routing_contracts()?;
     scalability_lod_distance_and_pre_cull_contracts()?;
+    niagara_ue6_runtime_parity::run()?;
     Ok(())
 }
 

@@ -261,6 +261,7 @@ struct FViewInputs<'a, 'b> {
     opaque: bool,
     clock: [f32; 2],
     shadows: &'b [rhi::FRHIProjectedShadow],
+    capture_sections: &'b [rhi::FRHIGBufferSection],
     local: &'b [light_rendering::FLocalLightSceneProxy],
     card_lights: Option<&'b mut lumen_scene_direct_lighting::FLumenDirectLightingTaskData>,
 }
@@ -378,6 +379,7 @@ impl FSceneRenderer {
             view,
             opaque,
             clock,
+            capture_sections,
             shadows,
             local,
             mut card_lights,
@@ -580,6 +582,7 @@ impl FSceneRenderer {
                 view,
                 surface_cache,
                 card_view,
+                capture_sections,
             )
             .map_err(|e| format!("Prepare Lumen mesh cards: {e}"))?;
             timings.planned_card_pages += scene.planned_pages();
@@ -1235,6 +1238,9 @@ impl FSceneRenderer {
                 view,
                 opaque: base_pass.is_some() && !deferred,
                 clock,
+                capture_sections: base_pass
+                    .as_ref()
+                    .map_or(&[], |pass| pass.sections.as_slice()),
                 shadows: base_pass
                     .as_ref()
                     .map_or(&[][..], |pass| &pass.shadows.projections),
@@ -1308,6 +1314,7 @@ impl FSceneRenderer {
                     surface_cache: self.quality.surface_cache,
                     view: other,
                     opaque: pane.is_some(),
+                    capture_sections: &[],
                     clock,
                     shadows: &[],
                     local: &secondary,

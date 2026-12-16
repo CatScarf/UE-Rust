@@ -368,6 +368,13 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             ][..],
         ),
         (
+            "/Engine/Private/RayTracing/RayTracingCommon.ush",
+            &[
+                ("PackNormalToUInt32", &["float3"][..]),
+                ("UnpackNormalFromUInt32", &["uint"][..]),
+            ][..],
+        ),
+        (
             "/Engine/Private/RandomInterleavedGradientNoise.ush",
             &[("InterleavedGradientNoise", &["float2", "float"][..])][..],
         ),

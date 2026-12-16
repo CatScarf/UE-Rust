@@ -150,3 +150,127 @@ impl FCardPageRenderData {
         }
     }
 }
+
+/// Retain the resolved source sections for one admitted mesh, independently of camera visibility.
+#[derive(Default)]
+struct FCapturePrimitive {
+    draws: Vec<rhi::FRHICardDraw>,
+    nanite: bool,
+    shading_bin: bool,
+}
+
+impl FCapturePrimitive {
+    /// Collect shading bins before the allocator commits any physical pages.
+    fn add(
+        &mut self,
+        index: usize,
+        section: &rhi::FRHIGBufferSection,
+        span: &rhi::FRHICardRange,
+    ) -> Result<(), String> {
+        self.nanite |= section.nanite;
+        if section.card_shader.is_none() || span.count == 0 {
+            return Ok(());
+        }
+        let end = span
+            .first
+            .checked_add(span.count)
+            .ok_or_else(|| format!("Card draw interval overflow in section {index}"))?;
+        let limit = section
+            .first
+            .checked_add(section.count)
+            .ok_or_else(|| format!("Mesh section {index} index range overflow"))?;
+        if span.first < section.first || end > limit || !span.count.is_multiple_of(3) {
+            return Err(format!(
+                "Card draw {}..{end} outside section {index} ({}..{limit})",
+                span.first, section.first
+            ));
+        }
+        self.shading_bin |= section.nanite;
+        self.draws.push(rhi::FRHICardDraw {
+            section: index,
+            first: span.first,
+            count: span.count,
+        });
+        Ok(())
+    }
+}
+
+/// Keep the per-instance draw order stable from allocation through card rasterization.
+#[derive(Default)]
+pub(super) struct FCardCaptureDraws {
+    primitives: Vec<FCapturePrimitive>,
+}
+
+impl FCardCaptureDraws {
+    /// Resolve each section against the primitive remap once, including sections with pending bins.
+    pub(super) fn gather(
+        &mut self,
+        count: usize,
+        sections: &[rhi::FRHIGBufferSection],
+        mut map: impl FnMut(u32, usize) -> Result<Option<u32>, String>,
+    ) -> Result<(), String> {
+        self.primitives
+            .resize_with(count, FCapturePrimitive::default);
+        for entry in &mut self.primitives {
+            entry.draws.clear();
+            entry.nanite = false;
+            entry.shading_bin = false;
+        }
+        for (index, section) in sections.iter().enumerate() {
+            let Some(draw) = section.primitive.checked_sub(1) else {
+                continue;
+            };
+            if !section.nanite && section.card_shader.is_none() {
+                continue;
+            }
+            for span in &section.card_ranges {
+                let Some(owner) = map(draw, span.instance)
+                    .map_err(|e| format!("Resolve capture section {index}: {e}"))?
+                else {
+                    continue;
+                };
+                self.primitives
+                    .get_mut(owner as usize)
+                    .ok_or_else(|| format!("Unknown card owner {owner} for draw {draw}"))?
+                    .add(index, section, span)
+                    .map_err(|e| format!("Register capture for mesh {owner}: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Delay new allocations until a Nanite primitive has at least one Lumen material bin.
+    pub(super) fn ready(&self, owner: usize) -> bool {
+        self.primitives
+            .get(owner)
+            .is_some_and(|entry| !entry.nanite || entry.shading_bin)
+    }
+
+    /// Emit only primitives intersecting the full card box, not the clipped page rectangle.
+    pub(super) fn add_card_capture_draws(
+        &self,
+        owner: usize,
+        card: &FLumenCard,
+        bounds: &crate::lumen_scene::FLumenPrimitiveGroupCullingInfo,
+    ) -> Result<&[rhi::FRHICardDraw], String> {
+        let entry = self
+            .primitives
+            .get(owner)
+            .ok_or_else(|| format!("Missing capture commands for mesh {owner}"))?;
+        for axis in 0..3 {
+            let radius = card
+                .world_axes
+                .iter()
+                .zip(card.world_extent)
+                .map(|(v, extent)| f64::from(v[axis].abs()) * f64::from(extent))
+                .sum::<f64>();
+            let center = card.world_origin[axis];
+            if center + radius < f64::from(bounds.min[axis])
+                || center - radius > f64::from(bounds.max[axis])
+            {
+                return Ok(&[]);
+            }
+        }
+        Ok(&entry.draws)
+    }
+}

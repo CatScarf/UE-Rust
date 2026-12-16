@@ -672,7 +672,7 @@ impl FLumenCardRenderer {
                 return Ok(());
             }
         }
-        if !temporary.is_space_available(&desc, true) {
+        if !temporary.is_space_available(&desc, true) || !card.capture_ready {
             return Ok(());
         }
         self.allocate_high_mip(index, desc)
@@ -1208,7 +1208,7 @@ impl FLumenCardRenderer {
             }
             level -= 1;
         };
-        if !temporary.is_space_available(&mip, false) {
+        if !temporary.is_space_available(&mip, false) || !card.capture_ready {
             return Ok(());
         }
         let previous = self.locked_mips[card_index].as_ref();

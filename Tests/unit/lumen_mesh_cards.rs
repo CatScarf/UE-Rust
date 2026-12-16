@@ -299,14 +299,33 @@ pub fn run() -> Result<(), String> {
         task.primitive_distance_squared(&group, &[[0.; 3]], false)
             .is_none()
     );
-    let mesh = FLumenMeshCards::initialize(&representation.mesh_cards_build_data, transform, false)
-        .ok_or("Plane cards rejected")?;
+    let mut mesh =
+        FLumenMeshCards::initialize(&representation.mesh_cards_build_data, transform, false)
+            .ok_or("Plane cards rejected")?;
     if mesh.cards.len() != 2
         || mesh.candidate_mask(transform.translation, [0., 0., 1.], 0.) != 2
         || mesh.card_lookup[4] != 1
     {
         return Err(format!("Unexpected plane lookup {:?}", mesh.card_lookup));
     }
+    let origins: Vec<_> = mesh.cards.iter().map(|card| card.world_origin).collect();
+    let mut shifted = transform;
+    shifted.translation[0] += 256.;
+    shifted.scale[0] = -shifted.scale[0];
+    assert!(mesh.set_transform(shifted));
+    assert_eq!(mesh.local_position(shifted.translation), [0.; 3]);
+    assert!(
+        mesh.cards
+            .iter()
+            .zip(&origins)
+            .all(|(card, origin)| card.world_origin != *origin)
+    );
+    let mut degenerate = shifted;
+    degenerate.scale[0] = 0.;
+    assert!(!mesh.set_transform(degenerate));
+    assert_eq!(mesh.local_position(shifted.translation), [0.; 3]);
+    assert!(mesh.set_transform(transform));
+    assert!(mesh.cards.iter().map(|card| card.world_origin).eq(origins));
     check_surface_settings(&mesh, transform.translation)
         .map_err(|e| format!("Configure surface capture: {e}"))?;
     let mut plan = FLumenCardRenderer::first_capture(

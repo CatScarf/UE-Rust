@@ -207,6 +207,15 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
     return result;
 }
 
+// Quantize the geometric normal before applying the payload's face orientation.
+float3 LumenPayloadNormal(FLumenMinimalRayResult hit,float3 direction)
+{
+    float3 facing=LumenFaceNormal(hit.face,direction);
+    float3 geometry=hit.frontFace?facing:-facing;
+    float3 decoded=UnpackNormalFromUInt32(PackNormalToUInt32(geometry));
+    return hit.frontFace?decoded:-decoded;
+}
+
 // Retrace once when a nearby back face or thin two-sided section intersects its own receiver.
 FLumenMinimalRayResult RetraceLumenReceiver(uint first,RayDesc ray,FLumenMinimalRayResult hit)
 {
@@ -238,7 +247,7 @@ bool SampleLumenMinimalRayHit(uint first,RayDesc ray,FLumenMinimalRayResult hit,
     if(hit.face==0 || Scene[hit.primitive+2].z!=5)return false;
     uint owner=asuint(Scene[hit.face+4].z);
     float3 position=ray.Origin+ray.Direction*hit.distance;
-    float3 normal=LumenFaceNormal(hit.face,ray.Direction);
+    float3 normal=LumenPayloadNormal(hit,ray.Direction);
     float footprint=tan(cone)*hit.distance;
     return ReadCardRadiance((hit.primitive-first)/5,owner,position,normal,footprint,radiance);
 }
@@ -257,7 +266,7 @@ FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
     result.twoSided=hit.twoSided;
     if(hit.primitive!=0 && hit.completed)
     {
-        if(hit.face!=0)result.geometryWorldNormal=LumenFaceNormal(hit.face,ray.Direction);
+        if(hit.face!=0)result.geometryWorldNormal=LumenPayloadNormal(hit,ray.Direction);
         result.valid=SampleLumenMinimalRayHit(first,ray,hit,cone,minimumSampleDistance,result.radiance);
     }
     return result;

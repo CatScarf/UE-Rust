@@ -9,6 +9,58 @@ pub struct FMaterialPreview {
     pub exposure: f32,
 }
 
+/// Preserve the translated perspective basis until the previous clip transform is composed.
+#[derive(Clone, Copy, Debug)]
+pub struct FViewMatrices {
+    axes: [[f64; 3]; 3],
+    origin: [f64; 3],
+    scale: [f64; 2],
+    offset: [f64; 2],
+    near: f64,
+}
+
+impl FViewMatrices {
+    /// Invert the unjittered infinite reversed-Z projection and transpose the view rotation.
+    fn clip_to_translated_world(&self) -> [[f64; 4]; 4] {
+        let [right, up, forward] = self.axes;
+        let x = right.map(|c| c / self.scale[0]);
+        let y = up.map(|c| c / self.scale[1]);
+        let z: [f64; 3] =
+            std::array::from_fn(|i| forward[i] - self.offset[0] * x[i] - self.offset[1] * y[i]);
+        [
+            [x[0], x[1], x[2], 0.],
+            [y[0], y[1], y[2], 0.],
+            [0., 0., 0., self.near.recip()],
+            [z[0], z[1], z[2], 0.],
+        ]
+    }
+
+    /// Project a homogeneous translated-world vector without applying temporal jitter.
+    fn translated_world_to_clip(&self, position: [f64; 4]) -> [f64; 4] {
+        let [x, y, z] = self
+            .axes
+            .map(|axis| axis[0] * position[0] + axis[1] * position[1] + axis[2] * position[2]);
+        [
+            x * self.scale[0] + z * self.offset[0],
+            y * self.scale[1] + z * self.offset[1],
+            position[3] * self.near,
+            z,
+        ]
+    }
+
+    /// Compose both view transforms in double precision and apply world rebasing exactly once.
+    pub fn clip_to_prev_clip(&self, previous: &Self, world_offset: [f64; 3]) -> [[f32; 4]; 4] {
+        let delta: [f64; 3] =
+            std::array::from_fn(|i| self.origin[i] - (previous.origin[i] + world_offset[i]));
+        self.clip_to_translated_world().map(|mut row| {
+            for (i, translation) in delta.into_iter().enumerate() {
+                row[i] += translation * row[3];
+            }
+            previous.translated_world_to_clip(row).map(|v| v as f32)
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct FSceneView {
     pub camera_cut: bool,
@@ -143,6 +195,23 @@ impl FSceneView {
         self.perspective_axes
             .filter(|basis| basis.map(|v| v.map(|n| n as f32)) == axes)
             .unwrap_or_else(|| axes.map(|v| v.map(f64::from)))
+    }
+
+    /// Capture the unjittered camera before rounding the primary render extent.
+    pub fn history_projection(&self) -> FViewMatrices {
+        let min = self.rect.min;
+        let width = f64::from(self.rect.width().max(1));
+        let height = f64::from(self.rect.height().max(1));
+        FViewMatrices {
+            axes: self.view_axes(),
+            origin: self.origin.map(f64::from),
+            scale: self.projection_scale(),
+            offset: [
+                2. * (f64::from(self.center[0]) - f64::from(min.x)) / width - 1.,
+                1. - 2. * (f64::from(self.center[1]) - f64::from(min.y)) / height,
+            ],
+            near: f64::from(self.near_plane()),
+        }
     }
 
     /// Resize the projection around its local origin while retaining the display camera.

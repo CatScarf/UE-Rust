@@ -192,18 +192,19 @@ uint2 AdaptiveRange(uint id)
     return uint2(packed>>8,(packed>>4)&15);
 }
 
-// Use the same compacted coordinates for cache requests and path tracing.
-uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry)
+// Resolve the exact primary sample before loading the downsampled receiver attributes.
+uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry,out float2 primary)
 {
     uint2 tile=uint2(probe%size.x,probe/size.x);
-    FProbeReceiver receiver=(FProbeReceiver)0;
-    if(probe<size.x*size.y)
-        receiver=LoadProbeReceiver(UniformProbeCenter(tile));
-    else if(entry.y!=0)
+    bool uniformProbe=probe<size.x*size.y;
+    primary=UniformProbeCenter(tile);
+    if(!uniformProbe && entry.y!=0)
     {
         tile=uint2((entry.y-1)%size.x,(entry.y-1)/size.x);
-        receiver=LoadProbeReceiver(uint2(entry.x&65535,entry.x>>16)+0.5);
+        primary=min(uint2(entry.x&65535,entry.x>>16),PrimaryExtent-1)+0.5;
     }
+    FProbeReceiver receiver=(FProbeReceiver)0;
+    if(uniformProbe || entry.y!=0)receiver=LoadProbeReceiver(primary);
     ProbePosition=receiver.position;
     ProbeReceiverDepth=receiver.depth;
     ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
@@ -214,13 +215,21 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry)
     return tile;
 }
 
+// Cache marking only needs the receiver payload.
+uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry)
+{
+    float2 primary;
+    return PlaceScreenProbe(size,probe,entry,primary);
+}
+
 // Extend placement with path reprojection and sampling for the trace pass.
 void SpawnScreenProbe(uint2 size,uint probe,uint lane)
 {
     if(lane==0)
     {
-        uint2 tile=PlaceScreenProbe(size,probe,ReflectionSceneColor[PlacementBase+probe]);
-        ReprojectScreenProbe(size);
+        float2 primary;
+        uint2 tile=PlaceScreenProbe(size,probe,ReflectionSceneColor[PlacementBase+probe],primary);
+        ReprojectScreenProbe(size,primary,ProbeReceiverDepth);
         uint frame=LumenViewFrameIndex()&7u;
         uint side,height;
         BlueNoiseSequence.GetDimensions(side,height);

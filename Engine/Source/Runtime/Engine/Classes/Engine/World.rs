@@ -148,7 +148,7 @@ pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
 pub use scene::{EReflectionMethod, FPostProcessSettings};
-pub use scene_view::{FMaterialPreview, FSceneView};
+pub use scene_view::{FMaterialPreview, FSceneView, FViewMatrices};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;
 #[path = "../../Private/ActorEditorUtils.rs"]

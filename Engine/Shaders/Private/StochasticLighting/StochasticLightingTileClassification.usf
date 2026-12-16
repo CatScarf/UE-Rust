@@ -12,16 +12,15 @@ struct FHistoryClassification
 };
 
 // Classify static reprojection with the same quantized position used for the lighting gather.
-FHistoryClassification ClassifyHistoryReceiver(uint2 pixel,float3 position,float3 normal,uint flags)
+FHistoryClassification ClassifyHistoryReceiver(uint2 pixel,float depth,float3 normal,uint flags)
 {
     FHistoryClassification result=(FHistoryClassification)0;
-    float3 relative=position-PreviousEye.xyz;
-    result.depth=dot(relative,PreviousForward.xyz);
+
+    if(depth<=0)return result;
+    float3 history=LumenHistoryViewport((float2(pixel)+0.5)/PrimaryExtent,depth);
+    result.depth=history.z;
     if(result.depth<=0)return result;
-    float2 focal=PreviousEye.w*float2(1,Scene[5].y/Scene[5].x);
-    float2 xy=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
-    float2 center=float2(PreviousRight.w,PreviousUp.w);
-    float2 samplePixel=(center+xy*(focal/result.depth))*PrimaryExtent/ViewExtent;
+    float2 samplePixel=history.xy*PrimaryExtent;
     result.visible=all(samplePixel>=0) && all(samplePixel<=float2(PrimaryExtent));
     result.coordinate=EncodeHistoryPosition(samplePixel-0.5);
     float facing=saturate(dot(normal,-normalize(GatherAxis(pixel))));

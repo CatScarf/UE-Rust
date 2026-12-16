@@ -194,14 +194,14 @@ void QuantizeRepairedGather(inout FGatherLighting value,uint2 pixel,uint phase)
 }
 
 // Integrate one receiver and recover its changing-ray fraction from the trace headers.
-FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
+FGatherLighting IntegrateGatherLighting(uint2 coord)
 {
     FGatherLighting value=(FGatherLighting)0;
     float2 offset=(coord+0.5)*ViewExtent/PrimaryExtent;
     int3 texel=int3(min(uint2(offset),ViewExtent-1),0);
     value.depth=SceneViewDepth(texel);
     float3 axis=GatherAxis(coord);
-    position=Scene[0].xyz+axis*value.depth;
+    float3 position=Scene[0].xyz+axis*value.depth;
     if(value.depth<=0 || PrimitiveIdTexture.Load(texel)<=0)return value;
     value.normal=normalize(GBufferA.Load(texel).xyz*2-1);
     if(dot(axis,value.normal)>0)value.normal=-value.normal;
@@ -247,8 +247,7 @@ void CacheGatherBorder(uint2 group,uint lane)
         else if(lane<20)local=uint2(lane-10,9);
         else local=uint2((lane&1)*9,1+(lane-20)/2);
         int2 at=clamp(int2(group*8+local)-1,0,int2(PrimaryExtent)-1);
-        float3 position;
-        FGatherLighting value=IntegrateGatherLighting(uint2(at),position);
+        FGatherLighting value=IntegrateGatherLighting(uint2(at));
         CacheGatherSample(local.y*10+local.x,value);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -288,7 +287,7 @@ bool ProbeReceiverDisoccluded(uint2 primary,FProbeReceiver receiver,float maxFra
     FGatherLighting current=(FGatherLighting)0;
     current.normal=receiver.normal;
     current.shading=HistoryMaterialFlags(receiver.shadingModel);
-    FHistoryClassification projected=ClassifyHistoryReceiver(primary,receiver.position,
+    FHistoryClassification projected=ClassifyHistoryReceiver(primary,receiver.depth,
         current.normal,current.shading);
     if(!projected.visible)return true;
     FHistoryFootprint footprint=HistoryFootprint(projected.coordinate);
@@ -307,10 +306,10 @@ bool ProbeReceiverDisoccluded(uint2 primary,FProbeReceiver receiver,float maxFra
 }
 
 // Map a static receiver into the previous view and reject disoccluded bilinear taps.
-void ReprojectGatherLighting(uint2 pixel,float3 position,uint tile,inout FGatherLighting current)
+void ReprojectGatherLighting(uint2 pixel,uint tile,inout FGatherLighting current)
 {
     if(!HasPreviousProjection() || current.depth<=0 || (IntegrateProbes&8192u)==0)return;
-    FHistoryClassification receiver=ClassifyHistoryReceiver(pixel,position,current.normal,current.shading);
+    FHistoryClassification receiver=ClassifyHistoryReceiver(pixel,current.depth,current.normal,current.shading);
     current.historyPosition=receiver.coordinate;
     if(!receiver.visible)return;
     FHistoryFootprint footprint=HistoryFootprint(receiver.coordinate);
@@ -358,12 +357,11 @@ void ReprojectGatherLighting(uint2 pixel,float3 position,uint tile,inout FGather
 void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     LoadShortRangeAOTile(group.xy,lane);
-    float3 position;
     uint tile=(lane/8+1)*10+(lane%8+1);
     FGatherLighting current;
     if(XY2.x!=0)
     {
-        current=IntegrateGatherLighting(min(id.xy,PrimaryExtent-1),position);
+        current=IntegrateGatherLighting(min(id.xy,PrimaryExtent-1));
         CacheGatherSample(tile,current);
         CacheGatherBorder(group.xy,lane);
         if(any(id.xy>=PrimaryExtent))return;
@@ -371,10 +369,10 @@ void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID,uint3 group:
     else
     {
         if(any(id.xy>=PrimaryExtent))return;
-        current=IntegrateGatherLighting(id.xy,position);
+        current=IntegrateGatherLighting(id.xy);
     }
     current.bent=ShortRangeAOTile[tile];
-    ReprojectGatherLighting(id.xy,position,tile,current);
+    ReprojectGatherLighting(id.xy,tile,current);
     QuantizeGatherLighting(current,id.xy,LumenViewFrameIndex());
     StoreGatherLighting(id.y*PrimaryExtent.x+id.x,current);
 }

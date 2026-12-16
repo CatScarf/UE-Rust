@@ -44,7 +44,8 @@ uint ReprojectCacheCell(uint cell)
     if(cell>=CacheCells)return CacheCells;
     uint level=(cell/CacheGrid)%CacheLevels;
     float spacing=CacheSpacing(level);
-    int3 shift=int3(floor(PreviousEye.xyz/spacing)-floor(Scene[0].xyz/spacing));
+    float3 previousOrigin=float3(PreviousEye.w,PreviousRight.w,PreviousUp.w);
+    int3 shift=int3(floor(previousOrigin/spacing)-floor(Scene[0].xyz/spacing));
     int3 old=int3(cell%CacheGrid,cell/(CacheGrid*CacheLevels)%CacheGrid,cell/(CacheGrid*CacheGrid*CacheLevels));
     int3 coord=old+shift;
     if(any(coord<0)||any(coord>=int(CacheGrid)))return CacheCells;

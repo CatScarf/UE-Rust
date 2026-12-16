@@ -475,8 +475,7 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             }
             else
             {
-                float3 position;
-                FGatherLighting sampleData=IntegrateGatherLighting(id.xy,position);
+                FGatherLighting sampleData=IntegrateGatherLighting(id.xy);
                 float3 radiance=DeferredPassMode==2?sampleData.diffuse:sampleData.specular;
                 encoded=float4(radiance,sampleData.valid?1:0);
             }

@@ -13,10 +13,35 @@ uint LumenViewFrameIndex()
     return asuint(PreviousForward.w);
 }
 
-// An absent projection has no focal length, even on a later view-state frame.
+// A valid projection maps the horizontal clip axis to a nonzero vector.
 bool HasPreviousProjection()
 {
-    return PreviousEye.w>0;
+    return any(PreviousEye.xyz!=0);
+}
+
+// Transform a receiver or virtual hit without round-tripping through padded scene UVs.
+float4 LumenPreviousClip(float2 screen,float deviceZ)
+{
+    float3 xyw=screen.x*PreviousEye.xyz+screen.y*PreviousRight.xyz
+        +deviceZ*PreviousUp.xyz+PreviousForward.xyz;
+    return float4(xyw.xy,deviceZ,xyw.z);
+}
+
+// Apply static screen motion at the depth selected by the tracing permutation.
+float3 LumenHistoryScreenPosition(float2 screen,float deviceZ)
+{
+    float4 clip=LumenPreviousClip(screen,deviceZ);
+    float3 current=float3(screen,deviceZ);
+    return current-(current-clip.xyz/clip.w);
+}
+
+// Return previous local viewport UV and linear distance for a continuous receiver.
+float3 LumenHistoryViewport(float2 uv,float depth)
+{
+    float2 ndc=(uv*2-1)*float2(1,-1);
+    float4 clip=LumenPreviousClip(ndc,NearClip/depth);
+    if(clip.w<=0)return 0;
+    return float3(clip.xy/clip.w*float2(0.5,-0.5)+0.5,depth*clip.w);
 }
 
 #if UE_EXTERNAL_BRDF
@@ -44,17 +69,7 @@ float LumenScenePointDepth(float2 uv,float level)
 // Return the previous view's clip coordinates for an opaque point on the current screen.
 float3 ScreenHistoryPosition(float2 ndc,float2 uv,float deviceDepth)
 {
-    float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin;
-    float2 local=(uv*LumenSceneBufferSize().xy*(float2(ViewExtent)/PrimaryExtent)-center)*Scene[5].zw;
-    float3 axis=Scene[3].xyz+local.x*Scene[1].xyz-local.y*Scene[2].xyz;
-    float3 relative=axis*ScreenLinearDepth(deviceDepth)+(Scene[0].xyz-PreviousEye.xyz);
-    float depth=dot(relative,PreviousForward.xyz);
-    float2 offset=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
-    float2 focal=PreviousEye.w*float2(1,Scene[5].y/Scene[5].x);
-    float2 previous=(float2(PreviousRight.w,PreviousUp.w)+offset*focal/depth)/ViewExtent;
-    float3 projected=float3((previous*2-1)*float2(1,-1),NearClip/depth);
-    float3 current=float3(ndc,deviceDepth);
-    return current-(current-projected);
+    return LumenHistoryScreenPosition(ndc,deviceDepth);
 }
 
 // Sample a point-clamped history record in the primary render rectangle.
@@ -109,14 +124,11 @@ bool ReadScreenHitAtDepth(uint2 tracePixel,float2 hitPixel,float hitDepth,float 
 {
     radiance=0;
     if(DeferredPassMode==0 || !HasPreviousProjection())return false;
-    float2 center=float2(Scene[1].w,Scene[2].w);
-    float2 delta=(hitPixel+ViewMin-center)*Scene[5].zw;
-    float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
-    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+axis*hitDepth;
-    float depth=dot(relative,PreviousForward.xyz);
+    if(hitDepth<=0)return false;
+    float3 history=LumenHistoryViewport(hitPixel/ViewExtent,hitDepth);
+    float depth=history.z;
     if(depth<=NearClip)return false;
-    float2 offset=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
-    float2 previous=(float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/depth))/ViewExtent;
+    float2 previous=history.xy;
     float noise=ScreenHitNoise(tracePixel);
     if(any(previous<0) || any(previous>=1) ||
        min(ScreenHitCoverage(hitPixel/ViewExtent),ScreenHitCoverage(previous))<noise)return false;
@@ -156,31 +168,38 @@ uint2 ProbeTileJitter(uint frame)
 }
 
 // Project the current receiver into the previous primary resolution.
-bool PreviousProbeGrid(out float2 grid)
+bool PreviousProbeGrid(float2 primary,float depth,out float2 grid)
 {
     grid=0;
     if(!HasPreviousProjection() || ReceiverId==0)return false;
-    float3 delta=ProbePosition-PreviousEye.xyz;
-    float depth=dot(delta,PreviousForward.xyz);
     if(depth<=0)return false;
-    float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
-    float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/depth);
-    if(any(pixel<0)||any(pixel>=float2(ViewExtent)))return false;
+#if UE_EXTERNAL_BRDF
+    float4 scaleBias=LumenSceneScreenScaleBias();
+    float2 invBuffer=LumenSceneBufferSize().zw;
+    float2 screen=(primary*invBuffer-scaleBias.wz)/scaleBias.xy;
+    float3 history=LumenHistoryScreenPosition(screen,NearClip/depth);
+    float2 historyUV=history.xy*scaleBias.xy+scaleBias.wz;
+    if(any(historyUV<0)||any(historyUV>PrimaryExtent*invBuffer))return false;
+#else
+    float3 history=LumenHistoryViewport(primary/PrimaryExtent,depth);
+    if(history.z<=0||any(history.xy<0)||any(history.xy>1))return false;
+    float2 invBuffer=rcp(float2(PrimaryExtent));
+    float2 historyUV=history.xy;
+#endif
     float2 offsetPixels=ProbeTileJitter(LumenViewFrameIndex()-1u)+0.5;
-    grid=(pixel*PrimaryExtent/ViewExtent-offsetPixels)/ProbeSpacing;
+    grid=(historyUV-offsetPixels*invBuffer)/(ProbeSpacing*invBuffer);
     return true;
 }
 
 // Select the previous uniform footprint and reject neighbors off the current tangent plane.
-void ReprojectScreenProbe(uint2 size)
+void ReprojectScreenProbe(uint2 size,float2 primary,float depth)
 {
     StableFrames=0;
     OldestSampleAge=0;
 
     [unroll]for(uint i=0;i<4;i++)HistoryNeighbors[i]=InvalidHistoryProbe;
     float2 grid;
-    if(!PreviousProbeGrid(grid))return;
-    float depth=max(1e-5,dot(ProbePosition-Scene[0].xyz,Scene[3].xyz));
+    if(!PreviousProbeGrid(primary,depth,grid))return;
     [unroll]for(uint j=0;j<4;j++)
     {
         uint2 cell=uint2(clamp(grid+float2(j&1,j>>1),0,float2(size-1)));
@@ -188,7 +207,7 @@ void ReprojectScreenProbe(uint2 size)
         uint index=probe*ProbeHeaderSize;
         if(PreviousProbeAtlas[index+3].y==0)continue;
         float3 position=asfloat(uint3(PreviousProbeAtlas[index],PreviousProbeAtlas[index+1].x));
-        float relative=dot(position-ProbePosition,ProbeNormal)/depth;
+        float relative=abs(dot(position,ProbeNormal)-dot(ProbePosition,ProbeNormal))/depth;
         if(exp2(-10000*relative*relative)<=0.1)continue;
         HistoryNeighbors[j]=probe;
         // The probe age occupies six bits even when the view frame index wraps.

@@ -86,10 +86,7 @@ float3 ReflectionPositionFromUV(float2 uv,float depth)
 // Project either the reflector or a virtual hit at its supplied device depth.
 float3 ReflectionHistoryPosition(float2 screen,float deviceZ,float reprojectZ,float4 velocity)
 {
-    float4 scaleBias=LumenSceneScreenScaleBias();
-    float2 uv=screen*scaleBias.xy+scaleBias.wz;
-    float3 previous=ScreenHistoryPosition(screen,uv,reprojectZ);
-    return previous;
+    return LumenHistoryScreenPosition(screen,reprojectZ);
 }
 
 // Keep the half-rate reconstruction test on the same sampling pattern as traversal.
@@ -446,17 +443,14 @@ float DecodeReflectionAge(float encoded)
 }
 
 // Reproject the receiver or a virtual point behind it for narrow glossy lobes.
-bool ReflectionHistoryFootprint(FReflectionRay ray,float depth,out float3 projected)
+bool ReflectionHistoryFootprint(uint2 coord,float depth,out float3 projected)
 {
     projected=0;
-    float viewCos=max(1e-5,dot(-ray.view,Scene[3].xyz));
-    float3 direction=-ray.view/viewCos;
-    float3 relative=(Scene[0].xyz-PreviousEye.xyz)+direction*depth;
-    float z=dot(relative,PreviousForward.xyz);
-    if(z<=0)return false;
-    float2 xy=float2(dot(relative,PreviousRight.xyz),-dot(relative,PreviousUp.xyz));
-    float2 focal=PreviousEye.w*float2(1,Scene[5].y/Scene[5].x);
-    float2 pixel=(float2(PreviousRight.w,PreviousUp.w)+xy*focal/z)*PrimaryExtent/ViewExtent;
+    float2 screen=((float2(coord)+0.5)/PrimaryExtent*2-1)*float2(1,-1);
+    float4 clip=LumenPreviousClip(screen,NearClip/depth);
+    if(clip.w<=0)return false;
+    float z=NearClip*clip.w/clip.z;
+    float2 pixel=(clip.xy/clip.w*float2(0.5,-0.5)+0.5)*PrimaryExtent;
     if(any(pixel<0)||any(pixel>PrimaryExtent))return false;
     float2 inset=min(0.51,float2(PrimaryExtent)*0.5);
     projected=float3(clamp(pixel,inset,PrimaryExtent-inset)-0.5,z);
@@ -464,12 +458,12 @@ bool ReflectionHistoryFootprint(FReflectionRay ray,float depth,out float3 projec
 }
 
 // Match the previous denoiser space before correcting both moments for exposure.
-FReflectionHistorySample GatherReflectionHistory(FReflectionRay ray,float depth,bool virtualHit,
+FReflectionHistorySample GatherReflectionHistory(uint2 pixel,FReflectionRay ray,float depth,bool virtualHit,
     float noise,float exposure,float compression)
 {
     FReflectionHistorySample result=(FReflectionHistorySample)0;
     float3 projected;
-    if(!ReflectionHistoryFootprint(ray,depth,projected))return result;
+    if(!ReflectionHistoryFootprint(pixel,depth,projected))return result;
     uint2 origin=uint2(projected.xy);
     float2 f=frac(projected.xy);
     float threshold=0.03*projected.z*(0.5+noise)/clamp(dot(ray.normal,ray.view),0.1,1.);
@@ -553,13 +547,13 @@ float4 AccumulateReflection(uint2 pixel,FReflectionRay ray,int center,float expo
         float smoothness=saturate(1-ray.roughness);
         float dominance=smoothness*(sqrt(smoothness)+ray.roughness);
 #endif
-        FReflectionHistorySample surface=GatherReflectionHistory(ray,ray.depth,false,noise,exposure,compression);
+        FReflectionHistorySample surface=GatherReflectionHistory(pixel,ray,ray.depth,false,noise,exposure,compression);
         FReflectionHistorySample hit=(FReflectionHistorySample)0;
         if(dominance>0.5)
         {
             uint index=pixel.y*PrimaryExtent.x+pixel.x;
             float travel=asfloat(SceneInput[index*2+1].x);
-            hit=GatherReflectionHistory(ray,ray.depth+travel,true,noise,exposure,compression);
+            hit=GatherReflectionHistory(pixel,ray,ray.depth+travel,true,noise,exposure,compression);
         }
         if(surface.valid || hit.valid)
         {

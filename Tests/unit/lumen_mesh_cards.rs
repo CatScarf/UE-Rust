@@ -230,8 +230,54 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
     Ok(())
 }
 
+/// Check receiver and virtual-hit reprojection with a translated, off-center camera.
+fn check_clip_history() {
+    let rect = ue_core::FIntRect::new(8, 205, 1518, 813);
+    let mut view = ue_engine::FSceneView::orbit(rect, 0., 0., 1.);
+    view.origin = [0.; 3];
+    view.near_clip_plane = 10.;
+    let previous = view.history_projection();
+    view.origin = [30., 20., -5.];
+    let matrix = view
+        .history_projection()
+        .clip_to_prev_clip(&previous, [0.; 3]);
+    let packed = rhi::FRHIClipToPrevClip::from_matrix(matrix, [11., 22., 33.]).for_frame(true, 17);
+    assert_eq!(packed.rows[3][3].to_bits(), 17);
+    assert!(packed.is_valid());
+    assert_eq!(packed.rows[0][3], 11.);
+    let cut = packed.for_frame(false, 18);
+    assert!(!cut.is_valid());
+    assert_eq!(cut.rows[3][3].to_bits(), 18);
+    let [sx, sy] = view.projection_scale().map(|v| v as f32);
+    for depth in [100., 500., 1000.] {
+        let center = 1. - 2. * (view.center[1] - rect.min.y as f32) / rect.height() as f32;
+        let input = [0., center, view.near_clip_plane / depth, 1.];
+        let project = |column: usize| -> f32 {
+            input
+                .iter()
+                .zip(packed.rows)
+                .map(|(v, row)| v * row[column])
+                .sum()
+        };
+        let w = project(2);
+        assert!((project(0) / w - 30. * sx / (depth + 20.)).abs() < 1e-6);
+        assert!((project(1) / w - center + 5. * sy / (depth + 20.)).abs() < 1e-6);
+        assert!((input[2] / w - 10. / (depth + 20.)).abs() < 1e-6);
+    }
+    let rebased = view
+        .history_projection()
+        .clip_to_prev_clip(&previous, view.origin.map(f64::from));
+    for (i, row) in rebased.iter().enumerate() {
+        for (j, value) in row.iter().enumerate() {
+            let expected = if i == j { 1. } else { 0. };
+            assert!((value - expected).abs() < 1e-6);
+        }
+    }
+}
+
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
+    check_clip_history();
     check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;
     propagate_global_lighting_changes();
     check_clipmap_camera();

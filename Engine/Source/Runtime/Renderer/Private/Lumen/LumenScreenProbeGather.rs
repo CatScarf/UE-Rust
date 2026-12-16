@@ -32,8 +32,9 @@ pub(super) fn resolution(
 struct FProbeFrame {
     geometry: Weak<FRHIIndexedGeometry>,
     materials: Vec<Weak<FRHIMaterialShader>>,
-    projection: FRHIProbeHistory,
     extent: [u32; 2],
+    matrices: ue_engine::FViewMatrices,
+    origin: [f32; 3],
     pixel_aspect: f32,
     rect: [u32; 4],
 }
@@ -69,23 +70,12 @@ impl FProbeFrame {
                 .iter()
                 .filter_map(|s| s.pixel_shader.as_ref().map(Arc::downgrade)),
         );
-        let row = |[x, y, z]: [f32; 3], w| [x, y, z, w];
-        let center = view.center;
-        let min = view.rect.min;
-        let projection = FRHIProbeHistory {
-            propagate_global_lighting_change: false,
-            recapture_sky: false,
-            rows: [
-                row(view.origin, view.focal),
-                row(view.right, center[0] - min.x as f32),
-                row(view.up, center[1] - min.y as f32),
-                row(view.forward, 1.),
-            ],
-        };
+        let origin = view.origin;
         Self {
             geometry: Arc::downgrade(&pass.geometry),
             materials,
-            projection,
+            origin,
+            matrices: view.history_projection(),
             extent: view.primary_extent(),
             pixel_aspect: view.focal_y() / view.focal,
             rect: pass.rect,
@@ -144,17 +134,19 @@ impl FScreenProbeGatherTemporalState {
                     && frame.matches(pass, view.primary_extent())
             })
             .map(|frame| {
-                let mut projection = frame.projection;
-                projection.propagate_global_lighting_change =
-                    self.pending_lighting.propagates_change(self.lighting);
-                projection.recapture_sky = self.sky != self.pending_sky;
-                for (coordinate, offset) in projection.rows[0][..3]
-                    .iter_mut()
-                    .zip(view.origin_offset_this_frame)
-                {
-                    *coordinate = (f64::from(*coordinate) + offset) as f32;
+                let origin = std::array::from_fn(|i| {
+                    (f64::from(frame.origin[i]) + view.origin_offset_this_frame[i]) as f32
+                });
+                let matrix = view
+                    .history_projection()
+                    .clip_to_prev_clip(&frame.matrices, view.origin_offset_this_frame);
+                FRHIProbeHistory {
+                    clip_to_prev_clip: rhi::FRHIClipToPrevClip::from_matrix(matrix, origin),
+                    propagate_global_lighting_change: self
+                        .pending_lighting
+                        .propagates_change(self.lighting),
+                    recapture_sky: self.sky != self.pending_sky,
                 }
-                projection
             });
         if view.state_prev_view_info_is_read_only {
             self.previous = previous;

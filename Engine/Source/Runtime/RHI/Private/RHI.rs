@@ -1180,9 +1180,50 @@ impl FRHIReflectionTraceLayout {
     }
 }
 
+/// Share previous clip X, Y and W and the previous cache origin in sixteen root constants.
+#[repr(C, align(16))]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    bytemuck::Pod,
+    bytemuck::Zeroable,
+    render_core::FShaderParameters,
+)]
+pub struct FRHIClipToPrevClip {
+    pub rows: [[f32; 4]; 4],
+}
+
+impl FRHIClipToPrevClip {
+    /// Omit the invariant clip Z column when both perspectives share a near plane.
+    pub fn from_matrix(matrix: [[f32; 4]; 4], origin: [f32; 3]) -> Self {
+        let mut rows = matrix.map(|[x, y, _, w]| [x, y, w, 0.]);
+        for (row, component) in rows.iter_mut().zip(origin) {
+            row[3] = component;
+        }
+        Self { rows }
+    }
+
+    /// Keep the stochastic sequence running on camera cuts without exposing stale transforms.
+    pub fn for_frame(mut self, valid: bool, frame_index: u32) -> Self {
+        if !valid {
+            self = Self::default();
+        }
+        self.rows[3][3] = f32::from_bits(frame_index);
+        self
+    }
+
+    /// The image of the horizontal clip axis cannot vanish in a nonsingular perspective.
+    pub fn is_valid(&self) -> bool {
+        self.rows[0][..3].iter().any(|&v| v != 0.)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FRHIProbeHistory {
-    pub rows: [[f32; 4]; 4],
+    pub clip_to_prev_clip: FRHIClipToPrevClip,
     pub propagate_global_lighting_change: bool,
     pub recapture_sky: bool,
 }

@@ -249,7 +249,7 @@ pub(super) struct FReflectionPass {
     bilateral: ID3D12PipelineState,
     composite: ID3D12PipelineState,
     history: Option<[ID3D12Resource; 2]>,
-    previous: [[f32; 4]; 4],
+    previous: rhi::FRHIClipToPrevClip,
     use_screen_history: bool,
     committed_extent: Option<[u32; 2]>,
     traces: Option<ID3D12Resource>,
@@ -284,7 +284,7 @@ impl FReflectionPass {
                 "indirect lighting composite",
             )?,
             history: None,
-            previous: [[0.; 4]; 4],
+            previous: Default::default(),
             use_screen_history: false,
             committed_extent: None,
             traces: None,
@@ -520,13 +520,12 @@ impl FReflectionPass {
         projection: Option<rhi::FRHIProbeHistory>,
         frame_index: u32,
     ) {
-        self.previous = [[0.; 4]; 4];
-        if let Some(frame) = projection
-            && self.parameters.is_some_and(|p| p.world_trace_distance > 0.)
-        {
-            self.previous = frame.rows;
-        }
-        self.previous[3][3] = f32::from_bits(frame_index);
+        let history =
+            projection.filter(|_| self.parameters.is_some_and(|p| p.world_trace_distance > 0.));
+        self.previous = history
+            .map(|frame| frame.clip_to_prev_clip)
+            .unwrap_or_default()
+            .for_frame(history.is_some(), frame_index);
     }
 
     /// Select the pre-exposure buffer when the trace samples the previous opaque frame.
@@ -536,14 +535,14 @@ impl FReflectionPass {
 
     /// Require a previous opaque projection and a matching pair of accumulated moments.
     pub(super) fn history_valid(&self) -> bool {
-        self.previous[0][3] > 0.
+        self.previous.is_valid()
             && self.committed_extent == Some(self.size)
             && self.parameters.is_some_and(|p| p.temporal)
     }
 
     /// Reuse opaque scene color independently of the temporal denoiser permutation.
     fn has_screen_input(&self) -> bool {
-        self.use_screen_history && self.previous[0][3] > 0.
+        self.use_screen_history && self.previous.is_valid()
     }
 
     /// Preserve the last writable history while read-only views use the scratch plane.
@@ -606,7 +605,7 @@ impl FReflectionPass {
         // SAFETY: The deferred root signature reserves five words for the reflection settings.
         unsafe {
             list.SetComputeRoot32BitConstants(9, 5, constants.as_ptr().cast(), 0);
-            list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(12, 16, self.previous.rows.as_ptr().cast(), 0);
         }
         Ok(target)
     }
@@ -671,7 +670,7 @@ impl FReflectionPass {
         // SAFETY: Each allocation covers the dispatch and the barrier orders trace writes before resolve reads.
         unsafe {
             list.SetComputeRootShaderResourceView(11, previous.GetGPUVirtualAddress());
-            list.SetComputeRoot32BitConstants(12, 16, self.previous.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(12, 16, self.previous.rows.as_ptr().cast(), 0);
             let parameters = self
                 .parameters
                 .ok_or("Missing active reflection parameters")?;
@@ -840,13 +839,14 @@ impl FReflectionPass {
                 "PreviousReflectionTemporal",
                 "PreviousReflectionMoments",
             ];
-            let reads = if self.history_valid() {
-                &inputs[..]
-            } else {
-                // Keep the sequence index while disabling history reads in the temporal kernel.
-                list.SetComputeRoot32BitConstant(12, 0, 3);
-                &inputs[..6]
-            };
+            let valid = self.history_valid();
+            if !valid {
+                let transform = self
+                    .previous
+                    .for_frame(false, self.previous.rows[3][3].to_bits());
+                list.SetComputeRoot32BitConstants(12, 16, transform.rows.as_ptr().cast(), 0);
+            }
+            let reads = if valid { &inputs[..] } else { &inputs[..6] };
             dump.begin("Scene/Lumen/ReflectionDenoiserTemporal", reads);
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
             dump.end();

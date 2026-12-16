@@ -699,9 +699,12 @@ impl FD3D12DynamicRHI {
                 let mut history = None;
                 let mut screen_history = None;
                 let mut lighting = None;
-                let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
-                // Preserve all index bits independently of the optional previous projection.
-                rows[3][3] = f32::from_bits(self.view_frame_index);
+                let projection = self
+                    .probe_history
+                    .map(|history| history.clip_to_prev_clip)
+                    .unwrap_or_default()
+                    .for_frame(self.probe_history.is_some(), self.view_frame_index);
+                let rows = &projection.rows;
                 let sky_view = self
                     .sky_view_pipeline
                     .as_ref()

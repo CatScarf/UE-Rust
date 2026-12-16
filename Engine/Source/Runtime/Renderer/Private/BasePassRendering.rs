@@ -14,6 +14,7 @@ use volume::FConvexVolume;
 struct FDrawKey {
     mesh: u64,
     revision: u64,
+    vertex_clock: Option<[u32; 2]>,
     primitive: u32,
     inputs: [u32; 6],
     extra_uv: [u8; 2],
@@ -300,10 +301,15 @@ pub(super) fn opaque(
         let Some(shape) = entry.mesh else {
             return Ok(None);
         };
-        let mut batches = shape.batches(view.surface_override.is_some());
+        let batches = shape
+            .batches(view.surface_override.is_some())
+            .enumerate()
+            .filter(|(_, b)| view.surface_override.is_some() || !b.is_volume());
         let first = draw_index;
+        let submitted =
+            u32::try_from(batches.clone().count()).map_err(|e| format!("Draw count: {e}"))?;
         draw_index = draw_index
-            .checked_add(batches.len() as u32)
+            .checked_add(submitted)
             .ok_or("Draw index overflow")?;
         let (center, size) = shape.render_bounds();
         let visible = volume.intersects(center, size);
@@ -313,7 +319,7 @@ pub(super) fn opaque(
                 continue;
             }
         }
-        for (ordinal, batch) in batches.by_ref().enumerate() {
+        for (index, (ordinal, batch)) in batches.enumerate() {
             if batch.is_empty() {
                 continue;
             }
@@ -332,7 +338,7 @@ pub(super) fn opaque(
                     if !deferred
                         && matches!(
                             program.blend,
-                            EBlendMode::Additive | EBlendMode::Translucent
+                            EBlendMode::Additive | EBlendMode::Translucent | EBlendMode::Modulate
                         )
                     {
                         continue;
@@ -371,7 +377,7 @@ pub(super) fn opaque(
                 .pixel_shader
                 .as_ref()
                 .is_some_and(|code| code.tangent_space);
-            let primitive = first + ordinal as u32 + 1;
+            let primitive = first + index as u32 + 1;
             let transient = deferred && batch.is_transient();
             if deferred {
                 let target = if transient {
@@ -381,6 +387,7 @@ pub(super) fn opaque(
                 };
                 target.push(FDrawKey {
                     mesh: shape.render_id(),
+                    vertex_clock: batch.vertex_time_key(clock),
                     revision: if transient {
                         shape.position_revision()
                     } else {
@@ -530,7 +537,7 @@ pub(super) fn opaque(
         let translucent_distance = if material
             .pixel_shader
             .as_ref()
-            .is_some_and(|s| s.attachment == 4)
+            .is_some_and(|s| matches!(s.attachment, 4 | 7))
         {
             let (center, _) = batch.bounds().unwrap_or_else(|| batch.mesh.render_bounds());
             Some(
@@ -546,7 +553,7 @@ pub(super) fn opaque(
         let dynamic = index >= static_count;
         if dynamic {
             first_dynamic.get_or_insert(sections.len());
-            if caster {
+            if caster || (cast_shadow && batch.vertex_time_key(clock).is_some()) {
                 shadows.animated = true;
             }
         }
@@ -613,8 +620,19 @@ pub(super) fn opaque(
             .reserve(batch.triangles().len())
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
         let mut card_ranges = Vec::new();
+        let mut vertex_factory = batch.dynamic_vertices(clock);
         for triangle in batch.triangles() {
-            let face = shape.render_faces()[triangle];
+            let face = if let Some(factory) = vertex_factory.as_mut() {
+                factory
+                    .triangle(
+                        shape.faces()[triangle],
+                        shape.normals().get(triangle).copied(),
+                        shape.texture_coordinates().get(triangle).copied(),
+                    )
+                    .map_err(|e| format!("Displace primitive {i} triangle {triangle}: {e}"))?
+            } else {
+                shape.render_faces()[triangle]
+            };
             let Some(flat) = geometric_normal(face) else {
                 continue;
             };

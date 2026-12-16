@@ -92,9 +92,39 @@ impl<'a> FStaticMeshBatch<'a> {
         self.mesh.component_trace_bounds(first, last)
     }
 
-    /// Separate changing labels from stationary surfaces sharing an actor.
+    /// Return only the time sources used by this section's live displacement expressions.
+    pub fn vertex_time_key(self, clock: [f32; 2]) -> Option<[u32; 2]> {
+        self.resource()?
+            .program
+            .as_ref()?
+            .vertex_shader
+            .as_ref()?
+            .time_key(clock)
+    }
+
+    /// Bind an animated section without changing the asset's static collision geometry.
+    pub fn dynamic_vertices(
+        self,
+        clock: [f32; 2],
+    ) -> Option<super::scene_proxy::FDynamicMeshVertexFactory<'a>> {
+        let shader = self
+            .resource()?
+            .program
+            .as_ref()?
+            .vertex_shader
+            .as_deref()?;
+        shader.time_key(clock)?;
+        Some(super::scene_proxy::FDynamicMeshVertexFactory::new(
+            shader,
+            self.mesh.center,
+            self.mesh.size,
+            clock,
+        ))
+    }
+
+    /// Separate changing materials and labels from stationary surfaces sharing an actor.
     pub fn is_transient(self) -> bool {
-        if self.mesh.motion.is_some() {
+        if self.mesh.motion.is_some() || self.vertex_time_key([0.; 2]).is_some() {
             return true;
         }
         if self.mesh.is_displaced() || self.section.is_none() {
@@ -116,6 +146,13 @@ impl<'a> FStaticMeshBatch<'a> {
             Some(section) => section.surface.as_ref()?.as_ref().ok(),
             None => self.mesh.resource(),
         }
+    }
+
+    /// Separate participating media from opaque, translucent and shadow mesh passes.
+    pub fn is_volume(self) -> bool {
+        self.resource()
+            .and_then(|r| r.program.as_deref())
+            .is_some_and(|p| p.volume_domain)
     }
 
     /// Keep empty atlas pages addressable even when no triangles are currently visible.

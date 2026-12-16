@@ -1,5 +1,6 @@
 use super::widget::FWidget;
-use ue_core::config::FConfigFile;
+use ue_core::config::{FConfigFile, FConfigStruct};
+use ue_engine::FLevelViewportInfo;
 
 const SECTION: &str = "/Script/UnrealEd.LevelEditorViewportSettings";
 const FLAGS: [&str; 3] = ["GridEnabled", "RotGridEnabled", "SnapScaleEnabled"];
@@ -21,6 +22,7 @@ pub struct ULevelEditorViewportSettings {
     pub center_zoom_around_cursor: bool,
     pub mouse_scroll_camera_speed: i32,
     pub minimum_orthographic_zoom: f32,
+    editor_views: std::collections::BTreeMap<String, Vec<Option<FLevelViewportInfo>>>,
 }
 
 impl Default for ULevelEditorViewportSettings {
@@ -45,11 +47,72 @@ impl Default for ULevelEditorViewportSettings {
             center_zoom_around_cursor: true,
             mouse_scroll_camera_speed: 5,
             minimum_orthographic_zoom: 250.,
+            editor_views: Default::default(),
         }
     }
 }
 
 impl ULevelEditorViewportSettings {
+    /// Resolve editor camera state by the world's full soft object path.
+    pub fn editor_views(
+        &self,
+        package: &str,
+        object: &str,
+    ) -> Option<&[Option<FLevelViewportInfo>]> {
+        let path = format!("{package}.{object}").to_ascii_lowercase();
+        self.editor_views.get(&path).map(Vec::as_slice)
+    }
+
+    /// Replace the viewport array as a unit when the user has a matching world entry.
+    fn read_editor_views(&mut self, raw: &str) -> Result<(), String> {
+        let entries =
+            FConfigStruct::object_map(raw).map_err(|e| format!("Decode EditorViews: {e}"))?;
+        self.editor_views.clear();
+        for (path, world) in entries {
+            let Some(info) = world.member("LevelViewportsInfo") else {
+                continue;
+            };
+            let slots = FConfigStruct::array(info)
+                .map_err(|e| format!("Read viewport slots on {path}: {e}"))?;
+            let mut views = Vec::with_capacity(slots.len());
+            for (index, slot) in slots.into_iter().enumerate() {
+                let pose = Self::read_viewport(&slot)
+                    .map_err(|e| format!("Read {path} viewport {index}: {e}"))?;
+                views.push(pose);
+            }
+            self.editor_views.insert(path.to_ascii_lowercase(), views);
+        }
+        Ok(())
+    }
+
+    /// Decode omitted transform components using the serialized struct defaults.
+    fn read_viewport(slot: &FConfigStruct<'_>) -> Result<Option<FLevelViewportInfo>, String> {
+        let position = slot.member("CamPosition");
+        let rotation = slot.member("CamRotation");
+        if position.is_none() && rotation.is_none() {
+            return Ok(None);
+        }
+        let vector = |field: Option<&str>, axes: [&str; 3]| -> Result<[f32; 3], String> {
+            let mut values = [0.; 3];
+            if let Some(raw) = field {
+                let record =
+                    FConfigStruct::parse(raw).map_err(|e| format!("Read camera tuple: {e}"))?;
+                for (value, axis) in values.iter_mut().zip(axes) {
+                    *value = record
+                        .scalar(axis, 0.)
+                        .map_err(|e| format!("Decode camera {axis}: {e}"))?;
+                }
+            }
+            Ok(values)
+        };
+        Ok(Some(FLevelViewportInfo {
+            cam_position: vector(position, ["X", "Y", "Z"])
+                .map_err(|e| format!("Camera position: {e}"))?,
+            cam_rotation: vector(rotation, ["Pitch", "Yaw", "Roll"])
+                .map_err(|e| format!("Camera rotation: {e}"))?,
+        }))
+    }
+
     /// Convert one wheel notch to world units using the viewport camera speed table.
     pub fn dolly_distance(&self) -> f32 {
         let speed = [0.033, 0.1, 0.33, 1., 3., 8., 16., 32.];
@@ -61,6 +124,11 @@ impl ULevelEditorViewportSettings {
         let mut result = Self::default();
         let mut power = false;
         for layer in layers {
+            if let Some(raw) = layer.values(SECTION, "EditorViews").last() {
+                result
+                    .read_editor_views(raw)
+                    .map_err(|e| format!("Read per-user level viewports: {e}"))?;
+            }
             result.linked_orthographic_viewports = layer
                 .get_bool(SECTION, "bUseLinkedOrthographicViewports")
                 .unwrap_or(result.linked_orthographic_viewports);

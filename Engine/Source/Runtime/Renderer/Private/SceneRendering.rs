@@ -14,6 +14,8 @@ mod simple_elements;
 mod translucent_lighting;
 #[path = "VolumetricFog.rs"]
 pub mod volumetric_fog;
+#[path = "VolumetricFogVoxelization.rs"]
+mod volumetric_fog_voxelization;
 pub use translucent_lighting::FTranslucencyLightingVolume;
 #[path = "BlueNoise.rs"]
 mod blue_noise;
@@ -314,7 +316,7 @@ impl FSceneRenderer {
             .iter()
             .flatten()
             .flat_map(|c| c.batches(false))
-            .filter(|b| !b.is_empty())
+            .filter(|b| !b.is_empty() && !b.is_volume())
             .filter_map(|c| c.resource()?.program.as_deref())
         {
             let shader = ue_engine::material_compiler::FMaterialShader::translate(p)
@@ -399,6 +401,7 @@ impl FSceneRenderer {
                     draws.extend(
                         shape
                             .batches(view.surface_override.is_some())
+                            .filter(|b| view.surface_override.is_some() || !b.is_volume())
                             .map(|batch| (i, actor, Some(batch))),
                     );
                 } else {
@@ -569,8 +572,15 @@ impl FSceneRenderer {
             u32::try_from(offset).map_err(|e| format!("Ray scene address: {e}"))?
         };
         offset += ray_scene.row_count();
+        let volumes = if fog.is_some_and(|(layer, _)| layer.volumetric) {
+            volumetric_fog_voxelization::FVolumeMeshBatch::collect(view, world)
+                .map_err(|e| format!("Collect volumetric primitives: {e}"))?
+        } else {
+            Vec::new()
+        };
         let fog_lights = offset;
         if fog.is_some_and(|(layer, _)| layer.volumetric) {
+            offset += volumetric_fog_voxelization::FVolumeMeshBatch::rows(&volumes);
             offset += (lights.len() + local.len()).div_ceil(4);
         }
         let sprites = simple_elements::FBatchedElements::collect(view, world);
@@ -909,6 +919,7 @@ impl FSceneRenderer {
         }
         ray_scene.upload(data);
         if fog.is_some_and(|(layer, _)| layer.volumetric) {
+            volumetric_fog_voxelization::FVolumeMeshBatch::upload(&volumes, data);
             let mut values = lights
                 .iter()
                 .map(|l| l.volumetric_scattering_intensity)

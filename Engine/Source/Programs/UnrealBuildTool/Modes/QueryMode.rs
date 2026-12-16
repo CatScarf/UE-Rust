@@ -803,12 +803,16 @@ fn properties(path: &Path) -> crate::Outcome<()> {
                 Some("FunctionExpressionInput" | "FunctionExpressionOutput")
             ) {
                 let rows = field
-                    .structures(&package.names, package.summary.ue5, &field.types[2])
+                    .structures(
+                        &package.names,
+                        package.summary.property_version(),
+                        &field.types[2],
+                    )
                     .map_err(|e| format!("{} inspection failed: {e}", field.name))?;
                 for (i, row) in rows.iter().enumerate() {
                     for pin in row {
                         let value = match pin.types.get(1).map(String::as_str) {
-                            Some("ExpressionInput") => describe_pin(&package, pin.data)
+                            Some("ExpressionInput") => describe_pin(&package, pin)
                                 .map_err(|e| format!("Function pin failed: {e}"))?,
                             Some("Guid") => format!(
                                 "{:x?}",
@@ -832,27 +836,19 @@ fn properties(path: &Path) -> crate::Outcome<()> {
                         data.guid().map_err(|e| format!("GUID failed: {e}"))?
                     )
                 }
-                "NameProperty" if field.data.len() == 8 => package
-                    .names
-                    .resolve(&mut data)
-                    .map_err(|e| format!("Property name failed: {e}"))?,
+                "NameProperty" | "ByteProperty" | "EnumProperty" if field.data.len() == 8 => {
+                    package
+                        .names
+                        .resolve(&mut data)
+                        .map_err(|e| format!("Property name failed: {e}"))?
+                }
                 "StructProperty"
                     if field.types.get(1).is_some_and(|t| {
                         t == "ExpressionInput" || t.ends_with("MaterialInput")
-                    }) && field.data.len() >= 36 =>
+                    }) =>
                 {
-                    let mut description = describe_pin(&package, &field.data[..36])
-                        .map_err(|e| format!("{} link failed: {e}", field.name))?;
-                    if field.data.len() >= 44 && field.data[36..40] == 1i32.to_le_bytes() {
-                        let values = field.data[40..]
-                            .as_chunks::<4>()
-                            .0
-                            .iter()
-                            .map(|v| f32::from_le_bytes(*v))
-                            .collect::<Vec<_>>();
-                        description = format!("Constant {values:?}");
-                    }
-                    description
+                    describe_pin(&package, &field)
+                        .map_err(|e| format!("{} link failed: {e}", field.name))?
                 }
                 "FloatProperty" if field.data.len() == 4 => format!(
                     "{}",
@@ -906,9 +902,15 @@ fn properties(path: &Path) -> crate::Outcome<()> {
 }
 
 /// Describe a serialized graph edge using its package-local expression name.
-fn describe_pin(package: &core_uobject::package::FPackage, bytes: &[u8]) -> Result<String, String> {
-    let pin = ue_engine::material_input::FExpressionInput::link(bytes)
-        .map_err(|e| format!("Pin failed: {e}"))?;
+fn describe_pin(
+    package: &core_uobject::package::FPackage,
+    field: &core_uobject::property::FPropertyTag<'_>,
+) -> Result<String, String> {
+    let pin = ue_engine::material_input::FExpressionInput::read_property(package, field)
+        .map_err(|e| format!("Decode expression pin: {e}"))?;
+    if let Some(value) = pin.constant {
+        return Ok(format!("Constant {value:?}"));
+    }
     if pin.expression == 0 {
         return Ok("Disconnected".into());
     }

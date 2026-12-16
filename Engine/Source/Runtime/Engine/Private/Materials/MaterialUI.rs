@@ -16,8 +16,8 @@ impl<'a> FMaterialCompiler<'a> {
     ) -> Result<FObjectThumbnail, String> {
         let mut compiler = Self::new(instances, resolve);
         let blend = EBlendMode::read(bytes, package).map_err(|e| format!("UI blend: {e}"))?;
-        if blend == EBlendMode::Additive {
-            return Err("Additive UI requires destination blending".into());
+        if matches!(blend, EBlendMode::Additive | EBlendMode::Modulate) {
+            return Err("UI material requires destination blending".into());
         }
         compiler.program.blend = blend;
         let scope = Scope {

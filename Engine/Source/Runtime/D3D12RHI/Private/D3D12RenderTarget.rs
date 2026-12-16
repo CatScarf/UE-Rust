@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct FSceneTextures {
     pub color: resolve::FPackedSceneColor,
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
-    pub(super) images: [ID3D12Resource; 9],
+    pub(super) images: [ID3D12Resource; 10],
     sky_view: Option<ID3D12Resource>,
     pub(super) color_grading: ID3D12Resource,
     pub(super) display_extent: [u32; 2],
@@ -237,7 +237,7 @@ impl FSkyLightCapture {
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::DISPLAY_SLOT + 7;
+    const BASE: u32 = FSceneTextures::DISPLAY_SLOT + 8;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -384,6 +384,8 @@ impl FSceneTextures {
             slot.ptr += stride;
             device.CreateUnorderedAccessView(&self.overlay, None, None, slot);
             device.CreateRenderTargetView(&self.view_family, None, self.family_target());
+            slot.ptr += stride;
+            device.CreateShaderResourceView(&self.images[Self::MODULATION], None, slot);
         }
     }
 
@@ -696,7 +698,8 @@ impl FSceneTextures {
     pub(super) const SAMPLED: [usize; 6] = [0, 1, 2, 5, 6, 7];
     pub(super) const SELECTION: usize = 7;
     pub(super) const TRANSLUCENCY: usize = 6;
-    pub(super) const FORMATS: [DXGI_FORMAT; 9] = [
+    pub(super) const MODULATION: usize = 9;
+    pub(super) const FORMATS: [DXGI_FORMAT; 10] = [
         DXGI_FORMAT_R10G10B10A2_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM,
         DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
@@ -706,6 +709,7 @@ impl FSceneTextures {
         DXGI_FORMAT_R16G16B16A16_FLOAT,
         DXGI_FORMAT_R32_FLOAT,
         DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
     ];
 
     /// Allocate an attachment that never receives compute writes.
@@ -854,6 +858,7 @@ impl FSceneTextures {
             translucency,
             selection,
             custom,
+            modulation,
         ] = Self::FORMATS.map(|format| Self::image(device, size, format));
         let images = [
             a.map_err(|e| format!("GBuffer A: {e}"))?,
@@ -865,6 +870,7 @@ impl FSceneTextures {
             translucency.map_err(|e| format!("Deferred translucency: {e}"))?,
             selection.map_err(|e| format!("Editor selection depth: {e}"))?,
             custom.map_err(|e| format!("Deferred custom data: {e}"))?,
+            modulation.map_err(|e| format!("Deferred modulation: {e}"))?,
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
@@ -1502,6 +1508,17 @@ impl FSceneTextures {
         D3D12_RESOURCE_STATE_DEPTH_READ.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0,
     );
 
+    /// Accumulate colored background transmission independently from translucent radiance.
+    pub(super) fn bind_modulation(&self, list: &ID3D12GraphicsCommandList) {
+        let target = self.target(Self::MODULATION);
+        #[allow(unsafe_code)]
+        // SAFETY: The color view shares the active read-only depth extent and frame lifetime.
+        unsafe {
+            list.OMSetRenderTargets(1, Some(&target), false, Some(&self.translucent_dsv));
+            list.ClearRenderTargetView(target, &[1.; 4], None);
+        }
+    }
+
     /// Restore the depth state expected by deferred resolve and the next frame.
     pub(super) fn finish_translucency(&self, list: &ID3D12GraphicsCommandList) {
         FD3D12DynamicRHI::transition(
@@ -1536,10 +1553,12 @@ impl FSceneTextures {
             }
         }
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
-        for index in Self::DEFERRED
-            .into_iter()
-            .chain([Self::TRANSLUCENCY, Self::SELECTION, 3])
-        {
+        for index in Self::DEFERRED.into_iter().chain([
+            Self::TRANSLUCENCY,
+            Self::MODULATION,
+            Self::SELECTION,
+            3,
+        ]) {
             FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
         }
     }

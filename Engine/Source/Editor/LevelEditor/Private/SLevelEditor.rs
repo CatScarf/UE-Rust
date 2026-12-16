@@ -880,9 +880,13 @@ impl SLevelEditor {
             if let Err(e) = world.load_world_settings(&bytes, true) {
                 tracing::warn!(reason=%e,"Cannot load map settings");
             }
-            match ue_engine::FLevelViewportInfo::read(&bytes) {
-                Ok(views) => world.editor_views = views,
-                Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
+            if let Some(views) = self.grids.editor_views(&asset.package_name, &asset.name) {
+                world.editor_views = views.to_vec();
+            } else {
+                match ue_engine::FLevelViewportInfo::read(&bytes) {
+                    Ok(views) => world.editor_views = views,
+                    Err(e) => tracing::warn!(reason=%e,"Cannot load saved editor camera"),
+                }
             }
         }
         if let (Some(mounts), Some(partition)) = (&self.mounts, &world.partition)

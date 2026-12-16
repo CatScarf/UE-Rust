@@ -6,6 +6,59 @@ type Vector = [f32; 3];
 type TexCoords = [[f32; 2]; 3];
 type Replacement<'a> = Option<(usize, Option<&'a FMaterialResource>)>;
 
+/// Evaluate one draw against immutable source geometry with a private register file.
+pub struct FDynamicMeshVertexFactory<'a> {
+    shader: &'a FMaterialVertexShader,
+    registers: Vec<Vector>,
+    clock: [f32; 2],
+    center: Vector,
+    radius: f32,
+}
+
+impl<'a> FDynamicMeshVertexFactory<'a> {
+    /// Bind the source bounds and the current view's game and real clocks once per draw.
+    pub(super) fn new(
+        shader: &'a FMaterialVertexShader,
+        center: Vector,
+        size: Vector,
+        clock: [f32; 2],
+    ) -> Self {
+        Self {
+            shader,
+            registers: shader.registers(),
+            clock,
+            center,
+            radius: 0.5 * size[0].hypot(size[1]).hypot(size[2]),
+        }
+    }
+
+    /// Run world position offset on all three corners before building the raster stream.
+    pub fn triangle(
+        &mut self,
+        face: Triangle,
+        normals: Option<Triangle>,
+        uv: Option<TexCoords>,
+    ) -> Result<Triangle, String> {
+        let normal = normals.unwrap_or_else(|| [FDisplacedMesh::normal(face); 3]);
+        let corners = uv.unwrap_or_default();
+        let mut result = face;
+        for (corner, position) in result.iter_mut().enumerate() {
+            let input = FMaterialVertexParameters {
+                position: *position,
+                normal: normal[corner],
+                uv: corners[corner],
+                center: self.center,
+                radius: self.radius,
+            };
+            *position = self
+                .shader
+                .position(input, &mut self.registers, self.clock)
+                .map_err(|e| format!("World position offset at corner {corner}: {e}"))?;
+        }
+        Ok(result)
+    }
+}
+
 pub(super) struct FDisplacedMesh {
     faces: Vec<Triangle>,
     tree: TMeshAABBTree3,
@@ -37,38 +90,28 @@ impl FDisplacedMesh {
         replacement: Replacement<'_>,
     ) -> Result<Option<Self>, String> {
         let mut output = None;
-        let radius = 0.5 * size[0].hypot(size[1]).hypot(size[2]);
         for section in sections {
             let Some(shader) = Self::shader(section, replacement) else {
                 continue;
             };
+            if shader.time_key([0.; 2]).is_some() {
+                continue;
+            }
             let vertices = output.get_or_insert_with(|| faces.to_vec());
-            let mut registers = shader.registers();
+            let mut draw = FDynamicMeshVertexFactory::new(shader, center, size, [0.; 2]);
             for &index in section.triangles() {
                 let triangle = faces
                     .get(index)
                     .ok_or_else(|| format!("Missing triangle {index}"))?;
-                let normal = normals
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| [Self::normal(*triangle); 3]);
-                let corners = uv.get(index).copied().unwrap_or_default();
-                for (corner, &position) in triangle.iter().enumerate() {
-                    let input = FMaterialVertexParameters {
-                        position,
-                        normal: normal[corner],
-                        uv: corners[corner],
-                        center,
-                        radius,
-                    };
-                    vertices[index][corner] =
-                        shader.position(input, &mut registers).map_err(|e| {
-                            format!(
-                                "Group {} triangle {index} corner {corner}: {e}",
-                                section.polygon_group
-                            )
-                        })?;
-                }
+                vertices[index] = draw
+                    .triangle(
+                        *triangle,
+                        normals.get(index).copied(),
+                        uv.get(index).copied(),
+                    )
+                    .map_err(|e| {
+                        format!("Group {} triangle {index}: {e}", section.polygon_group)
+                    })?;
             }
         }
         let Some(faces) = output else {

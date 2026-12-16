@@ -287,8 +287,9 @@ uint NextInstance(uint base, uint tileMask, uint chunks, uint count, inout uint 
 #include "../Lumen/LumenScreenProbeGather.usf"
 
 // Fold visible transparent sections front to back, preserving opaque coverage and depth.
-float4 CompositeTranslucency(uint primary,uint4 bins,uint count,uint first,float3 origin,float3 ray,float3 invRay,float depth,bool sorted)
+float4 CompositeTranslucency(uint primary,uint4 bins,uint count,uint first,float3 origin,float3 ray,float3 invRay,float depth,bool sorted,out float3 modulation)
 {
+    modulation=1;
     float4 result=float4(0,0,0,1);
     float previous=0;
     uint last=0;
@@ -334,8 +335,10 @@ float4 CompositeTranslucency(uint primary,uint4 bins,uint count,uint first,float
         float3 optics=1;
         MaterialColorGrad(material,origin+ray*nearest,normal,0,0,float3x2(coord,0,0,0,0),properties,mapped,emission,optics);
         float alpha=saturate(optics.x);
-        result.rgb+=result.w*alpha*emission;
-        if(OpticalInputs(material).x==3)result.w*=1-alpha;
+        float mode=OpticalInputs(material).x;
+        if(mode==4)modulation*=emission;
+        else result.rgb+=result.w*alpha*emission;
+        if(mode==3)result.w*=1-alpha;
         if(result.w==0)break;
     }
     return result;
@@ -406,9 +409,10 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         if(track && t>0) selected = i;
         if(t>0 && t<depth) { hit=i; face=primitive; depth=t; faceNormal=candidate; uv=texcoord; }
     }
+    float3 modulation=1;
     float4 layer=float4(0,0,0,1);
     [branch] if(blend>=2 && (uint)Scene[3].w==3)
-        layer=CompositeTranslucency(primary,bins,count,first,origin,ray,invRay,depth,blend==3);
+        layer=CompositeTranslucency(primary,bins,count,first,origin,ray,invRay,depth,blend>=3,modulation);
     if(selected != 0 && selected != hit) selected |= HIDDEN_SELECTION;
     if(hit==0)
     {
@@ -418,9 +422,9 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray,true);
             if(hasFog) background=HeightFog(background,fog,ray,depth);
-            return FilmDisplay(film,background*layer.w+layer.rgb,pixel);
+            return FilmDisplay(film,background*layer.w*modulation+layer.rgb,pixel);
         }
-        if(!parallel) return Sky(ray)*layer.w+LinearToDisplay(layer.rgb);
+        if(!parallel) return Sky(ray)*layer.w*modulation+LinearToDisplay(layer.rgb);
         return float3(0.12,0.12,0.12);
     }
     float3 p = origin+depth*ray;
@@ -534,7 +538,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             if(LightBlocked(incident,p,normal,first,count,hit,shadow,tileMask,bins.z))continue;
             color+=DirectSurface(normal,-ray,incident.direction,base,roughness,metallic,specular)*incident.energy;
         }
-        if(mode==3)color=(color+emission)*layer.w+layer.rgb;
+        if(mode==3)color=(color+emission)*layer.w*modulation+layer.rgb;
         if(hasFog && !parallel) color=HeightFog(color,fog,ray,depth);
         float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);
@@ -554,7 +558,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     if(material && mode==3)
     {
         float3 radiance=ShadeSurface(normal,-ray,light,saturate(surface.rgb),surface.w,saturate(properties.y),properties.z,visibility);
-        shaded=LinearToDisplay((radiance*occlusion*materialAO+emission)*layer.w+layer.rgb);
+        shaded=LinearToDisplay((radiance*occlusion*materialAO+emission)*layer.w*modulation+layer.rgb);
     }
     return lerp(shaded,ink,outline);
 }

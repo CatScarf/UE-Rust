@@ -418,8 +418,17 @@ fn grid_settings() -> Result<(), String> {
     )
     .map_err(|e| format!("Base: {e}"))?;
     let project=parse("-DecimalGridSizes=5\n+DecimalGridSizes=10\n+DecimalGridSizes=20\nCurrentPosGridSize=99\n!CommonRotGridSizes=ClearArray\n.CommonRotGridSizes=25").map_err(|e|format!("Overrides: {e}"))?;
+    let cameras=parse(r#"EditorViews=(("/Game/Maps/One.One",(LevelViewportsInfo=((),(CamUpdated=True),(),(CamPosition=(X=16.25,Y=-7,Z=42),CamRotation=(Yaw=90,Pitch=-15))))),("/Game/Maps/Two.Two",(LevelViewportsInfo=(()))))"#)
+        .map_err(|e|format!("Camera settings: {e}"))?;
     let mut settings =
-        Settings::from_layers(&[base, project]).map_err(|e| format!("Load grids: {e}"))?;
+        Settings::from_layers(&[base, project, cameras]).map_err(|e| format!("Load grids: {e}"))?;
+    let views = settings
+        .editor_views("/Game/Maps/one", "One")
+        .ok_or("Missing world views")?;
+    let pose = views[3].ok_or("Perspective camera not restored")?;
+    assert_eq!(pose.cam_position, [16.25, -7., 42.]);
+    assert_eq!(pose.cam_rotation, [-15., 90., 0.]);
+    assert!(settings.editor_views("/Game/Other/One", "One").is_none());
     assert_eq!(settings.sizes[0], [1., 10., 20.]);
     assert_eq!(settings.indices, [2, 0, 3]);
     assert!(!settings.enabled[1]);

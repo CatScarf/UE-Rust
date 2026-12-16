@@ -709,6 +709,9 @@ fn render_map(
         .map_err(|e| format!("Map device: {e}"))?;
     let mut renderer = renderer::FSceneRenderer::new(Box::new(backend));
     renderer.backend.set_gpu_timing(true);
+    renderer
+        .set_game_time(Some(0.))
+        .map_err(|e| format!("Pause material animation: {e}"))?;
     let mut stats = renderer::FRenderTimings::default();
     let slate = vec![0; 320 * 180 * 4];
     let pixels = renderer
@@ -774,7 +777,14 @@ fn render_map(
     moved.cam_rotation[1] += 12.;
     view.perspective(moved, 1.);
     let second = renderer
-        .render_timed(&[view], world, extent, &slate, true, &mut stats)
+        .render_timed(
+            std::slice::from_ref(&view),
+            world,
+            extent,
+            &slate,
+            true,
+            &mut stats,
+        )
         .map_err(|e| format!("Move map camera: {e}"))?
         .ok_or("Missing second map readback")?;
     let gpu = renderer
@@ -810,6 +820,36 @@ fn render_map(
         return Err(format!(
             "Camera update failed to retain resident geometry on {path}"
         ));
+    }
+    let animated = view
+        .primitives(world)
+        .filter_map(|entry| entry.mesh)
+        .flat_map(|shape| shape.batches(false))
+        .any(|batch| batch.vertex_time_key([0., 0.]) != batch.vertex_time_key([0.25, 0.]));
+    if animated {
+        renderer
+            .set_game_time(Some(0.25))
+            .map_err(|e| format!("Advance vertex clock: {e}"))?;
+        renderer
+            .render_timed(&[view], world, extent, &slate, true, &mut stats)
+            .map_err(|e| format!("Render animated geometry: {e}"))?
+            .ok_or("Missing animated readback")?;
+        let next = renderer
+            .backend
+            .gpu_timings()
+            .ok_or("Missing animated vertex profile")?;
+        eprintln!(
+            "Map animation {path} triangles={} geometry={}",
+            stats.dynamic_triangles, next.geometry_upload_bytes
+        );
+        if stats.dynamic_triangles == 0
+            || next.geometry_upload_bytes == 0
+            || next.geometry_upload_bytes >= cold.geometry_upload_bytes
+        {
+            return Err(format!(
+                "Animation did not isolate the changing vertex stream on {path}"
+            ));
+        }
     }
     Ok(())
 }

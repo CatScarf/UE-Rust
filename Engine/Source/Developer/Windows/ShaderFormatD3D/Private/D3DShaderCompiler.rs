@@ -224,6 +224,91 @@ struct FSceneShaderLibrary {
     radiosity: Vec<u8>,
 }
 
+/// Link the mounted raster hair model and its transmittance structure without path tracing permutations.
+fn link_hair_shading(out: &mut Vec<u8>, common: &[u8], bsdf: &[u8]) -> Result<(), String> {
+    use shader_compiler_common::minifier::{self, FShaderDefinitions};
+    let shared =
+        std::str::from_utf8(common).map_err(|e| format!("Decode hair declarations: {e}"))?;
+    let definitions =
+        FShaderDefinitions::parse(common).map_err(|e| format!("Parse hair declarations: {e}"))?;
+    out.extend_from_slice(b"\n#define MATERIAL_HAIR_USE_BACKLIT 0\n");
+    for line in shared
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("#define HAIR_COMPONENT_"))
+    {
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\n');
+    }
+    out.extend_from_slice(
+        definitions
+            .structure("FHairTransmittanceData")
+            .map_err(|e| format!("Link transmittance state: {e}"))?,
+    );
+    definitions
+        .append(out, &[("InitHairTransmittanceData", &["bool"])])
+        .map_err(|e| format!("Link transmittance initialization: {e}"))?;
+    out.push(b'\n');
+    out.extend_from_slice(
+        minifier::standalone_entry(common, "HairColorToAbsorption")
+            .map_err(|e| format!("Link hair absorption: {e}"))?,
+    );
+    let text = std::str::from_utf8(bsdf).map_err(|e| format!("Decode hair functions: {e}"))?;
+    let (raster, _) = text
+        .split_once("#elif HAIR_SHADING_MODEL == HAIR_SHADING_MODEL_DEON_2011_REF")
+        .ok_or("Missing raster hair permutation boundary")?;
+    if !raster.contains("#if HAIR_SHADING_MODEL == HAIR_SHADING_MODEL_KARIS_2016") {
+        return Err("Missing Karis hair permutation".into());
+    }
+    out.extend_from_slice(
+        br#"
+struct FGBufferData {
+    float3 BaseColor;
+    float Metallic;
+    float Roughness;
+    float Specular;
+    float4 CustomData;
+};
+#define Luminance(rgb) dot(rgb,float3(0.2126390059,0.7151686788,0.0721923154))
+"#,
+    );
+    let definitions = FShaderDefinitions::parse(raster.as_bytes())
+        .map_err(|e| format!("Parse hair model: {e}"))?;
+    definitions
+        .append(
+            out,
+            &[
+                (
+                    "KajiyaKayDiffuseAttenuation",
+                    &["FGBufferData", "float3", "float3", "half3", "float"],
+                ),
+                (
+                    "EvaluateHairMultipleScattering",
+                    &["FHairTransmittanceData", "float", "float3"],
+                ),
+                ("Hair_g", &["float", "float", "bool"]),
+                ("Hair_F", &["float"]),
+                (
+                    "HairShading",
+                    &[
+                        "FGBufferData",
+                        "float3",
+                        "float3",
+                        "half3",
+                        "float",
+                        "FHairTransmittanceData",
+                        "float",
+                        "float",
+                        "uint2",
+                    ],
+                ),
+            ],
+        )
+        .map_err(|e| format!("Link deferred hair functions: {e}"))?;
+    out.extend_from_slice(b"\n#undef Luminance\n#undef MATERIAL_HAIR_USE_BACKLIT\n");
+    Ok(())
+}
+
 /// Build the scene library from the mounted color header and exact UE lighting overloads.
 fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     let mount = root
@@ -242,6 +327,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             "/Engine/Private/Common.ush",
             &[
                 ("Pow2", &["float"][..]),
+                ("Pow2", &["float3"][..]),
                 ("Square", &["float"][..]),
                 ("Pow4", &["float"][..]),
                 ("Pow5", &["float"][..]),
@@ -347,6 +433,7 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             "/Engine/Private/FastMathThirdParty.ush",
             &[
                 ("acosFast", &["float"][..]),
+                ("asinFast", &["float"][..]),
                 ("acosFast4", &["float"][..]),
                 ("atan2Fast", &["float", "float"][..]),
             ][..],
@@ -373,6 +460,8 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             &[
                 ("Diffuse_Lambert", &["half3"][..]),
                 ("D_GGX", &["float", "float"][..]),
+                ("D_InvGGX", &["float", "float"][..]),
+                ("Vis_Cloth", &["float", "float"][..]),
                 ("Vis_SmithJointApprox", &["float", "float", "float"][..]),
                 ("F_Schlick", &["float3", "float"][..]),
                 ("EnvBRDFApproxLazarov", &["half", "half"][..]),
@@ -415,6 +504,12 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             }
         }
     }
+    let common = read("/Engine/Private/HairShadingCommon.ush")
+        .map_err(|e| format!("Load hair interface: {e}"))?;
+    let bsdf =
+        read("/Engine/Private/HairBsdf.ush").map_err(|e| format!("Load hair shading: {e}"))?;
+    link_hair_shading(&mut bytes, &common, &bsdf)
+        .map_err(|e| format!("Build hair shading library: {e}"))?;
     let sh = read("/Engine/Private/SHCommon.ush")
         .map_err(|e| format!("Load spherical harmonics: {e}"))?;
     let definitions =

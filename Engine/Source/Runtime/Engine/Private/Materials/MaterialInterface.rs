@@ -10,7 +10,58 @@ pub enum EBlendMode {
         clip: f32,
     },
     Additive,
+    Modulate,
     Translucent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EMaterialShadingModel {
+    #[default]
+    DefaultLit,
+    Subsurface,
+    TwoSidedFoliage,
+    Hair,
+    Cloth,
+}
+
+impl EMaterialShadingModel {
+    /// Resolve the legacy property spelling as well as the current shading model name.
+    pub(super) fn from_name(name: Option<&str>) -> Self {
+        match name {
+            Some("MSM_Subsurface" | "MLM_Subsurface") => Self::Subsurface,
+            Some("MSM_TwoSidedFoliage") => Self::TwoSidedFoliage,
+            Some("MSM_Hair") => Self::Hair,
+            Some("MSM_Cloth") => Self::Cloth,
+            _ => Self::DefaultLit,
+        }
+    }
+
+    /// Map the material model to the deferred shading ID used by the packed GBuffer.
+    pub(super) fn gbuffer_id(self) -> u8 {
+        match self {
+            Self::DefaultLit => 1,
+            Self::Subsurface => 2,
+            Self::TwoSidedFoliage => 6,
+            Self::Hair => 7,
+            Self::Cloth => 8,
+        }
+    }
+
+    /// Determine which models store a color in the custom data attachment.
+    pub(super) fn has_subsurface_color(self) -> bool {
+        matches!(self, Self::Subsurface | Self::TwoSidedFoliage | Self::Cloth)
+    }
+
+    /// Resolve the Lumen capture permutation independently of the GBuffer channel.
+    pub(super) fn shader_id(self) -> &'static str {
+        match self {
+            Self::DefaultLit => "SHADINGMODELID_DEFAULT_LIT",
+            Self::Subsurface => "SHADINGMODELID_SUBSURFACE",
+            Self::TwoSidedFoliage => "SHADINGMODELID_TWOSIDED_FOLIAGE",
+            Self::Hair => "SHADINGMODELID_HAIR",
+            Self::Cloth => "SHADINGMODELID_CLOTH",
+        }
+    }
 }
 
 impl EBlendMode {
@@ -34,6 +85,7 @@ impl EBlendMode {
             Some("BLEND_Opaque") => Ok(Self::Opaque),
             Some("BLEND_Translucent") => Ok(Self::Translucent),
             Some("BLEND_Additive") => Ok(Self::Additive),
+            Some("BLEND_Modulate") => Ok(Self::Modulate),
             Some("BLEND_Masked") => {
                 let clip = if let Some(tag) = tags.iter().find(|t| t.name == "OpacityMaskClipValue")
                 {
@@ -66,7 +118,7 @@ impl FMaterialProgram {
 
 impl FMaterialCompiler<'_> {
     /// Resolve the shading model on the material owner independently of editor-only graph data.
-    pub(super) fn shading_model(scope: &Scope<'_>) -> Result<Option<String>, String> {
+    pub(super) fn shading_model(scope: &Scope<'_>) -> Result<(Option<String>, bool), String> {
         let asset = scope
             .package
             .exports
@@ -75,19 +127,46 @@ impl FMaterialCompiler<'_> {
             .ok_or("Missing material owner")?;
         let tags = Tag::read(scope.bytes, scope.package, asset)
             .map_err(|e| format!("Material settings: {e}"))?;
-        let Some(tag) = tags
-            .iter()
-            .rev()
-            .find(|t| matches!(t.name.as_str(), "ShadingModel" | "LightingModel"))
-        else {
-            return Ok(None);
+        let resolve = |keys: &[&str]| -> Result<Option<String>, String> {
+            tags.iter()
+                .rev()
+                .find(|t| keys.contains(&t.name.as_str()))
+                .map(|tag| {
+                    scope
+                        .package
+                        .names
+                        .resolve(&mut FArchive::new(tag.data))
+                        .map_err(|e| format!("Material setting {}: {e}", tag.name))
+                })
+                .transpose()
         };
-        let name = scope
-            .package
-            .names
-            .resolve(&mut FArchive::new(tag.data))
-            .map_err(|e| format!("Shading model name: {e}"))?;
-        Ok(Some(name))
+        let model = resolve(&["ShadingModel", "LightingModel"])
+            .map_err(|e| format!("Resolve shading model: {e}"))?;
+        let domain =
+            resolve(&["MaterialDomain"]).map_err(|e| format!("Resolve material domain: {e}"))?;
+        Ok((
+            model,
+            domain.as_deref().and_then(|s| s.rsplit("::").next()) == Some("MD_Volume"),
+        ))
+    }
+
+    /// Bind the shared cloth amount or hair backlighting input in the material graph.
+    pub(super) fn bind_custom_data0(
+        &mut self,
+        scope: &Scope<'_>,
+        field: &Tag<'_>,
+    ) -> Result<(), String> {
+        let pin = Pin::from_package(scope.package, field.data, Some(false))
+            .map_err(|e| format!("Read {}: {e}", field.name))?;
+        let value = match pin.constant {
+            Some(Value::Scalar(value)) => self.push(0, [value; 3]),
+            None if pin.expression != 0 => self.emit(scope, pin, 0),
+            None => return Ok(()),
+            _ => return Err(format!("Non-scalar {} input", field.name)),
+        }
+        .map_err(|e| format!("Compile {}: {e}", field.name))?;
+        self.program.custom_data0 = Some(value);
+        Ok(())
     }
 
     /// Connect only the optical properties consumed by the selected blend policy.

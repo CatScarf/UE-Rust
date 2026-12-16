@@ -1,5 +1,5 @@
 #define DEFERRED_SCREEN_PROBES 1
-#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7), SRV(t41), UAV(u15,numDescriptors=2), SRV(t42), UAV(u17,numDescriptors=2), SRV(t43,numDescriptors=2), UAV(u19)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1), UAV(u20), SRV(t45), UAV(u21), SRV(t46,numDescriptors=2), UAV(u22), SRV(t48), UAV(u23), SRV(t49), UAV(u24)), RootConstants(num32BitConstants=12,b6), StaticSampler(s2,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+#define DEFERRED_ROOT SCENE_ROOT ", DescriptorTable(SRV(t3,numDescriptors=7), SRV(t41), UAV(u15,numDescriptors=2), SRV(t42), UAV(u17,numDescriptors=2), SRV(t43,numDescriptors=2), UAV(u19)), SRV(t10), RootConstants(num32BitConstants=5,b3), RootConstants(num32BitConstants=1,b4), SRV(t11), RootConstants(num32BitConstants=16,b5), DescriptorTable(SRV(t12,numDescriptors=19), UAV(u1,numDescriptors=2), SRV(t31,numDescriptors=3), UAV(u3,numDescriptors=3), SRV(t34,numDescriptors=6), UAV(u6,numDescriptors=9), SRV(t40,numDescriptors=1), UAV(u20), SRV(t45), UAV(u21), SRV(t46,numDescriptors=2), UAV(u22), SRV(t48), UAV(u23), SRV(t49), UAV(u24), SRV(t50)), RootConstants(num32BitConstants=12,b6), StaticSampler(s2,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s1,filter=FILTER_MIN_MAG_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP), StaticSampler(s0,filter=FILTER_MIN_MAG_LINEAR_MIP_POINT,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
 #if !UE_EXTERNAL_BRDF
 Texture2D<float2> PreIntegratedGF : register(t18);
 SamplerState PreIntegratedGFSampler : register(s0);
@@ -52,6 +52,7 @@ cbuffer ReflectionSettings:register(b3)
 };
 Texture2D<float> EditorPrimitivesDepth : register(t8);
 Texture2D<float4> Translucency : register(t7);
+Texture2D<float4> SeparateModulation : register(t50);
 Texture2D<float4> GBufferA : register(t3);
 Texture2D<float4> GBufferB : register(t4);
 Texture2D<float4> GBufferD : register(t13);
@@ -123,7 +124,7 @@ struct FDeferredSurface
     float3 base;
     float3 emission;
     float4 transmission;
-    bool subsurface;
+    uint shadingModel;
     float roughness;
     float metallic;
     float specular;
@@ -146,12 +147,12 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
     surface.metallic=parameters.x;
     surface.specular=parameters.y;
     surface.roughness=parameters.z;
-    surface.subsurface=round(parameters.w*255)==2;
+    surface.shadingModel=(uint)round(parameters.w*255)&15;
     surface.transmission=0;
-    if(surface.subsurface)
+    if(surface.shadingModel==2 || surface.shadingModel==6 || surface.shadingModel==7 || surface.shadingModel==8)
     {
         float4 customData=GBufferD.Load(at);
-        surface.transmission=float4(customData.rgb*customData.rgb,customData.a);
+        surface.transmission=surface.shadingModel==7?customData:float4(customData.rgb*customData.rgb,customData.a);
     }
     if((uint)Scene[3].w==5)
     {
@@ -161,7 +162,7 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
         surface.specular=0.5;
         surface.occlusion=1;
         surface.emission=0;
-        surface.subsurface=false;
+        surface.shadingModel=1;
     }
     return surface;
 }
@@ -222,6 +223,14 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
 // Integrate the wrapped diffuse and forward scattering lobes for visible incident light.
 float3 DeferredTransmission(FDeferredSurface s,float3 v,float3 l)
 {
+#if UE_EXTERNAL_BRDF
+    if(s.shadingModel==6)
+    {
+        float wrapped=saturate((0.5-dot(s.normal,l))/2.25);
+        float scatter=D_GGX(0.36,saturate(-dot(v,l)));
+        return s.transmission.rgb*(wrapped*scatter);
+    }
+#endif
     float coverage=s.transmission.a;
     float incident=saturate((2*dot(l,s.normal)+1)/3);
     float wrap=(5.0/3.0)*incident*sqrt(incident);
@@ -229,6 +238,36 @@ float3 DeferredTransmission(FDeferredSurface s,float3 v,float3 l)
     float forward=pow(saturate(-dot(v,l)),12)*lerp(3,0.1,coverage);
     return s.transmission.rgb*(diffuse+forward*(1-diffuse));
 }
+
+#if UE_EXTERNAL_BRDF
+// Evaluate the mounted cloth specular lobe against the same incident radiance as the base layer.
+float3 DeferredCloth(FDeferredSurface s,float3 v,float3 l)
+{
+    float3 h=normalize(v+l);
+    float nv=saturate(abs(dot(s.normal,v))+1e-5);
+    float nl=saturate(dot(s.normal,l));
+    float nh=saturate(dot(s.normal,h));
+    float vh=saturate(dot(v,h));
+    float a2=Pow4(s.roughness);
+    float3 f0=MaterialF0(s.base,s.metallic,s.specular);
+    float3 specular=D_GGX(a2,nh)*Vis_SmithJointApprox(a2,nv,nl)*F_Schlick(f0,vh);
+    float3 fuzz=D_InvGGX(a2,nh)*Vis_Cloth(nv,nl)*F_Schlick(s.transmission.rgb,vh);
+    return nl*(Diffuse_Lambert(s.base*(1-s.metallic))+lerp(specular,fuzz,s.transmission.a));
+}
+
+// Bind the GBuffer properties consumed by the upstream raster hair scattering function.
+float3 DeferredHair(FDeferredSurface s,float3 v,float3 l)
+{
+    FGBufferData data;
+    data.BaseColor=s.base;
+    data.Roughness=s.roughness;
+    data.Specular=s.specular;
+    data.Metallic=s.metallic;
+    data.CustomData=s.transmission;
+    FHairTransmittanceData transmittance=InitHairTransmittanceData(true);
+    return HairShading(data,l,v,s.normal,1,transmittance,1,0,uint2(0,0));
+}
+#endif
 
 // Reuse the primary tile and receiver masks for direct directional and local shadows.
 float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,uint first,uint primary,uint4 bins)
@@ -242,7 +281,8 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
     {
         FIncidentLight incident=IncidentLight(k,lights,localStart,count,s.primitive,s.position);
         bool front=dot(incident.direction,s.normal)>0;
-        if((!front && !s.subsurface) || !any(incident.energy>0))continue;
+        bool transmission=s.shadingModel==2 || s.shadingModel==6;
+        if((!front && !transmission && s.shadingModel!=7) || !any(incident.energy>0))continue;
         uint slot=(k-lights)/2;
         uint shadow=end+1+(bins.y+slot*count+s.primitive)*bins.z;
         uint tileMask=primary==0?0:primary+(bins.y+directional*count+slot*bins.y)*bins.z;
@@ -263,7 +303,19 @@ float3 DeferredDirect(FDeferredSurface s,float3 v,uint lights,uint localStart,ui
         }
         else if(LightBlocked(incident,s.position,s.normal,first,count,hit,shadow,tileMask,bins.z))continue;
 #endif
-        if(s.subsurface)total+=incident.energy*DeferredTransmission(s,v,incident.direction);
+#if UE_EXTERNAL_BRDF
+        if(s.shadingModel==7)
+        {
+            total+=incident.energy*DeferredHair(s,v,incident.direction);
+            continue;
+        }
+        if(s.shadingModel==8)
+        {
+            total+=incident.energy*DeferredCloth(s,v,incident.direction);
+            continue;
+        }
+#endif
+        if(transmission)total+=incident.energy*DeferredTransmission(s,v,incident.direction);
         if(front)total+=DirectSurface(s.normal,v,incident.direction,s.base,s.roughness,s.metallic,s.specular)*incident.energy;
     }
     return total;
@@ -351,7 +403,7 @@ float3 DeferredDisplay(uint2 coord,float2 pixel,float3 color,float exposure)
     if((uint)Scene[3].w==3)
     {
         float4 layer=Translucency.Load(at);
-        color=color*layer.a+layer.rgb;
+        color=color*layer.a*SeparateModulation.Load(at).rgb+layer.rgb;
     }
     if(MeterScene==0 && environment%9!=0)color=HeightFog(color,fog,ray,depth);
 #if UE_FILMIC_LUT

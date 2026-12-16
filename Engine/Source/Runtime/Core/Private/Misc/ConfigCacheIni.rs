@@ -15,6 +15,44 @@ impl<'a> FConfigStruct<'a> {
 
     /// Parse balanced records within an array of exported structs.
     pub fn array(raw: &'a str) -> Result<Vec<Self>, String> {
+        Self::records(raw)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, record)| {
+                Self::parse(record).map_err(|e| format!("Config record {index}: {e}"))
+            })
+            .collect()
+    }
+
+    /// Read a map from object paths to exported structures without flattening nested arrays.
+    pub fn object_map(raw: &'a str) -> Result<Vec<(&'a str, Self)>, String> {
+        let records = Self::records(raw).map_err(|e| format!("Read config map: {e}"))?;
+        let mut pairs = Vec::with_capacity(records.len());
+        for (index, record) in records.into_iter().enumerate() {
+            let body = &record[1..record.len() - 1];
+            let mut quoted = false;
+            let separator = body
+                .char_indices()
+                .find_map(|(at, c)| {
+                    if c == '"' && !body[..at].ends_with('\\') {
+                        quoted = !quoted;
+                    }
+                    (c == ',' && !quoted).then_some(at)
+                })
+                .ok_or_else(|| format!("Missing map value at entry {index}"))?;
+            let name = body[..separator].trim().trim_matches('"');
+            if name.is_empty() {
+                return Err(format!("Empty object key at entry {index}"));
+            }
+            let value = Self::parse(&body[separator + 1..])
+                .map_err(|e| format!("Read map value for {name}: {e}"))?;
+            pairs.push((name, value));
+        }
+        Ok(pairs)
+    }
+
+    /// Split the outer collection only at complete balanced parenthesized records.
+    fn records(raw: &'a str) -> Result<Vec<&'a str>, String> {
         let body = raw
             .trim()
             .strip_prefix('(')
@@ -37,10 +75,7 @@ impl<'a> FConfigStruct<'a> {
                 ')' => {
                     depth = depth.checked_sub(1).ok_or("Array parenthesis mismatch")?;
                     if depth == 0 {
-                        values.push(
-                            Self::parse(&body[start..=i])
-                                .map_err(|e| format!("Config record {}: {e}", values.len()))?,
-                        )
+                        values.push(&body[start..=i]);
                     }
                 }
                 _ if depth == 0 && c != ',' && !c.is_whitespace() => {
@@ -63,6 +98,9 @@ impl<'a> FConfigStruct<'a> {
             .and_then(|s| s.strip_suffix(')'))
             .ok_or_else(|| format!("Invalid config tuple {raw}"))?;
         let mut result = std::collections::BTreeMap::new();
+        if text.trim().is_empty() {
+            return Ok(Self(result));
+        }
         let mut quoted = false;
         let mut nesting = 0usize;
         let mut start = 0;

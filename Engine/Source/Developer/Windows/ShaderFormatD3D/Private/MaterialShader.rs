@@ -317,6 +317,12 @@ FMaterialView ResolveView(){return View;}
             &[("EncodeNormal", &["float3"]), ("DecodeNormal", &["float3"])],
         )
         .map_err(|e| format!("Normal encoding: {e}"))?;
+    let octahedron =
+        read("OctahedralCommon").map_err(|e| format!("Load octahedral encoding: {e}"))?;
+    FShaderDefinitions::parse(&octahedron)
+        .map_err(|e| format!("Parse octahedral functions: {e}"))?
+        .append(&mut source, &[("UnitVectorToOctahedron", &["float3"])])
+        .map_err(|e| format!("Link hair normal encoding: {e}"))?;
     source.push(b'\n');
     source.extend_from_slice(
         FShaderDefinitions::parse(&common)
@@ -412,8 +418,20 @@ impl FMaterialShaderCompiler {
         ];
         if expressions.contains("LumenCardBasePass(") {
             args.extend(["-DPIXELSHADEROUTPUT_MRT1=1", "-DPIXELSHADEROUTPUT_MRT2=1"]);
-            if expressions.contains("PixelMaterialInputs.Subsurface=") {
-                args.push("-DMATERIAL_SHADINGMODEL_SUBSURFACE=1");
+            for (model, define) in [
+                ("SUBSURFACE", "-DMATERIAL_SHADINGMODEL_SUBSURFACE=1"),
+                (
+                    "TWOSIDED_FOLIAGE",
+                    "-DMATERIAL_SHADINGMODEL_TWOSIDED_FOLIAGE=1",
+                ),
+                ("HAIR", "-DMATERIAL_SHADINGMODEL_HAIR=1"),
+                ("CLOTH", "-DMATERIAL_SHADINGMODEL_CLOTH=1"),
+            ] {
+                if expressions.contains(&format!(
+                    "PixelMaterialInputs.ShadingModel=SHADINGMODELID_{model};"
+                )) {
+                    args.push(define);
+                }
             }
             if expressions.contains("CardMaskThreshold=") {
                 args.push("-DMATERIALBLENDING_MASKED=1");

@@ -85,9 +85,15 @@ impl FExpressionInput {
             }
             .map_err(|e| format!("Native material link: {e}"));
         }
+        Self::read_tagged(package, data, color).map_err(|e| format!("Read tagged pin: {e}"))
+    }
+
+    /// Decode property-backed inputs from assets predating the native serializer for this pin type.
+    fn read_tagged(package: &FPackage, data: &[u8], color: Option<bool>) -> Result<Self, String> {
         let mut ar = FArchive::new(data);
-        let fields = FPropertyTag::fields(&mut ar, &package.names, package.summary.ue4)
-            .map_err(|e| format!("Tagged material link: {e}"))?;
+        let fields =
+            FPropertyTag::fields(&mut ar, &package.names, package.summary.property_version())
+                .map_err(|e| format!("Tagged material link: {e}"))?;
         if ar.position != data.len() {
             return Err("Trailing expression properties".into());
         }
@@ -134,6 +140,46 @@ impl FExpressionInput {
             mask,
             constant,
         })
+    }
+
+    /// Read a material property with its package version and native constant representation.
+    pub fn read_property(package: &FPackage, field: &FPropertyTag<'_>) -> Result<Self, String> {
+        let kind = field
+            .types
+            .get(1)
+            .map(String::as_str)
+            .ok_or("Missing material input type")?;
+        let color = match kind {
+            "ColorMaterialInput" => Some(true),
+            "ScalarMaterialInput" => Some(false),
+            "ExpressionInput" => None,
+            "SubstrateMaterialInput" if !Self::tagged(package) => {
+                if field.data.len() != 44 {
+                    return Self::read_tagged(package, field.data, None)
+                        .map_err(|e| format!("Read tagged substrate input: {e}"));
+                }
+                let mut ar = FArchive::new(field.data);
+                let pin = Self::package_header(package, &mut ar)
+                    .map_err(|e| format!("Read substrate header: {e}"))?;
+                let constant = ar
+                    .boolean()
+                    .map_err(|e| format!("Read substrate constant flag: {e}"))?;
+                let value = ar
+                    .i32("substrate value")
+                    .map_err(|e| format!("Read substrate value: {e}"))?;
+                if ar.position != field.data.len() || (constant && value != 0) {
+                    return Err("Unexpected substrate constant payload".into());
+                }
+                return Ok(pin);
+            }
+            _ if !Self::tagged(package) => {
+                return Self::package_header(package, &mut FArchive::new(field.data))
+                    .map_err(|e| format!("Read {kind} expression header: {e}"));
+            }
+            _ => None,
+        };
+        Self::from_package(package, field.data, color)
+            .map_err(|e| format!("Read {kind} property: {e}"))
     }
 
     /// Decode an expression pin without a typed material constant.
@@ -393,8 +439,10 @@ impl FMaterialInputs {
         if package.summary.ue5 < 1010
             && !props.iter().any(|f| f.name == "EditorOnlyData")
             && props.iter().any(|f| {
-                (matches!(f.name.as_str(), "BaseColor" | "EmissiveColor")
-                    && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput"))
+                (matches!(
+                    f.name.as_str(),
+                    "BaseColor" | "EmissiveColor" | "SubsurfaceColor"
+                ) && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput"))
                     || f.name == "MaterialAttributes"
             })
         {

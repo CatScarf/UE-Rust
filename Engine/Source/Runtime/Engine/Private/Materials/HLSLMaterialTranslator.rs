@@ -34,14 +34,12 @@ impl FHLSLMaterialTranslator {
             .emissive_output
             .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
         let color = program.color;
-        let model = if let Some(scatter) = program.subsurface_output {
+        if let Some(scatter) = program.subsurface_output {
             code.push_str(&format!(
                 "PixelMaterialInputs.Subsurface=float4(r{scatter},0);\n"
             ));
-            "SHADINGMODELID_SUBSURFACE"
-        } else {
-            "SHADINGMODELID_DEFAULT_LIT"
-        };
+        }
+        let model = program.shading_model.shader_id();
         code.push_str(&format!(
             r#"
 PixelMaterialInputs.BaseColor=r{color};
@@ -94,6 +92,7 @@ Out.MRT[2]=Capture.Target2;
                     program.ambient_occlusion,
                     program.emissive_output,
                     program.subsurface_output,
+                    program.custom_data0,
                     program.roughness_output,
                     program.metallic_output,
                     program.specular_output,
@@ -105,7 +104,7 @@ Out.MRT[2]=Capture.Target2;
                 }
             }
             5 => {}
-            4 => {
+            4 | 7 => {
                 if let Some(emission) = program.emissive_output {
                     live[emission] = true;
                 }
@@ -296,6 +295,16 @@ Out.MRT[2]=Capture.Target2;
                 .push_str(&format!("float3 r{i}={expression};\n"));
         }
         let code = &mut result.expressions;
+        if attachment == 7 {
+            if program.blend != super::EBlendMode::Modulate {
+                return Err("Non-modulating surface in modulation pass".into());
+            }
+            let color = program
+                .emissive_output
+                .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
+            code.push_str(&format!("Out.MRT[0]=float4({color},1);\n"));
+            return Ok(Some(result));
+        }
         if attachment == 4 {
             let color = program
                 .emissive_output
@@ -367,11 +376,7 @@ Out.MRT[2]=Capture.Target2;
                 code.push_str(&format!("PixelMaterialInputs.{field}={expression};\n"));
             }
             let target = usize::from(attachment == 3);
-            let model = if program.subsurface_output.is_some() {
-                2
-            } else {
-                1
-            };
+            let model = program.shading_model.gbuffer_id();
             code.push_str("float noise=InterleavedGradientNoise(In.SvPosition.xy,View.StateFrameIndexMod8);\n");
             code.push_str("float specular=DitherXbits(GetMaterialSpecular(PixelMaterialInputs),noise,1.0/255.0);\n");
             code.push_str(&format!("Out.MRT[{target}]=float4(GetMaterialMetallic(PixelMaterialInputs), specular, GetMaterialRoughness(PixelMaterialInputs),{model}.0/255.0);\n"));
@@ -388,10 +393,19 @@ Out.MRT[2]=Capture.Target2;
                 .emissive_output
                 .map_or_else(|| "float3(0,0,0)".into(), |r| format!("r{r}"));
             code.push_str(&format!("Out.MRT[3]=float4({emissive},1);\n"));
-            if let Some(scatter) = program.subsurface_output {
-                let opacity = program
-                    .opacity_output
-                    .map_or_else(|| "1.0".into(), |i| format!("saturate(r{i}.x)"));
+            let custom = program
+                .custom_data0
+                .map_or_else(|| "1.0".to_owned(), |r| format!("saturate(r{r}.x)"));
+            if program.shading_model == super::EMaterialShadingModel::Hair {
+                code.push_str(&format!("Out.MRT[4]=float4(UnitVectorToOctahedron(DecodeNormal(Out.MRT[0].xyz))*0.5+0.5,{custom},0);\n"));
+            } else if let Some(scatter) = program.subsurface_output {
+                let opacity = if program.shading_model == super::EMaterialShadingModel::Cloth {
+                    custom
+                } else {
+                    program
+                        .opacity_output
+                        .map_or_else(|| "1.0".to_owned(), |i| format!("saturate(r{i}.x)"))
+                };
                 code.push_str(&format!(
                     "Out.MRT[4]=float4(sqrt(saturate(r{scatter})),{opacity});\n"
                 ));

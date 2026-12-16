@@ -8,6 +8,9 @@ enum Operation {
     Normal,
     Center,
     Radius,
+    Time { real: bool, period: f32 },
+    Sine(usize),
+    Cosine(usize),
     Expression(FExpression),
 }
 
@@ -15,6 +18,7 @@ pub struct FMaterialVertexShader {
     code: Vec<Operation>,
     images: Vec<FSourceTexture>,
     result: usize,
+    clocks: [bool; 2],
 }
 
 pub struct FMaterialVertexParameters {
@@ -52,6 +56,7 @@ impl FMaterialCompiler<'_> {
         let program = vertex
             .finish(Some(&mut images))
             .map_err(|e| format!("Link vertex inputs: {e}"))?;
+        let mut clocks = [false; 2];
         let mut code = Vec::with_capacity(program.instructions.len());
         for (index, &row) in program.instructions.iter().enumerate() {
             code.push(match row[0] {
@@ -59,6 +64,16 @@ impl FMaterialCompiler<'_> {
                 2. => Operation::Normal,
                 17. => Operation::Center,
                 32. => Operation::Radius,
+                29. if matches!(row[1], 0. | 1.) && row[2].is_finite() => {
+                    let real = row[1] != 0.;
+                    clocks[usize::from(real)] = true;
+                    Operation::Time {
+                        real,
+                        period: row[2],
+                    }
+                }
+                30. if (row[1] as usize) < index => Operation::Sine(row[1] as usize),
+                31. if (row[1] as usize) < index => Operation::Cosine(row[1] as usize),
                 _ => Operation::Expression(
                     FExpression::link(row, index, images.len())
                         .map_err(|e| format!("Vertex operation {} at {index}: {e}", row[0]))?,
@@ -69,22 +84,37 @@ impl FMaterialCompiler<'_> {
             code,
             images,
             result: program.color,
+            clocks,
         }));
         Ok(())
     }
 }
 
 impl FMaterialVertexShader {
+    /// Mask unused clocks so a paused game does not invalidate game-time-only vertex streams.
+    pub fn time_key(&self, clock: [f32; 2]) -> Option<[u32; 2]> {
+        self.clocks.contains(&true).then(|| {
+            std::array::from_fn(|i| {
+                if self.clocks[i] {
+                    clock[i].to_bits()
+                } else {
+                    0
+                }
+            })
+        })
+    }
+
     /// Allocate one scratch register file per draw, reused by all triangle corners.
     pub(crate) fn registers(&self) -> Vec<Vector> {
         vec![[0.; 3]; self.code.len()]
     }
 
-    /// Evaluate a static world-space displacement without changing the collision mesh.
+    /// Evaluate a world-space displacement without changing the collision mesh.
     pub(crate) fn position(
         &self,
         input: FMaterialVertexParameters,
         values: &mut [Vector],
+        clock: [f32; 2],
     ) -> Result<Vector, String> {
         if values.len() != self.code.len() {
             return Err("Invalid vertex register file".into());
@@ -95,6 +125,16 @@ impl FMaterialVertexShader {
                 Operation::Normal => input.normal,
                 Operation::Center => input.center,
                 Operation::Radius => [input.radius; 3],
+                Operation::Time { real, period } => {
+                    let value = clock[usize::from(*real)];
+                    [if *period == 0. {
+                        value
+                    } else {
+                        value % *period
+                    }; 3]
+                }
+                Operation::Sine(source) => values[*source].map(f32::sin),
+                Operation::Cosine(source) => values[*source].map(f32::cos),
                 Operation::Expression(expression) => {
                     expression.evaluate(values, &self.images, input.uv)
                 }

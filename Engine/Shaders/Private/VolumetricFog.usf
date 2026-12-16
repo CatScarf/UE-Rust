@@ -118,6 +118,33 @@ float4 LoadFog(uint address)
     return f16tof32(uint4(v.x&65535,v.x>>16,v.y&65535,v.y>>16));
 }
 
+// Accumulate mesh-domain scattering and emission in world space at the froxel center.
+void VoxelizeVolumeMaterials(uint3 cell, FFogGrid grid, inout float4 medium, inout float3 emission)
+{
+    uint base=(uint)Scene[FogLayerAddress()+2].y;
+    uint3 range=(uint3)Scene[base].xyz;
+    if(range.x==0)return;
+    float3 translated=ComputeCellTranslatedWorldPosition(cell,0.5);
+    float depth=dot(translated,Scene[3].xyz);
+    float fade=1-saturate((depth/grid.endDistance-0.6)/(1-0.6));
+    float scale=0.01*fade*fade*fade;
+    [loop]for(uint i=0;i<range.x;i++)
+    {
+        uint start=base+1+i*range.y;
+        float4 object=Scene[start];
+        float3 delta=translated+(Scene[0].xyz-object.xyz);
+        float4 x=Scene[start+1],y=Scene[start+2],z=Scene[start+3];
+        float3 local=float3(dot(delta,x.xyz),dot(delta,y.xyz),dot(delta,z.xyz));
+        if(any(abs(local)>float3(x.w,y.w,z.w)))continue;
+        float4 albedo=Scene[start+4],light=Scene[start+5];
+        float sigma=albedo.w;
+        if(object.w!=0)
+            sigma=saturate((1-length(delta)/max(sigma,1e-5))/max(1-light.w,1e-5));
+        medium+=float4(albedo.xyz*sigma,sigma)*scale;
+        emission+=light.xyz*scale;
+    }
+}
+
 // Evaluate the height distribution at each froxel center before lighting.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(4,4,4)]
@@ -134,7 +161,10 @@ void VolumetricFogMaterialSetupCS(uint3 id:SV_DispatchThreadID)
     float firstDensity=origin.x*exp2(-layer.y*(altitude-origin.y));
     float secondDensity=second.z*exp2(-second.y*(altitude-second.w));
     float extinction=max(0.5*(firstDensity+secondDensity)*grid.extinction,0);
-    SceneOutput[FogAddress(id,grid.size)]=PackFog(float4(grid.albedo*extinction,extinction));
+    float4 medium=float4(grid.albedo*extinction,extinction);
+    float3 emission=0;
+    VoxelizeVolumeMaterials(id,grid,medium,emission);
+    SceneOutput[FogAddress(id,grid.size)]=PackFog(medium);
 }
 
 // Evaluate the phase function using the shader library when mounted.
@@ -158,6 +188,7 @@ float3 FogIncident(float3 position,float3 view,float phase)
     uint localStart=lights+2*directional;
     uint count=directional+(uint)Scene[lights-1].w;
     uint factors=(uint)Scene[fog+2].y;
+    factors+=(uint)Scene[factors].z;
     float3 total=0;
     [loop]for(uint i=0;i<count;i++)
     {
@@ -334,6 +365,8 @@ void VolumetricFogLightScatteringCS(uint3 id:SV_DispatchThreadID)
     bool valid=FogHistoryCoordinate(id,grid,historyUV,scale);
     uint samples=grid.temporal && (!valid || grid.historyWeight<0.001)?grid.missSamples:1;
     float3 source=grid.emissive;
+    float4 unusedMedium=0;
+    VoxelizeVolumeMaterials(id,grid,unusedMedium,source);
     if(any(medium.rgb>0))
         source+=medium.rgb*FogCellScattering(id,grid,samples);
     float4 scattering=float4(source*LightingPreExposure(),medium.a);

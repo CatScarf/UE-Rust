@@ -363,6 +363,7 @@ struct FPassView {
     dynamic: Option<(usize, Arc<FVertexStream>)>,
     sections: Vec<FSection>,
     translucent: Vec<(usize, f32)>,
+    modulation: Vec<usize>,
     rect: [u32; 4],
     channel: EGBufferChannel,
     transform: [[f32; 4]; 4],
@@ -715,6 +716,19 @@ impl FBasePass {
             })
             .collect();
         translucent.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut modulation = Vec::new();
+        translucent.retain(|&(index, _)| {
+            if pass.sections[index]
+                .pixel_shader
+                .as_ref()
+                .is_some_and(|shader| shader.attachment == 7)
+            {
+                modulation.push(index);
+                false
+            } else {
+                true
+            }
+        });
         Ok(FPassView {
             card_capture,
             dynamic,
@@ -723,6 +737,7 @@ impl FBasePass {
             shadow_valid: false,
             shadow_materials,
             translucent,
+            modulation,
             camera,
             textures,
             stream,
@@ -827,6 +842,18 @@ impl FBasePass {
                     desc.RTVFormats[..formats.len()].copy_from_slice(&formats);
                 } else if code.attachment == 5 {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::SELECTION];
+                } else if code.attachment == 7 {
+                    desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::MODULATION];
+                    let blend = &mut desc.BlendState.RenderTarget[0];
+                    blend.BlendEnable = TRUE;
+                    blend.SrcBlend = D3D12_BLEND_DEST_COLOR;
+                    blend.DestBlend = D3D12_BLEND_ZERO;
+                    blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+                    blend.DestBlendAlpha = D3D12_BLEND_ONE;
+                    blend.RenderTargetWriteMask = (D3D12_COLOR_WRITE_ENABLE_RED.0
+                        | D3D12_COLOR_WRITE_ENABLE_GREEN.0
+                        | D3D12_COLOR_WRITE_ENABLE_BLUE.0)
+                        as u8;
                 } else if code.attachment == 4 {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[FSceneTextures::TRANSLUCENCY];
                     let blend = &mut desc.BlendState.RenderTarget[0];
@@ -845,7 +872,7 @@ impl FBasePass {
                 }
                 desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
                 desc.DepthStencilState.DepthEnable = TRUE;
-                desc.DepthStencilState.DepthWriteMask = if code.attachment == 4 {
+                desc.DepthStencilState.DepthWriteMask = if matches!(code.attachment, 4 | 7) {
                     D3D12_DEPTH_WRITE_MASK_ZERO
                 } else {
                     D3D12_DEPTH_WRITE_MASK_ALL
@@ -951,7 +978,7 @@ impl FBasePass {
                             && d >= 0.
                             && matches!(pass.channel, EGBufferChannel::Deferred) =>
                     {
-                        4
+                        if code.attachment == 7 { 7 } else { 4 }
                     }
                     Some(_) => {
                         return Err(format!("Invalid translucent section at {}", section.first));
@@ -962,8 +989,13 @@ impl FBasePass {
                     return Err("Material permutation requested on another attachment".into());
                 }
                 Some(
-                    self.material_pipeline(rhi, code, (expected == 4).then_some(depth), false)
-                        .map_err(|e| format!("Section {}: {e}", section.first))?,
+                    self.material_pipeline(
+                        rhi,
+                        code,
+                        matches!(expected, 4 | 7).then_some(depth),
+                        false,
+                    )
+                    .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
             } else {
                 None
@@ -1409,6 +1441,24 @@ impl FBasePass {
         dump.end();
         dump.texture("Translucency", &textures.images[6], rt)
             .map_err(|e| format!("Dump translucency: {e}"))?;
+        dump.begin("Scene/TranslucencyModulate", &["SceneDepth"]);
+        view.textures.bind_modulation(list);
+        for &index in &view.modulation {
+            view.bind_section(list, index);
+            let section = &view.sections[index];
+            let pso = section
+                .pipeline
+                .as_ref()
+                .ok_or("Missing modulation material PSO")?;
+            Self::draw_material(list, view, section, pso, &shared.srv);
+        }
+        dump.end();
+        dump.texture(
+            "TranslucencyModulate",
+            &textures.images[FSceneTextures::MODULATION],
+            rt,
+        )
+        .map_err(|e| format!("Dump modulation: {e}"))?;
         self.editor
             .record(list, textures, &shared.srv, &view.transform, dump)
             .map_err(|e| format!("Render editor primitives: {e}"))?;

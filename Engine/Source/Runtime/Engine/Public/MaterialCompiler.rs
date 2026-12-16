@@ -29,7 +29,7 @@ pub use vertex::{FMaterialVertexParameters, FMaterialVertexShader};
 
 #[path = "../Private/Materials/MaterialInterface.rs"]
 mod interface;
-pub use interface::EBlendMode;
+pub use interface::{EBlendMode, EMaterialShadingModel};
 type Guid = [u32; 4];
 type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
 type Register = usize;
@@ -65,6 +65,9 @@ pub struct FMaterialProgram {
     pub normal_output: Option<Register>,
     pub emissive_output: Option<Register>,
     pub subsurface_output: Option<Register>,
+    pub shading_model: EMaterialShadingModel,
+    pub volume_domain: bool,
+    pub custom_data0: Option<Register>,
     pub blend: EBlendMode,
     pub opacity_output: Option<Register>,
     pub refraction_output: Option<Register>,
@@ -449,7 +452,7 @@ impl<'a> FMaterialCompiler<'a> {
         {
             EBlendMode::Opaque => return Ok(None),
             EBlendMode::Masked { clip } => clip,
-            EBlendMode::Translucent | EBlendMode::Additive => {
+            EBlendMode::Translucent | EBlendMode::Additive | EBlendMode::Modulate => {
                 return Err("Blended materials have no binary coverage".into());
             }
         };
@@ -592,10 +595,14 @@ impl<'a> FMaterialCompiler<'a> {
             package,
             args: BTreeMap::new(),
         };
-        let model = Self::shading_model(&scope).map_err(|e| format!("Shading model: {e}"))?;
+        let (model, volume) =
+            Self::shading_model(&scope).map_err(|e| format!("Material settings: {e}"))?;
+        compiler.program.volume_domain = volume;
         let shading = model.as_deref().and_then(|s| s.rsplit("::").next());
         let unlit = matches!(shading, Some("MSM_Unlit" | "MLM_Unlit"));
-        let subsurface = matches!(shading, Some("MSM_Subsurface" | "MLM_Subsurface"));
+        let model = EMaterialShadingModel::from_name(shading);
+        compiler.program.shading_model = model;
+        let subsurface = volume || model.has_subsurface_color();
         if subsurface {
             let default = compiler
                 .push(0, [1.; 3])
@@ -624,6 +631,48 @@ impl<'a> FMaterialCompiler<'a> {
         let converted = color.is_some();
         for field in fields {
             let key = field.name.as_str();
+            if volume
+                && !matches!(
+                    key,
+                    "BaseColor" | "SubsurfaceColor" | "EmissiveColor" | "AmbientOcclusion"
+                )
+            {
+                continue;
+            }
+            if key == "FrontMaterial" {
+                let front = Pin::read_property(package, &field)
+                    .map_err(|e| format!("Front material pin: {e}"))?;
+                // The legacy GBuffer path consumes the original pins on converted materials.
+                if front.expression != 0 {
+                    let node = front
+                        .expression
+                        .checked_sub(1)
+                        .and_then(|id| usize::try_from(id).ok())
+                        .and_then(|i| package.exports.get(i))
+                        .ok_or("Missing front material node")?;
+                    let class = package
+                        .object(node.class)
+                        .map_err(|e| format!("Front material class: {e}"))?;
+                    if class != "MaterialExpressionSubstrateShadingModels" || shading.is_none() {
+                        return Err(format!("No legacy shading model for {class}"));
+                    }
+                }
+                continue;
+            }
+            if matches!(key, "ClearCoat" | "CustomData0")
+                && matches!(
+                    model,
+                    EMaterialShadingModel::Hair | EMaterialShadingModel::Cloth
+                )
+            {
+                compiler
+                    .bind_custom_data0(&scope, &field)
+                    .map_err(|e| format!("Custom data input: {e}"))?;
+                continue;
+            }
+            if key == "SubsurfaceColor" && model == EMaterialShadingModel::Hair {
+                continue;
+            }
             if matches!(key, "DiffuseColor" | "SpecularColor")
                 || (converted && matches!(key, "BaseColor" | "Specular" | "Metallic"))
             {
@@ -759,9 +808,14 @@ impl<'a> FMaterialCompiler<'a> {
         }
         compiler.program.color = match color {
             Some(index) => index,
-            None if compiler.program.emissive_output.is_some() => compiler
-                .push(0, [0.; 3])
-                .map_err(|e| format!("Default diffuse: {e}"))?,
+            None if volume
+                || compiler.program.emissive_output.is_some()
+                || model != EMaterialShadingModel::DefaultLit =>
+            {
+                compiler
+                    .push(0, [0.; 3])
+                    .map_err(|e| format!("Default diffuse: {e}"))?
+            }
             None => return Err("Missing base color".into()),
         };
         compiler
@@ -880,6 +934,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.normal_output,
             self.program.emissive_output,
             self.program.subsurface_output,
+            self.program.custom_data0,
             self.program.opacity_output,
             self.program.refraction_output,
             self.program.ambient_occlusion,
@@ -949,6 +1004,7 @@ impl<'a> FMaterialCompiler<'a> {
         self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
         self.program.emissive_output = self.program.emissive_output.map(|r| registers[r]);
         self.program.subsurface_output = self.program.subsurface_output.map(|r| registers[r]);
+        self.program.custom_data0 = self.program.custom_data0.map(|r| registers[r]);
         self.program.normal_output = self.program.normal_output.map(|r| registers[r]);
         self.program.color = registers[self.program.color];
         self.program.roughness_output = self.program.roughness_output.map(|r| registers[r]);

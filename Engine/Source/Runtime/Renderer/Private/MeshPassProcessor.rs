@@ -416,6 +416,7 @@ impl FMeshPassProcessor {
                 program.blend,
                 ue_engine::material_compiler::EBlendMode::Additive
                     | ue_engine::material_compiler::EBlendMode::Translucent
+                    | ue_engine::material_compiler::EBlendMode::Modulate
             ) {
                 return Ok(None);
             }
@@ -514,8 +515,13 @@ impl FMeshPassProcessor {
                 program.blend,
                 ue_engine::material_compiler::EBlendMode::Additive
                     | ue_engine::material_compiler::EBlendMode::Translucent
+                    | ue_engine::material_compiler::EBlendMode::Modulate
             ) {
-            4
+            if program.blend == ue_engine::material_compiler::EBlendMode::Modulate {
+                7
+            } else {
+                4
+            }
         } else {
             channel.attachment()
         };

@@ -1146,12 +1146,13 @@ let inputs=[
                                     "SceneColor",
                                     "EyeAdaptationBuffer",
                                     "Translucency",
+                                    "TranslucencyModulate",
                                     "CombineLUTs",
                                     bloom.unwrap_or_default(),
                                 ];
                                 dump.begin(
 &format!("PostProcessing/Tonemap {w}x{h}"),
-                                    &inputs[..4 + usize::from(bloom.is_some())],
+                                &inputs[..5 + usize::from(bloom.is_some())],
                                 );
                                 list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
                                 dump.texture(

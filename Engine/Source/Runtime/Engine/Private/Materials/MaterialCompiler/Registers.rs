@@ -103,6 +103,7 @@ impl FMaterialRegisters {
             super::EBlendMode::Masked { clip } => (1., clip),
             super::EBlendMode::Additive => (2., 0.),
             super::EBlendMode::Translucent => (3., 0.),
+            super::EBlendMode::Modulate => (4., 0.),
         };
         Some([
             kind,

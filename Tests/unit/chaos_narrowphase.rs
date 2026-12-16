@@ -6,7 +6,11 @@ use chaos::basic_broad_phase::FBasicBroadPhase;
 use chaos::capsule_convex_contact_point::capsule_convex_contact_point;
 use chaos::capsule_triangle_contact_point::construct_capsule_triangle_one_shot_manifold2;
 use chaos::collision_constraint_flags::{ECollisionConstraintFlags, FIgnoreCollisionManager};
+use chaos::collision_filter::{FParticleCollisionFilter, particle_pair_broad_phase_filter};
 use chaos::collision_keys::{FCollisionParticlePairKey, FCollisionShapePairKey};
+use chaos::collision_pruning::{
+    FParticleEdgeCollisionPruner, FParticleMeshCollisionPruner, FParticleSubSurfaceCollisionPruner,
+};
 use chaos::contact_point::{EContactPointType, TContactPoint};
 use chaos::contact_points_misc_shapes::{
     compute_swept_contact_toi_and_phi_at_target_penetration,
@@ -629,6 +633,136 @@ fn simulation_raycast() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify broad phase collision filtering and contact pruning policies.
+fn collision_filter_and_pruning() -> Result<(), String> {
+    let first = FParticleCollisionFilter {
+        particle_id: 1,
+        ..Default::default()
+    };
+    let second = FParticleCollisionFilter {
+        particle_id: 2,
+        ..Default::default()
+    };
+    assert!(particle_pair_broad_phase_filter(&first, &second, None));
+    assert!(!particle_pair_broad_phase_filter(&first, &first, None));
+    let disabled = FParticleCollisionFilter {
+        particle_id: 2,
+        disabled: true,
+        ..Default::default()
+    };
+    assert!(!particle_pair_broad_phase_filter(&first, &disabled, None));
+    let kinematic_a = FParticleCollisionFilter {
+        particle_id: 1,
+        is_kinematic: true,
+        ..Default::default()
+    };
+    let kinematic_b = FParticleCollisionFilter {
+        particle_id: 2,
+        is_kinematic: true,
+        ..Default::default()
+    };
+    assert!(!particle_pair_broad_phase_filter(
+        &kinematic_a,
+        &kinematic_b,
+        None
+    ));
+    let grouped = FParticleCollisionFilter {
+        particle_id: 2,
+        collision_group: 3,
+        ..Default::default()
+    };
+    let other_group = FParticleCollisionFilter {
+        particle_id: 3,
+        collision_group: 4,
+        ..Default::default()
+    };
+    assert!(!particle_pair_broad_phase_filter(
+        &grouped,
+        &other_group,
+        None
+    ));
+    let disabled_group = FParticleCollisionFilter {
+        particle_id: 2,
+        collision_group: -1,
+        ..Default::default()
+    };
+    assert!(!particle_pair_broad_phase_filter(
+        &first,
+        &disabled_group,
+        None
+    ));
+    let mut ignore = FIgnoreCollisionManager::new();
+    ignore.add_ignore_collisions_for(1, 2);
+    assert!(!particle_pair_broad_phase_filter(
+        &first,
+        &second,
+        Some(&ignore)
+    ));
+    let no_ignore = FParticleCollisionFilter {
+        particle_id: 2,
+        use_ignore_collision_manager: false,
+        ..Default::default()
+    };
+    let no_ignore_first = FParticleCollisionFilter {
+        particle_id: 1,
+        use_ignore_collision_manager: false,
+        ..Default::default()
+    };
+    assert!(particle_pair_broad_phase_filter(
+        &no_ignore_first,
+        &no_ignore,
+        Some(&ignore)
+    ));
+
+    let edge = TContactPoint {
+        contact_type: EContactPointType::EdgeEdge,
+        ..Default::default()
+    };
+    let face = TContactPoint {
+        contact_type: EContactPointType::VertexPlane,
+        ..Default::default()
+    };
+    let mut contacts = vec![edge, face];
+    FParticleEdgeCollisionPruner::new(7).prune(&mut contacts);
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].contact_type, EContactPointType::VertexPlane);
+
+    let mesh_edge = TContactPoint {
+        contact_type: EContactPointType::EdgeEdge,
+        face_index: 0,
+        ..Default::default()
+    };
+    let mesh_face = TContactPoint {
+        contact_type: EContactPointType::PlaneVertex,
+        face_index: 0,
+        ..Default::default()
+    };
+    let open_edge = TContactPoint {
+        contact_type: EContactPointType::EdgeEdge,
+        face_index: -1,
+        ..Default::default()
+    };
+    let mut mesh_contacts = vec![mesh_edge, mesh_face, open_edge];
+    FParticleMeshCollisionPruner::new(7).prune(&mut mesh_contacts);
+    assert_eq!(mesh_contacts.len(), 2);
+    assert!(mesh_contacts.iter().any(|contact| contact.face_index == -1));
+
+    let up_edge = TContactPoint {
+        contact_type: EContactPointType::EdgeEdge,
+        shape_contact_normal: [0., 0., 1.],
+        ..Default::default()
+    };
+    let side_edge = TContactPoint {
+        contact_type: EContactPointType::EdgeEdge,
+        shape_contact_normal: [1., 0., 0.],
+        ..Default::default()
+    };
+    let mut sub_contacts = vec![up_edge, side_edge, face];
+    FParticleSubSurfaceCollisionPruner::new(7).prune([0., 0., 1.], &mut sub_contacts);
+    assert_eq!(sub_contacts.len(), 2);
+    Ok(())
+}
+
 /// Run all narrow-phase EPA and swept contact unit checks.
 pub fn run() -> Result<(), String> {
     epa_overlap().map_err(|error| format!("EPA overlap: {error}"))?;
@@ -645,5 +779,7 @@ pub fn run() -> Result<(), String> {
     collision_keys_and_broad_phase()
         .map_err(|error| format!("Collision keys and broad phase: {error}"))?;
     simulation_raycast().map_err(|error| format!("Simulation raycast: {error}"))?;
+    collision_filter_and_pruning()
+        .map_err(|error| format!("Collision filter and pruning: {error}"))?;
     Ok(())
 }

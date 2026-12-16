@@ -492,18 +492,15 @@ impl FD3D12DynamicRHI {
                 .map_err(|e| format!("Command list failed: {e}"))?;
             (target, allocator, list)
         };
-        Self::transition(
-            &list,
-            &target,
-            D3D12_RESOURCE_STATE_PRESENT,
-            D3D12_RESOURCE_STATE_RENDER_TARGET,
-        );
+        let recording = commands::FD3D12CommandList::recording(list);
+        let list = recording.encoder();
+
         let path = self.dump_path.take();
         let mut dump =
-            dump_gpu::FDump::new(self, &list, path).map_err(|e| format!("Start GPU dump: {e}"))?;
+            dump_gpu::FDump::new(self, list, path).map_err(|e| format!("Start GPU dump: {e}"))?;
         let mut stamp = || {
             if let Some(q) = &mut queries {
-                q.stamp(&list);
+                q.stamp(list);
             }
         };
         stamp();
@@ -535,13 +532,13 @@ impl FD3D12DynamicRHI {
         dump.begin_upload(external);
         if clear.is_none() {
             if let Some(pass) = &self.base_pass {
-                pass.upload_geometry(&list);
+                pass.upload_geometry(list);
             }
             for (i, buffer) in self.uploads.iter().enumerate().skip(usize::from(reuse)) {
                 buffer
                     .as_ref()
                     .ok_or_else(|| format!("Missing shader buffer {i}"))?
-                    .copy_to_device(&list);
+                    .copy_to_device(list);
             }
         }
         stamp();
@@ -589,7 +586,7 @@ impl FD3D12DynamicRHI {
         if let Some(pipeline) = inline {
             dump.begin("Scene/RayTracing/BuildAccelerationStructures", &["Scene"]);
             pipeline
-                .record(&list)
+                .record(list)
                 .map_err(|e| format!("Submit ray tracing builds: {e}"))?;
             dump.end();
         }
@@ -605,7 +602,7 @@ impl FD3D12DynamicRHI {
             }
             if reuse {
                 Self::transition(
-                    &list,
+                    list,
                     buffer,
                     D3D12_RESOURCE_STATE_COMMON,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -613,537 +610,698 @@ impl FD3D12DynamicRHI {
             } else {
                 let scene = self.uploads[0].as_ref().ok_or("Missing compute scene")?;
                 Self::transition(
-                    &list,
+                    list,
                     buffer,
                     D3D12_RESOURCE_STATE_COMMON,
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 );
-                #[allow(unsafe_code)]
-                // SAFETY: Validated scene and primary resources remain live through both dispatches.
-                unsafe {
-                    list.SetPipelineState(&self.primary_pipeline);
-                    list.SetComputeRootSignature(&self.root);
-                    list.SetComputeRootShaderResourceView(0, scene.device.GetGPUVirtualAddress());
-                    if let Some(pass) = self.base_pass.as_ref() {
-                        dump.begin("Scene/ShadowDepths", &["Scene"]);
-                        pass.render_shadow_depths(&list)
-                            .map_err(|e| format!("Rasterize shadow depth: {e}"))?;
-                        dump.end();
-                        if let Some(shadow) = pass.deferred().and_then(|t| t.shadow.as_ref()) {
-                            dump.texture(
-                                "ShadowDepthAtlas",
-                                &shadow.resource,
-                                D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                            )
-                            .map_err(|e| format!("Dump shadow maps: {e}"))?;
-                        }
-                    }
-                    stamp();
-                    let deferred = if let Some(pass) = self.base_pass.as_ref()
-                        && let Some(textures) = pass.deferred()
-                    {
-                        dimensions[2..4].copy_from_slice(&[x, y]);
-
-                        textures.set_sky_history(&self.device, self.eye.sky_history());
-                        textures.set_atmosphere_luts(&self.device, &self.atmosphere_luts);
-                        pass.bind_card_tables(&self.device, &scene.device)
-                            .map_err(|e| format!("Set surface cache descriptors: {e}"))?;
-                        pass.record_deferred(&list, &mut dump)
-                            .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
-                        textures.transition_deferred(&list, true);
-                        if let Some(pipelines) = gpu_optics {
-                            list.SetComputeRootSignature(&self.deferred_root);
-                            list.SetComputeRootShaderResourceView(
-                                0,
-                                scene.device.GetGPUVirtualAddress(),
-                            );
-                            textures.sample_deferred(&list);
-                            texture::FAtmosphereLut::record(
-                                &list,
-                                &self.atmosphere_luts,
-                                pipelines,
-                                &mut dump,
-                            )
-                            .map_err(|e| format!("Integrate atmospheric transfer: {e}"))?;
-                        }
-                        Some(textures)
-                    } else {
-                        None
-                    };
-                    stamp();
-                    let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
-                    if self.probe_history.is_some() {
-                        rows[3][3] = (self.probe_phase + 1) as f32;
-                    }
-                    let history = if deferred.is_some() {
-                        self.eye
-                            .prepare_history(&list, &mut dump)
-                            .map_err(|e| format!("Prepare lighting history: {e}"))?
-                    } else {
-                        None
-                    };
-                    let screen_history = if deferred.is_some() {
-                        self.screen_history
-                            .begin(&list, &mut dump)
-                            .map_err(|e| format!("Import screen trace history: {e}"))?
-                    } else {
-                        None
-                    };
-                    if screen_probes {
-                        let (pair, _) = self.probes.as_ref().ok_or("No allocated probe atlas")?;
-                        let atlas = &pair[0];
-                        let grid = FScreenProbeAtlas::new([x, y], self.probe_resolution);
-                        let [groups_x, groups_y] = grid.dispatch(deferred.is_some());
-                        dimensions[6] = self.probe_resolution.spacing();
-                        dimensions[7] = grid.filter_flags(false);
-                        Self::transition(
-                            &list,
-                            &pair[2],
-                            D3D12_RESOURCE_STATE_COMMON,
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        );
-                        Self::transition(
-                            &list,
-                            atlas,
-                            D3D12_RESOURCE_STATE_COMMON,
-                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                        );
-                        if let Some(textures) = deferred {
-                            list.SetComputeRootSignature(&self.deferred_root);
-                            list.SetComputeRootShaderResourceView(
-                                0,
-                                scene.device.GetGPUVirtualAddress(),
-                            );
-                            textures.sample_deferred(&list);
-                            self.depth_hierarchy
-                                .record(&list, &dimensions, &mut dump)
-                                .map_err(|e| format!("Build depth hierarchy: {e}"))?;
-                            list.SetComputeRootShaderResourceView(
-                                8,
-                                history.unwrap_or(scene.device.GetGPUVirtualAddress()),
-                            );
-                            list.SetComputeRoot32BitConstant(14, u32::from(history.is_some()), 9);
-
-                            list.SetComputeRootShaderResourceView(
-                                11,
-                                pair[2].GetGPUVirtualAddress(),
-                            );
-                            list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
-                            if let Some(pipeline) =
-                                inline.and_then(|p| p.card_direct_lighting.as_ref())
-                                && let Some(base) = self.base_pass.as_ref()
-                            {
-                                base.light_cards(&list, pipeline, &mut dump)
-                                    .map_err(|e| format!("Update Lumen direct lighting: {e}"))?;
+                use render_core::render_graph_allocator::{FRenderFrameSnapshot, GameThreadToken};
+                use rhi::ERHIScenePass as Pass;
+                let deferred = self.base_pass.as_ref().and_then(|pass| pass.deferred());
+                let build = frame
+                    .ok_or("No renderer for primary view")?
+                    .build_scene_graph;
+                let snapshot = GameThreadToken::scope(|token| {
+                    FRenderFrameSnapshot::capture(
+                        token,
+                        rhi::FRHISceneGraph {
+                            extent: [x, y],
+                            deferred: deferred.is_some(),
+                            shadow_extent: deferred
+                                .and_then(|t| t.shadow.as_ref().map(|shadow| shadow.size)),
+                            screen_probes,
+                            reflections: self.reflections.active(),
+                            dump: dump.active(),
+                        },
+                    )
+                });
+                let mut history = None;
+                let mut screen_history = None;
+                let mut lighting = None;
+                let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
+                if self.probe_history.is_some() {
+                    rows[3][3] = (self.probe_phase + 1) as f32;
+                }
+                let sky_view = self
+                    .sky_view_pipeline
+                    .as_ref()
+                    .filter(|_| self.atmosphere_luts[0].is_some());
+                let record = |context: render_core::render_graph_pass::FRDGPassContext<'_>,
+                              command: Pass|
+                 -> Result<(), String> {
+                    dump.graph_pass("Scene", &context);
+                    #[allow(unsafe_code)]
+                    // SAFETY: All referenced scene resources and root tables are retained through the frame fence.
+                    unsafe {
+                        match command {
+                            Pass::ShadowDepth => {
+                                list.SetPipelineState(&self.primary_pipeline);
+                                list.SetComputeRootSignature(&self.root);
+                                list.SetComputeRootShaderResourceView(
+                                    0,
+                                    scene.device.GetGPUVirtualAddress(),
+                                );
+                                if let Some(pass) = self.base_pass.as_ref() {
+                                    dump.begin("Scene/ShadowDepths", &["Scene"]);
+                                    pass.render_shadow_depths(list)
+                                        .map_err(|e| format!("Rasterize shadow depth: {e}"))?;
+                                    dump.end();
+                                    if let Some(shadow) =
+                                        pass.deferred().and_then(|t| t.shadow.as_ref())
+                                    {
+                                        dump.texture(
+                                            "ShadowDepthAtlas",
+                                            &shadow.resource,
+                                            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                        )
+                                        .map_err(|e| format!("Dump shadow maps: {e}"))?;
+                                    }
+                                }
+                                stamp();
                             }
-                            let capture_pipeline = self.sky_view_pipeline.as_ref().filter(|_| {
-                                self.atmosphere_luts[0].is_some()
-                                    && (self.probe_history.is_none() || dump.active())
-                            });
-                            if let Some(pipeline) = capture_pipeline {
-                                textures
-                                    .render_sky_view(&list, pipeline, true, &mut dump)
-                                    .map_err(|e| format!("Prepare sky light capture: {e}"))?;
-                            }
-                            self.radiance_cache
-                                .record(
-                                    &list,
-                                    inline.map(|p| &p.radiance_cache),
-                                    dimensions,
-                                    grid,
-                                    radiance_cache::FTraceSchedule {
-                                        textures,
-                                        radiosity: self
-                                            .base_pass
-                                            .as_ref()
-                                            .zip(inline.and_then(|p| p.radiosity.as_ref())),
-                                        max_trace_distance: frame
-                                            .and_then(|f| f.base_pass)
-                                            .map(|base| {
-                                                base.card_capture.radiosity.max_trace_distance
-                                            })
-                                            .filter(|&distance| distance > 0.)
-                                            .unwrap_or(20000.),
-                                        capture_sky: self.probe_history.is_none(),
-                                        parameters: frame
-                                            .map(|f| f.radiance_cache)
-                                            .unwrap_or_default(),
-                                        budget: frame.map_or(0, |f| f.radiance_probe_budget),
-                                        ordered: frame
-                                            .is_some_and(|f| f.probe_filter.ordered_cache),
-                                    },
-                                    &mut dump,
-                                )
-                                .map_err(|e| format!("Update radiance cache: {e}"))?;
-                            if capture_pipeline.is_some() {
-                                textures.finish_sky_view(&list);
-                            }
-                            list.SetComputeRootShaderResourceView(
-                                1,
-                                screen_history.unwrap_or(scene.device.GetGPUVirtualAddress()),
-                            );
-                            list.SetComputeRoot32BitConstant(
-                                14,
-                                u32::from(screen_history.is_some()),
-                                11,
-                            );
-                            let primitives = frame.map_or(0, |f| f.layout.primitive_labels.len());
-                            dimensions[7] |= (primitives.min(0x7fffff) as u32) << 9;
-                            list.SetPipelineState(
-                                inline.map_or(&self.deferred_probe_pipeline, |p| &p.probes),
-                            );
-                        } else {
-                            list.SetPipelineState(&self.probe_pipeline);
-                        }
+                            Pass::BasePass => {
+                                if let Some(pass) = self.base_pass.as_ref()
+                                    && let Some(textures) = deferred
+                                {
+                                    dimensions[2..4].copy_from_slice(&[x, y]);
 
-                        list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                        list.SetComputeRootUnorderedAccessView(5, atlas.GetGPUVirtualAddress());
-                        dump.begin(
-                            "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
-                            &[
-                                "PreviousSceneColor",
-                                "StochasticLighting.DepthHistory",
-                                "PreviousEyeAdaptationBuffer",
-                                "Lumen.RadianceCache.FinalRadianceAtlas",
-                                "Lumen.RadianceCache.DepthProbeAtlasTexture",
-                                "SkyLight.FilteredMip1",
-                                "SkyLight.FilteredMip2",
-                                "SkyLight.FilteredMip3",
-                                "SkyLight.FilteredMip4",
-                                "AdaptiveScreenProbeData",
-                                "ScreenTileAdaptiveProbeHeader",
-                                "HZB",
-                                "GBufferA",
-                                "PrimitiveId",
-                                "Lumen.SceneFinalLighting",
-                                "Lumen.SceneDepth",
-                                "Lumen.Cards",
-                                "Lumen.MeshCards",
-                                "Lumen.PageTable",
-                                "Lumen.PrimitiveInstanceOffsets",
-                                "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
-                                "GBufferB",
-                                "GBufferC",
-                                "SceneDepth",
-                                "ShadowDepthAtlas",
-                                "Emissive",
-                            ],
-                        );
-                        list.Dispatch(groups_x, groups_y, 1);
-                        dump.end();
-                        dump.probes(
-                            "ScreenProbeTrace",
-                            atlas,
-                            if deferred.is_some() {
-                                "ProbeRays"
-                            } else {
-                                "ProbeFilter"
-                            },
-                            grid,
-                        )
-                        .map_err(|e| format!("Dump probe rays: {e}"))?;
-                        Self::transition(
-                            &list,
-                            atlas,
-                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        );
-                        stamp();
-                        // Keep the trace signature and its exposure and blue-noise bindings alive.
-                        list.SetPipelineState(if deferred.is_some() {
-                            &self.deferred_filter_pipeline
-                        } else {
-                            &self.filter_pipeline
-                        });
-                        if deferred.is_some() {
-                            list.SetComputeRootShaderResourceView(11, atlas.GetGPUVirtualAddress());
-                        }
-                        for pass in 0..4 {
-                            // Slot one holds the filtered radiance and primitive transforms for the next frame.
-                            let read = &pair[[0, 2, 1, 2][pass]];
-                            let write = &pair[[2, 1, 2, 1][pass]];
-                            let before = if pass == 1 {
-                                D3D12_RESOURCE_STATE_COMMON
-                            } else {
-                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                            };
-                            Self::transition(
-                                &list,
-                                write,
-                                before,
-                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                            );
-                            dimensions[7] = grid.filter_flags(pass == 3)
-                                | (u32::from(pass == 0) << 9)
-                                | (u32::from(deferred.is_some()) << 10)
-                                | ((self.view_frame_index & 7) << 12)
-                                | ((pass as u32) << 16);
-                            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                            list.SetComputeRootShaderResourceView(6, read.GetGPUVirtualAddress());
-                            list.SetComputeRootUnorderedAccessView(5, write.GetGPUVirtualAddress());
-                            let names = [
-                                "ScreenProbeTrace",
-                                "ScreenProbeRadiance",
-                                "SpatialFilter0",
-                                "SpatialFilter1",
-                                "ScreenProbeIrradiance",
-                            ];
-                            let inputs = [
-                                names[pass],
-                                "PreviousEyeAdaptationBuffer",
-                                "BlueNoiseVec2",
-                                "ScreenProbeSurfaceLighting",
-                                "ScreenProbeHitPrimitive",
-                                "RayInfosForTracing",
-                                "ScreenProbeTrace",
-                            ];
-                            dump.begin(
-                                [
-                                    "Scene/Lumen/ScreenProbeGather/CompositeTraces",
-                                    "Scene/Lumen/ScreenProbeGather/Filter0",
-                                    "Scene/Lumen/ScreenProbeGather/Filter1",
-                                    "Scene/Lumen/ScreenProbeGather/Integrate",
-                                ][pass],
-                                &inputs[..if deferred.is_none() {
-                                    1
-                                } else if pass == 3 {
-                                    inputs.len()
+                                    textures.set_sky_history(&self.device, self.eye.sky_history());
+                                    textures
+                                        .set_atmosphere_luts(&self.device, &self.atmosphere_luts);
+                                    pass.bind_card_tables(&self.device, &scene.device).map_err(
+                                        |e| format!("Set surface cache descriptors: {e}"),
+                                    )?;
+                                    pass.record_deferred(list, &mut dump)
+                                        .map_err(|e| format!("Rasterize primary GBuffer: {e}"))?;
+                                    textures.transition_deferred(list, true);
+                                    if let Some(pipelines) = gpu_optics {
+                                        list.SetComputeRootSignature(&self.deferred_root);
+                                        list.SetComputeRootShaderResourceView(
+                                            0,
+                                            scene.device.GetGPUVirtualAddress(),
+                                        );
+                                        textures.sample_deferred(list);
+                                        texture::FAtmosphereLut::record(
+                                            list,
+                                            &self.atmosphere_luts,
+                                            pipelines,
+                                            &mut dump,
+                                        )
+                                        .map_err(|e| {
+                                            format!("Integrate atmospheric transfer: {e}")
+                                        })?;
+                                    }
+                                }
+                                stamp();
+                                history = if deferred.is_some() {
+                                    self.eye
+                                        .prepare_history(list, &mut dump)
+                                        .map_err(|e| format!("Prepare lighting history: {e}"))?
                                 } else {
-                                    3
-                                }],
-                            );
-                            list.Dispatch(groups_x, groups_y, 1);
-                            dump.end();
-                            dump.probes(
-                                names[pass + 1],
-                                write,
-                                if pass == 3 { "ProbeSH" } else { "ProbeFilter" },
-                                grid,
-                            )
-                            .map_err(|e| format!("Capture probe filter pass {pass}: {e}"))?;
-                            Self::transition(
-                                &list,
-                                write,
-                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                            );
-                        }
-                        dimensions[7] =
-                            grid.filter_flags(false) | frame.map_or(0, |f| f.probe_filter.flags());
-                        if deferred.is_none() {
-                            list.SetComputeRootShaderResourceView(
-                                6,
-                                pair[1].GetGPUVirtualAddress(),
-                            );
-                            list.SetPipelineState(&self.primary_pipeline);
-                        }
-                    } else {
-                        stamp();
-                        list.SetComputeRootShaderResourceView(
-                            6,
-                            scene.device.GetGPUVirtualAddress(),
-                        );
-                    }
-                    list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                    stamp();
-                    if let Some(textures) = deferred {
-                        list.SetPipelineState(&self.deferred_pipeline);
-                        list.SetComputeRootSignature(&self.deferred_root);
-                        list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
-                        let scene_address = scene.device.GetGPUVirtualAddress();
-                        list.SetComputeRootShaderResourceView(0, scene_address);
-                        list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                        let input = if screen_probes {
-                            self.probes
-                                .as_ref()
-                                .ok_or("Missing filtered probe atlas")?
-                                .0[1]
-                                .GetGPUVirtualAddress()
-                        } else {
-                            scene_address
-                        };
-                        list.SetComputeRootShaderResourceView(6, input);
-                        textures.sample_deferred(&list);
-                        let sky_view = self
-                            .sky_view_pipeline
-                            .as_ref()
-                            .filter(|_| self.atmosphere_luts[0].is_some());
-                        if let Some(pipeline) = sky_view {
-                            textures
-                                .render_sky_view(&list, pipeline, false, &mut dump)
-                                .map_err(|e| format!("Compute sky view: {e}"))?;
-                            list.SetPipelineState(&self.deferred_pipeline);
-                        }
-                        if self.reflections.active() && !screen_probes {
-                            self.depth_hierarchy
-                                .record(&list, &dimensions, &mut dump)
-                                .map_err(|e| format!("Reflection depth: {e}"))?;
-                            list.SetPipelineState(&self.deferred_pipeline);
-                            list.SetComputeRootShaderResourceView(6, input);
-                        }
-                        let exposure_input = history.unwrap_or(scene_address);
-                        list.SetComputeRootShaderResourceView(8, exposure_input);
-                        let linear = self
-                            .eye
-                            .begin(&list, source)
-                            .map_err(|e| format!("Prepare exposure: {e}"))?;
-                        let lighting_target = self
-                            .reflections
-                            .begin(&list, linear)
-                            .map_err(|e| format!("Begin linear lighting: {e}"))?;
-                        if dump.active() && screen_probes {
-                            list.SetComputeRootUnorderedAccessView(5, source);
-                            for (mode, name, event) in [
-                                (
-                                    2,
-                                    "DiffuseIndirect",
-                                    "Scene/Lumen/ScreenProbeGather/DiffuseIndirect",
-                                ),
-                                (
-                                    3,
-                                    "RoughSpecularIndirect",
-                                    "Scene/Lumen/ScreenProbeGather/RoughSpecularIndirect",
-                                ),
-                                (4, "DirectLighting", "Scene/DeferredLighting/DirectLighting"),
-                                (
-                                    5,
-                                    "ScreenProbeInterpolationWeights",
-                                    "Scene/Lumen/ScreenProbeGather/InterpolationWeights",
-                                ),
-                            ] {
-                                list.SetComputeRoot32BitConstant(14, mode, 11);
-                                dump.begin(
-                                    event,
-                                    if mode == 4 {
+                                    None
+                                };
+                                screen_history = if deferred.is_some() {
+                                    self.screen_history
+                                        .begin(list, &mut dump)
+                                        .map_err(|e| format!("Import screen trace history: {e}"))?
+                                } else {
+                                    None
+                                };
+                            }
+                            Pass::Hzb => {
+                                let textures = deferred.ok_or("Missing HZB depth source")?;
+                                if screen_probes {
+                                    let grid =
+                                        FScreenProbeAtlas::new([x, y], self.probe_resolution);
+                                    dimensions[6] = self.probe_resolution.spacing();
+                                    dimensions[7] = grid.filter_flags(false);
+                                }
+                                list.SetComputeRootSignature(&self.deferred_root);
+                                list.SetComputeRootShaderResourceView(
+                                    0,
+                                    scene.device.GetGPUVirtualAddress(),
+                                );
+                                textures.sample_deferred(list);
+                                self.depth_hierarchy
+                                    .record(list, &dimensions, &mut dump)
+                                    .map_err(|e| format!("Build depth hierarchy: {e}"))?;
+                            }
+                            Pass::ScreenProbeGather => {
+                                if screen_probes {
+                                    let (pair, _) =
+                                        self.probes.as_ref().ok_or("No allocated probe atlas")?;
+                                    let atlas = &pair[0];
+                                    let grid =
+                                        FScreenProbeAtlas::new([x, y], self.probe_resolution);
+                                    let [groups_x, groups_y] = grid.dispatch(deferred.is_some());
+                                    dimensions[6] = self.probe_resolution.spacing();
+                                    dimensions[7] = grid.filter_flags(false);
+                                    Self::transition(
+                                        list,
+                                        &pair[2],
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                    );
+                                    Self::transition(
+                                        list,
+                                        atlas,
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    );
+                                    if let Some(textures) = deferred {
+                                        list.SetComputeRootShaderResourceView(
+                                            8,
+                                            history.unwrap_or(scene.device.GetGPUVirtualAddress()),
+                                        );
+                                        list.SetComputeRoot32BitConstant(
+                                            14,
+                                            u32::from(history.is_some()),
+                                            9,
+                                        );
+
+                                        list.SetComputeRootShaderResourceView(
+                                            11,
+                                            pair[2].GetGPUVirtualAddress(),
+                                        );
+                                        list.SetComputeRoot32BitConstants(
+                                            12,
+                                            16,
+                                            rows.as_ptr().cast(),
+                                            0,
+                                        );
+                                        if let Some(pipeline) =
+                                            inline.and_then(|p| p.card_direct_lighting.as_ref())
+                                            && let Some(base) = self.base_pass.as_ref()
+                                        {
+                                            base.light_cards(list, pipeline, &mut dump).map_err(
+                                                |e| format!("Update Lumen direct lighting: {e}"),
+                                            )?;
+                                        }
+                                        let capture_pipeline =
+                                            self.sky_view_pipeline.as_ref().filter(|_| {
+                                                self.atmosphere_luts[0].is_some()
+                                                    && (self.probe_history.is_none()
+                                                        || dump.active())
+                                            });
+                                        if let Some(pipeline) = capture_pipeline {
+                                            textures
+                                                .render_sky_view(list, pipeline, true, &mut dump)
+                                                .map_err(|e| {
+                                                    format!("Prepare sky light capture: {e}")
+                                                })?;
+                                        }
+                                        self.radiance_cache
+                                            .record(
+                                                list,
+                                                inline.map(|p| &p.radiance_cache),
+                                                dimensions,
+                                                grid,
+                                                radiance_cache::FTraceSchedule {
+                                                    textures,
+                                                    radiosity: self.base_pass.as_ref().zip(
+                                                        inline.and_then(|p| p.radiosity.as_ref()),
+                                                    ),
+                                                    max_trace_distance: frame
+                                                        .and_then(|f| f.base_pass)
+                                                        .map(|base| {
+                                                            base.card_capture
+                                                                .radiosity
+                                                                .max_trace_distance
+                                                        })
+                                                        .filter(|&distance| distance > 0.)
+                                                        .unwrap_or(20000.),
+                                                    capture_sky: self.probe_history.is_none(),
+                                                    parameters: frame
+                                                        .map(|f| f.radiance_cache)
+                                                        .unwrap_or_default(),
+                                                    budget: frame
+                                                        .map_or(0, |f| f.radiance_probe_budget),
+                                                    ordered: frame.is_some_and(|f| {
+                                                        f.probe_filter.ordered_cache
+                                                    }),
+                                                },
+                                                &mut dump,
+                                            )
+                                            .map_err(|e| format!("Update radiance cache: {e}"))?;
+                                        if capture_pipeline.is_some() {
+                                            textures.finish_sky_view(list);
+                                        }
+                                        list.SetComputeRootShaderResourceView(
+                                            1,
+                                            screen_history
+                                                .unwrap_or(scene.device.GetGPUVirtualAddress()),
+                                        );
+                                        list.SetComputeRoot32BitConstant(
+                                            14,
+                                            u32::from(screen_history.is_some()),
+                                            11,
+                                        );
+                                        let primitives =
+                                            frame.map_or(0, |f| f.layout.primitive_labels.len());
+                                        dimensions[7] |= (primitives.min(0x7fffff) as u32) << 9;
+                                        list.SetPipelineState(
+                                            inline.map_or(&self.deferred_probe_pipeline, |p| {
+                                                &p.probes
+                                            }),
+                                        );
+                                    } else {
+                                        list.SetPipelineState(&self.probe_pipeline);
+                                    }
+
+                                    list.SetComputeRoot32BitConstants(
+                                        4,
+                                        8,
+                                        dimensions.as_ptr().cast(),
+                                        0,
+                                    );
+                                    list.SetComputeRootUnorderedAccessView(
+                                        5,
+                                        atlas.GetGPUVirtualAddress(),
+                                    );
+                                    dump.begin(
+                                        "Scene/Lumen/ScreenProbeGather/TraceScreenProbes",
                                         &[
-                                            "Scene",
-                                            "SceneDepth",
+                                            "PreviousSceneColor",
+                                            "StochasticLighting.DepthHistory",
+                                            "PreviousEyeAdaptationBuffer",
+                                            "Lumen.RadianceCache.FinalRadianceAtlas",
+                                            "Lumen.RadianceCache.DepthProbeAtlasTexture",
+                                            "SkyLight.FilteredMip1",
+                                            "SkyLight.FilteredMip2",
+                                            "SkyLight.FilteredMip3",
+                                            "SkyLight.FilteredMip4",
+                                            "AdaptiveScreenProbeData",
+                                            "ScreenTileAdaptiveProbeHeader",
+                                            "HZB",
                                             "GBufferA",
+                                            "PrimitiveId",
+                                            "Lumen.SceneFinalLighting",
+                                            "Lumen.SceneDepth",
+                                            "Lumen.Cards",
+                                            "Lumen.MeshCards",
+                                            "Lumen.PageTable",
+                                            "Lumen.PrimitiveInstanceOffsets",
+                                            "Lumen.SceneInstanceIndexToMeshCardsIndexBuffer",
                                             "GBufferB",
                                             "GBufferC",
-                                            "GBufferD",
-                                            "PrimitiveId",
-                                            "ShadowDepthAtlas",
-                                        ]
-                                    } else {
-                                        &[
                                             "SceneDepth",
-                                            "GBufferA",
-                                            "GBufferB",
-                                            "PreviousEyeAdaptationBuffer",
+                                            "ShadowDepthAtlas",
+                                            "Emissive",
+                                        ],
+                                    );
+                                    list.Dispatch(groups_x, groups_y, 1);
+                                    dump.end();
+                                    dump.probes(
+                                        "ScreenProbeTrace",
+                                        atlas,
+                                        if deferred.is_some() {
+                                            "ProbeRays"
+                                        } else {
+                                            "ProbeFilter"
+                                        },
+                                        grid,
+                                    )
+                                    .map_err(|e| format!("Dump probe rays: {e}"))?;
+                                    Self::transition(
+                                        list,
+                                        atlas,
+                                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                    );
+                                    stamp();
+                                    // Keep the trace signature and its exposure and blue-noise bindings alive.
+                                    list.SetPipelineState(if deferred.is_some() {
+                                        &self.deferred_filter_pipeline
+                                    } else {
+                                        &self.filter_pipeline
+                                    });
+                                    if deferred.is_some() {
+                                        list.SetComputeRootShaderResourceView(
+                                            11,
+                                            atlas.GetGPUVirtualAddress(),
+                                        );
+                                    }
+                                    for pass in 0..4 {
+                                        // Slot one holds the filtered radiance and primitive transforms for the next frame.
+                                        let read = &pair[[0, 2, 1, 2][pass]];
+                                        let write = &pair[[2, 1, 2, 1][pass]];
+                                        let before = if pass == 1 {
+                                            D3D12_RESOURCE_STATE_COMMON
+                                        } else {
+                                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                        };
+                                        Self::transition(
+                                            list,
+                                            write,
+                                            before,
+                                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                        );
+                                        dimensions[7] = grid.filter_flags(pass == 3)
+                                            | (u32::from(pass == 0) << 9)
+                                            | (u32::from(deferred.is_some()) << 10)
+                                            | ((self.view_frame_index & 7) << 12)
+                                            | ((pass as u32) << 16);
+                                        list.SetComputeRoot32BitConstants(
+                                            4,
+                                            8,
+                                            dimensions.as_ptr().cast(),
+                                            0,
+                                        );
+                                        list.SetComputeRootShaderResourceView(
+                                            6,
+                                            read.GetGPUVirtualAddress(),
+                                        );
+                                        list.SetComputeRootUnorderedAccessView(
+                                            5,
+                                            write.GetGPUVirtualAddress(),
+                                        );
+                                        let names = [
+                                            "ScreenProbeTrace",
+                                            "ScreenProbeRadiance",
+                                            "SpatialFilter0",
+                                            "SpatialFilter1",
                                             "ScreenProbeIrradiance",
+                                        ];
+                                        let inputs = [
+                                            names[pass],
+                                            "PreviousEyeAdaptationBuffer",
                                             "BlueNoiseVec2",
-                                        ]
-                                    },
+                                            "ScreenProbeSurfaceLighting",
+                                            "ScreenProbeHitPrimitive",
+                                            "RayInfosForTracing",
+                                            "ScreenProbeTrace",
+                                        ];
+                                        dump.begin(
+                                            [
+                                                "Scene/Lumen/ScreenProbeGather/CompositeTraces",
+                                                "Scene/Lumen/ScreenProbeGather/Filter0",
+                                                "Scene/Lumen/ScreenProbeGather/Filter1",
+                                                "Scene/Lumen/ScreenProbeGather/Integrate",
+                                            ][pass],
+                                            &inputs[..if deferred.is_none() {
+                                                1
+                                            } else if pass == 3 {
+                                                inputs.len()
+                                            } else {
+                                                3
+                                            }],
+                                        );
+                                        list.Dispatch(groups_x, groups_y, 1);
+                                        dump.end();
+                                        dump.probes(
+                                            names[pass + 1],
+                                            write,
+                                            if pass == 3 { "ProbeSH" } else { "ProbeFilter" },
+                                            grid,
+                                        )
+                                        .map_err(|e| {
+                                            format!("Capture probe filter pass {pass}: {e}")
+                                        })?;
+                                        Self::transition(
+                                            list,
+                                            write,
+                                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                        );
+                                    }
+                                    dimensions[7] = grid.filter_flags(false)
+                                        | frame.map_or(0, |f| f.probe_filter.flags());
+                                    if deferred.is_none() {
+                                        list.SetComputeRootShaderResourceView(
+                                            6,
+                                            pair[1].GetGPUVirtualAddress(),
+                                        );
+                                        list.SetPipelineState(&self.primary_pipeline);
+                                    }
+                                } else {
+                                    stamp();
+                                    list.SetComputeRootShaderResourceView(
+                                        6,
+                                        scene.device.GetGPUVirtualAddress(),
+                                    );
+                                }
+                                list.SetComputeRoot32BitConstants(
+                                    4,
+                                    8,
+                                    dimensions.as_ptr().cast(),
+                                    0,
+                                );
+                                stamp();
+                            }
+                            Pass::DeferredLighting => {
+                                let textures = deferred.ok_or("Missing deferred targets")?;
+                                if !screen_probes {
+                                    stamp();
+                                    list.SetComputeRoot32BitConstants(
+                                        4,
+                                        8,
+                                        dimensions.as_ptr().cast(),
+                                        0,
+                                    );
+                                    stamp();
+                                }
+                                list.SetPipelineState(&self.deferred_pipeline);
+                                list.SetComputeRootSignature(&self.deferred_root);
+                                list.SetComputeRoot32BitConstants(12, 16, rows.as_ptr().cast(), 0);
+                                let scene_address = scene.device.GetGPUVirtualAddress();
+                                list.SetComputeRootShaderResourceView(0, scene_address);
+                                list.SetComputeRoot32BitConstants(
+                                    4,
+                                    8,
+                                    dimensions.as_ptr().cast(),
+                                    0,
+                                );
+                                let input = if screen_probes {
+                                    self.probes
+                                        .as_ref()
+                                        .ok_or("Missing filtered probe atlas")?
+                                        .0[1]
+                                        .GetGPUVirtualAddress()
+                                } else {
+                                    scene_address
+                                };
+                                list.SetComputeRootShaderResourceView(6, input);
+                                textures.sample_deferred(list);
+                                if let Some(pipeline) = sky_view {
+                                    textures
+                                        .render_sky_view(list, pipeline, false, &mut dump)
+                                        .map_err(|e| format!("Compute sky view: {e}"))?;
+                                    list.SetPipelineState(&self.deferred_pipeline);
+                                }
+                                let exposure_input = history.unwrap_or(scene_address);
+                                list.SetComputeRootShaderResourceView(8, exposure_input);
+                                let linear = self
+                                    .eye
+                                    .begin(list, source)
+                                    .map_err(|e| format!("Prepare exposure: {e}"))?;
+                                let lighting_target = self
+                                    .reflections
+                                    .begin(list, linear)
+                                    .map_err(|e| format!("Begin linear lighting: {e}"))?;
+                                if dump.active() && screen_probes {
+                                    list.SetComputeRootUnorderedAccessView(5, source);
+                                    for (mode, name, event) in [
+                                        (
+                                            2,
+                                            "DiffuseIndirect",
+                                            "Scene/Lumen/ScreenProbeGather/DiffuseIndirect",
+                                        ),
+                                        (
+                                            3,
+                                            "RoughSpecularIndirect",
+                                            "Scene/Lumen/ScreenProbeGather/RoughSpecularIndirect",
+                                        ),
+                                        (
+                                            4,
+                                            "DirectLighting",
+                                            "Scene/DeferredLighting/DirectLighting",
+                                        ),
+                                        (
+                                            5,
+                                            "ScreenProbeInterpolationWeights",
+                                            "Scene/Lumen/ScreenProbeGather/InterpolationWeights",
+                                        ),
+                                    ] {
+                                        list.SetComputeRoot32BitConstant(14, mode, 11);
+                                        dump.begin(
+                                            event,
+                                            if mode == 4 {
+                                                &[
+                                                    "Scene",
+                                                    "SceneDepth",
+                                                    "GBufferA",
+                                                    "GBufferB",
+                                                    "GBufferC",
+                                                    "GBufferD",
+                                                    "PrimitiveId",
+                                                    "ShadowDepthAtlas",
+                                                ]
+                                            } else {
+                                                &[
+                                                    "SceneDepth",
+                                                    "GBufferA",
+                                                    "GBufferB",
+                                                    "PreviousEyeAdaptationBuffer",
+                                                    "ScreenProbeIrradiance",
+                                                    "BlueNoiseVec2",
+                                                ]
+                                            },
+                                        );
+                                        list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                                        dump.end();
+                                        dump.buffer(name, buffer, "PF_FloatRGBA", [x, y])
+                                            .map_err(|e| format!("Dump {name}: {e}"))?;
+                                    }
+                                    list.SetComputeRoot32BitConstant(14, 0, 11);
+                                }
+                                if screen_probes {
+                                    self.gather_temporal
+                                        .record(
+                                            list,
+                                            dimensions,
+                                            self.probe_history.is_some(),
+                                            &mut dump,
+                                        )
+                                        .map_err(|e| {
+                                            format!("Resolve screen probe lighting: {e}")
+                                        })?;
+                                    list.SetComputeRootShaderResourceView(
+                                        1,
+                                        screen_history.unwrap_or(scene_address),
+                                    );
+                                    list.SetPipelineState(&self.deferred_pipeline);
+                                    list.SetComputeRoot32BitConstants(
+                                        4,
+                                        8,
+                                        dimensions.as_ptr().cast(),
+                                        0,
+                                    );
+                                }
+                                list.SetComputeRootUnorderedAccessView(5, lighting_target);
+                                dump.begin(
+                                    "Scene/DeferredLighting",
+                                    &[
+                                        "GBufferA",
+                                        "PrimitiveId",
+                                        "GBufferB",
+                                        "GBufferC",
+                                        "GBufferD",
+                                        "SceneDepth",
+                                        "ShadowDepthAtlas",
+                                        "DiffuseIndirectHistory",
+                                        "RoughSpecularIndirectHistory",
+                                        "ScreenSpaceBentNormalHistory",
+                                        "Emissive",
+                                        "PreintegratedGF",
+                                        "PreviousEyeAdaptationBuffer",
+                                        "BlueNoiseVec2",
+                                        "SkyAtmosphere.SkyViewLut",
+                                    ],
                                 );
                                 list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                                 dump.end();
-                                dump.buffer(name, buffer, "PF_FloatRGBA", [x, y])
-                                    .map_err(|e| format!("Dump {name}: {e}"))?;
+                                if screen_probes {
+                                    self.gather_temporal
+                                        .finish(list)
+                                        .map_err(|e| format!("Finish gather history: {e}"))?;
+                                }
+                                if !self.reflections.active() {
+                                    dump.buffer(
+                                        "DeferredLighting",
+                                        self.eye.linear_target().unwrap_or(buffer),
+                                        "PF_FloatRGBA",
+                                        [x, y],
+                                    )
+                                    .map_err(|e| format!("Dump lighting: {e}"))?;
+                                }
+                                lighting = Some((scene_address, linear, input, exposure_input));
+                                stamp();
                             }
-                            list.SetComputeRoot32BitConstant(14, 0, 11);
+                            Pass::Reflections => {
+                                let (scene_address, linear, input, exposure_input) =
+                                    lighting.ok_or("Reflections require deferred lighting")?;
+                                self.depth_hierarchy
+                                    .bind(list)
+                                    .map_err(|e| format!("Reflection trace inputs: {e}"))?;
+                                list.SetComputeRootShaderResourceView(
+                                    1,
+                                    screen_history.unwrap_or(scene_address),
+                                );
+                                list.SetComputeRoot32BitConstant(
+                                    14,
+                                    u32::from(screen_history.is_some()),
+                                    11,
+                                );
+                                self.reflections
+                                    .resolve(
+                                        list,
+                                        linear,
+                                        input,
+                                        exposure_input,
+                                        inline.map(|p| &p.reflections),
+                                        &mut dump,
+                                    )
+                                    .map_err(|e| format!("Resolve linear radiance: {e}"))?;
+                                self.eye.bind_parameters(list);
+                            }
+                            Pass::Fog => {
+                                stamp();
+                                let (_, _, _, exposure_input) =
+                                    lighting.ok_or("Fog requires deferred lighting")?;
+                                self.fog
+                                    .apply(
+                                        list,
+                                        self.eye.linear_target(),
+                                        exposure_input,
+                                        &mut dump,
+                                    )
+                                    .map_err(|e| format!("Compose view fog: {e}"))?;
+                                self.screen_history
+                                    .store(list, self.eye.linear_target(), &mut dump)
+                                    .map_err(|e| format!("Store screen trace history: {e}"))?;
+                            }
+                            Pass::PostProcessing => {
+                                self.eye
+                                    .finish(list, &mut self.exposure_allocator, source, &mut dump)
+                                    .map_err(|e| format!("Resolve exposure: {e}"))?;
+                            }
+                            Pass::DumpGpu => {
+                                dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
+                                    .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
+                            }
+                            Pass::Primary => {
+                                list.SetComputeRootUnorderedAccessView(5, source);
+                                list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                                stamp();
+                                stamp();
+                            }
                         }
-                        if screen_probes {
-                            self.gather_temporal
-                                .record(&list, dimensions, self.probe_history.is_some(), &mut dump)
-                                .map_err(|e| format!("Resolve screen probe lighting: {e}"))?;
-                            list.SetComputeRootShaderResourceView(
-                                1,
-                                screen_history.unwrap_or(scene_address),
-                            );
-                            list.SetPipelineState(&self.deferred_pipeline);
-                            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                        }
-                        list.SetComputeRootUnorderedAccessView(5, lighting_target);
-                        dump.begin(
-                            "Scene/DeferredLighting",
-                            &[
-                                "GBufferA",
-                                "PrimitiveId",
-                                "GBufferB",
-                                "GBufferC",
-                                "GBufferD",
-                                "SceneDepth",
-                                "ShadowDepthAtlas",
-                                "DiffuseIndirectHistory",
-                                "RoughSpecularIndirectHistory",
-                                "ScreenSpaceBentNormalHistory",
-                                "Emissive",
-                                "PreintegratedGF",
-                                "PreviousEyeAdaptationBuffer",
-                                "BlueNoiseVec2",
-                                "SkyAtmosphere.SkyViewLut",
-                            ],
-                        );
-                        list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
-                        dump.end();
-                        if screen_probes {
-                            self.gather_temporal
-                                .finish(&list)
-                                .map_err(|e| format!("Finish gather history: {e}"))?;
-                        }
-                        if !self.reflections.active() {
-                            dump.buffer(
-                                "DeferredLighting",
-                                self.eye.linear_target().unwrap_or(buffer),
-                                "PF_FloatRGBA",
-                                [x, y],
-                            )
-                            .map_err(|e| format!("Dump lighting: {e}"))?;
-                        }
-                        stamp();
-                        if self.reflections.active() {
-                            self.depth_hierarchy
-                                .bind(&list)
-                                .map_err(|e| format!("Reflection trace inputs: {e}"))?;
-                            list.SetComputeRootShaderResourceView(
-                                1,
-                                screen_history.unwrap_or(scene_address),
-                            );
-                            list.SetComputeRoot32BitConstant(
-                                14,
-                                u32::from(screen_history.is_some()),
-                                11,
-                            );
-                            self.reflections
-                                .resolve(
-                                    &list,
-                                    linear,
-                                    input,
-                                    exposure_input,
-                                    inline.map(|p| &p.reflections),
-                                    &mut dump,
-                                )
-                                .map_err(|e| format!("Resolve linear radiance: {e}"))?;
-                            self.eye.bind_parameters(&list);
-                        }
-                        stamp();
-                        self.fog
-                            .apply(&list, self.eye.linear_target(), exposure_input, &mut dump)
-                            .map_err(|e| format!("Compose view fog: {e}"))?;
-                        self.screen_history
-                            .store(&list, self.eye.linear_target(), &mut dump)
-                            .map_err(|e| format!("Store screen trace history: {e}"))?;
-                        self.eye
-                            .finish(&list, source, &mut dump)
-                            .map_err(|e| format!("Resolve exposure: {e}"))?;
-                        dump.buffer("Tonemap", buffer, "PF_FloatRGBA", [x, y])
-                            .map_err(|e| format!("Dump tonemapped viewport: {e}"))?;
-                        if sky_view.is_some() {
-                            textures.finish_sky_view(&list);
-                        }
-                        textures.transition_deferred(&list, false);
-                        dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
-                    } else {
-                        list.SetComputeRootUnorderedAccessView(5, source);
-                        list.Dispatch(x.div_ceil(8), y.div_ceil(8), 1);
-                        stamp();
-                        stamp();
                     }
+                    Ok(())
+                };
+                RenderThreadToken::scope(|owner| {
+                    FRDGBuilder::execute(
+                        &mut self.graph_allocator,
+                        owner,
+                        |graph| build(graph, *snapshot.read(owner)),
+                        record,
+                    )
+                })
+                .map_err(|e| format!("Schedule primary view: {e}"))?;
+                if let Some(textures) = deferred {
+                    if sky_view.is_some() {
+                        textures.finish_sky_view(list);
+                    }
+                    textures.transition_deferred(list, false);
+                    dimensions[..6].copy_from_slice(&primary.unwrap_or_default());
+                }
+                #[allow(unsafe_code)]
+                // SAFETY: Restore the retained graphics pipeline before recording Slate.
+                unsafe {
                     list.SetPipelineState(pipeline);
                 }
                 Self::transition(
-                    &list,
+                    list,
                     buffer,
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -1166,7 +1324,7 @@ impl FD3D12DynamicRHI {
         let rasterized =
             base_pass.is_some() || wireframe.is_some_and(wireframe::FWireframePass::active);
         if let Some(pass) = base_pass {
-            pass.record(&list)
+            pass.record(list)
                 .map_err(|e| format!("Record GBuffer: {e}"))?;
             if let Some((rect, address)) = pass.resolve(0) {
                 dimensions[..6].copy_from_slice(&rect);
@@ -1174,112 +1332,177 @@ impl FD3D12DynamicRHI {
             }
         }
         if let Some(pass) = wireframe {
-            pass.record(&list);
+            pass.record(list);
             if let Some((rect, address)) = pass.resolve(0) {
                 dimensions[..6].copy_from_slice(&rect);
                 source = address;
             }
         }
         stamp();
-        dump.begin("SlateUI/ElementBatch", &["Tonemap", "SlateElements"]);
-        let values = [0, clear.unwrap_or_default().to_bits()];
-        #[allow(unsafe_code)]
-        // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
-        unsafe {
-            list.SetPipelineState(pipeline);
-            let rtv = self.rtv.GetCPUDescriptorHandleForHeapStart();
-            self.device.CreateRenderTargetView(&target, None, rtv);
-            list.OMSetRenderTargets(1, Some(&rtv), false, None);
-            list.RSSetViewports(&[D3D12_VIEWPORT {
-                Width: w as f32,
-                Height: h as f32,
-                MaxDepth: 1.,
-                ..Default::default()
-            }]);
-            list.RSSetScissorRects(&[RECT {
-                right: w as i32,
-                bottom: h as i32,
-                ..Default::default()
-            }]);
-            list.SetGraphicsRootSignature(&self.root);
-            if clear.is_none() {
-                for (i, buffer) in self.uploads.iter().enumerate() {
-                    let resource = buffer
-                        .as_ref()
-                        .ok_or_else(|| format!("Missing device buffer {i}"))?;
-                    list.SetGraphicsRootShaderResourceView(
-                        i as u32,
-                        resource.device.GetGPUVirtualAddress(),
-                    );
-                }
+        use render_core::render_graph_allocator::RenderThreadToken;
+        use render_core::render_graph_builder::FRDGBuilder;
+        use render_core::render_graph_definitions::{ERDGPassFlags as F, ERHIAccess as A};
+        use render_core::render_graph_resources::FRDGTextureDesc;
+        enum EOutputPass {
+            Slate,
+            Dump,
+            Readback,
+        }
+        let dumping = dump.active();
+        let size = self.size;
+        let setup = |graph: &mut FRDGBuilder<'_, EOutputPass>| -> Result<(), String> {
+            let backbuffer = graph.register_external_texture(
+                "SlateOutputTexture",
+                FRDGTextureDesc::texture_2d(size.into(), "PF_B8G8R8A8"),
+                A::PRESENT,
+            )?;
+            graph.add_pass("SlateUI/ElementBatch", F::RASTER, |p| {
+                p.rtv(backbuffer, false)?;
+                Ok(EOutputPass::Slate)
+            })?;
+            if dumping {
+                graph.add_pass("DumpGPU/SlateOutputTexture", F::READBACK, |p| {
+                    p.copy_source(backbuffer)?;
+                    Ok(EOutputPass::Dump)
+                })?;
             }
-            dimensions[6] = 0;
-            list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-            list.SetGraphicsRootShaderResourceView(6, source);
-            list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
-            list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);
-            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            list.DrawInstanced(3, 1, 0, 0);
-            if !additional_views.is_empty() {
-                let base = self.uploads[0]
-                    .as_ref()
-                    .ok_or("Missing scene upload for view family")?
-                    .device
-                    .GetGPUVirtualAddress();
-                for (index, view) in additional_views.iter().enumerate() {
-                    dimensions.fill(0);
-                    let mut input = 0;
-                    if let Some((rect, address)) = wireframe
-                        .and_then(|pass| pass.resolve(index + 1))
-                        .or_else(|| base_pass.and_then(|pass| pass.resolve(index + 1)))
-                    {
-                        dimensions[..6].copy_from_slice(&rect);
-                        input = address;
+            if readback.is_some() {
+                graph.add_pass("Readback", F::READBACK, |p| {
+                    p.copy_source(backbuffer)?;
+                    Ok(EOutputPass::Readback)
+                })?;
+            }
+            Ok(())
+        };
+        let mut state = D3D12_RESOURCE_STATE_PRESENT;
+        let record = |ctx: render_core::render_graph_pass::FRDGPassContext<'_>,
+                      stage: EOutputPass|
+         -> Result<(), String> {
+            dump.graph_pass("Output", &ctx);
+            for barrier in ctx.transitions {
+                let after = match barrier.after.access {
+                    A::RTV => D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    A::COPY_SRC => D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    other => return Err(format!("Unexpected presentation access {other:?}")),
+                };
+                Self::transition(list, &target, state, after);
+                state = after;
+            }
+            match stage {
+                EOutputPass::Slate => {
+                    dump.begin("SlateUI/ElementBatch", &["Tonemap", "SlateElements"]);
+                    let values = [0, clear.unwrap_or_default().to_bits()];
+                    #[allow(unsafe_code)]
+                    // SAFETY: Both constant arrays are live and the scene PSO uses the two fenced device buffers.
+                    unsafe {
+                        list.SetPipelineState(pipeline);
+                        let rtv = self.rtv.GetCPUDescriptorHandleForHeapStart();
+                        self.device.CreateRenderTargetView(&target, None, rtv);
+                        list.OMSetRenderTargets(1, Some(&rtv), false, None);
+                        list.RSSetViewports(&[D3D12_VIEWPORT {
+                            Width: w as f32,
+                            Height: h as f32,
+                            MaxDepth: 1.,
+                            ..Default::default()
+                        }]);
+                        list.RSSetScissorRects(&[RECT {
+                            right: w as i32,
+                            bottom: h as i32,
+                            ..Default::default()
+                        }]);
+                        list.SetGraphicsRootSignature(&self.root);
+                        if clear.is_none() {
+                            for (i, buffer) in self.uploads.iter().enumerate() {
+                                let resource = buffer
+                                    .as_ref()
+                                    .ok_or_else(|| format!("Missing device buffer {i}"))?;
+                                list.SetGraphicsRootShaderResourceView(
+                                    i as u32,
+                                    resource.device.GetGPUVirtualAddress(),
+                                );
+                            }
+                        }
+                        dimensions[6] = 0;
+                        list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+                        list.SetGraphicsRootShaderResourceView(6, source);
+                        list.SetGraphicsRoot32BitConstants(3, 2, values.as_ptr().cast(), 0);
+                        list.SetGraphicsRoot32BitConstants(2, 6, vertices.as_ptr().cast(), 0);
+                        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                        list.DrawInstanced(3, 1, 0, 0);
+                        if !additional_views.is_empty() {
+                            let base = self.uploads[0]
+                                .as_ref()
+                                .ok_or("Missing scene upload for view family")?
+                                .device
+                                .GetGPUVirtualAddress();
+                            for (index, view) in additional_views.iter().enumerate() {
+                                dimensions.fill(0);
+                                let mut input = 0;
+                                if let Some((rect, address)) = wireframe
+                                    .and_then(|pass| pass.resolve(index + 1))
+                                    .or_else(|| base_pass.and_then(|pass| pass.resolve(index + 1)))
+                                {
+                                    dimensions[..6].copy_from_slice(&rect);
+                                    input = address;
+                                }
+                                list.SetGraphicsRootShaderResourceView(6, input);
+                                list.SetGraphicsRoot32BitConstants(
+                                    4,
+                                    8,
+                                    dimensions.as_ptr().cast(),
+                                    0,
+                                );
+                                let [left, top, right, bottom] = view.scissor;
+                                list.RSSetScissorRects(&[RECT {
+                                    left,
+                                    top,
+                                    right,
+                                    bottom,
+                                }]);
+                                list.SetGraphicsRootShaderResourceView(
+                                    0,
+                                    base + view.scene_offset as u64,
+                                );
+                                list.DrawInstanced(3, 1, 0, 0);
+                            }
+                        }
                     }
-                    list.SetGraphicsRootShaderResourceView(6, input);
-                    list.SetGraphicsRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
-                    let [left, top, right, bottom] = view.scissor;
-                    list.RSSetScissorRects(&[RECT {
-                        left,
-                        top,
-                        right,
-                        bottom,
-                    }]);
-                    list.SetGraphicsRootShaderResourceView(0, base + view.scene_offset as u64);
-                    list.DrawInstanced(3, 1, 0, 0);
+                    if clear.is_none()
+                        && let Some(preview) = &self.preview
+                    {
+                        preview.draw(list, self.size);
+                    }
+                    if clear.is_none()
+                        && let Some(mesh) = &self.mesh_preview
+                    {
+                        mesh.draw(list, &self.rtv, &target)
+                    }
+                    stamp();
+                    dump.end();
+                }
+                EOutputPass::Dump => {
+                    dump.texture("SlateOutputTexture", &target, state)
+                        .map_err(|e| format!("Dump backbuffer: {e}"))?;
+                    dump.resolve()
+                        .map_err(|e| format!("Resolve dump queries: {e}"))?;
+                }
+                EOutputPass::Readback => {
+                    let buffer = readback
+                        .as_ref()
+                        .ok_or("No presentation readback destination")?;
+                    Self::copy(list, &target, buffer, size, pitch);
                 }
             }
-        }
-        if clear.is_none()
-            && let Some(preview) = &self.preview
-        {
-            preview.draw(&list, self.size);
-        }
-        if clear.is_none()
-            && let Some(mesh) = &self.mesh_preview
-        {
-            mesh.draw(&list, &self.rtv, &target)
-        }
-        stamp();
-        dump.end();
-        dump.texture(
-            "SlateOutputTexture",
-            &target,
-            D3D12_RESOURCE_STATE_RENDER_TARGET,
-        )
-        .map_err(|e| format!("Dump backbuffer: {e}"))?;
-        dump.resolve()
-            .map_err(|e| format!("Resolve dump queries: {e}"))?;
-        let mut state = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        if let Some(buffer) = &readback {
-            Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            state = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            Self::copy(&list, &target, buffer, self.size, pitch);
-        }
-        Self::transition(&list, &target, state, D3D12_RESOURCE_STATE_PRESENT);
+            Ok(())
+        };
+        RenderThreadToken::scope(|owner| {
+            FRDGBuilder::execute(&mut self.graph_allocator, owner, setup, record)
+        })
+        .map_err(|e| format!("Schedule presentation: {e}"))?;
+        Self::transition(list, &target, state, D3D12_RESOURCE_STATE_PRESENT);
         stamp();
         if let Some(q) = &mut queries {
-            q.resolve(&list);
+            q.resolve(list);
             if self.profile_gpu
                 && !reuse
                 && screen_probes
@@ -1291,19 +1514,19 @@ impl FD3D12DynamicRHI {
                 && let Some([_, _, _, _, x, y]) = primary
             {
                 let (atlas, _) = self.probes.as_ref().ok_or("No raw probe headers")?;
-                q.resolve_probes(self, &list, &atlas[0], [x, y])
+                q.resolve_probes(self, list, &atlas[0], [x, y])
                     .map_err(|e| format!("Profile screen probes: {e}"))?;
             }
         }
-        let commands: ID3D12CommandList = list
-            .cast()
-            .map_err(|e| format!("Command interface unavailable: {e}"))?;
+        let closed = recording
+            .close()
+            .map_err(|e| format!("Finish frame: {e}"))?;
+        render_core::render_graph_allocator::RhiThreadToken::scope(|token| {
+            closed.submit(token, &self.queue)
+        });
         #[allow(unsafe_code)]
-        // SAFETY: Only a successfully closed list is submitted to its matching direct queue.
+        // SAFETY: The back buffer is in the present state and the direct list has been submitted.
         let presented = unsafe {
-            list.Close()
-                .map_err(|e| format!("Command recording failed: {e}"))?;
-            self.queue.ExecuteCommandLists(&[Some(commands)]);
             match &self.chain {
                 Presentation::Window(chain) => chain.Present(1, DXGI_PRESENT(0)).ok(),
                 Presentation::Offscreen(_) => Ok(()),

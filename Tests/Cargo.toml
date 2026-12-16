@@ -7,6 +7,11 @@ license.workspace = true
 autotests = false
 
 [dependencies]
+bytemuck.workspace = true
+parking_lot = {workspace = true, optional = true}
+crossbeam-queue = {workspace = true, optional = true}
+crossbeam-deque = {workspace = true, optional = true}
+rustfft = {workspace = true, optional = true}
 mesh-utilities = { path = "../Engine/Source/Developer/MeshUtilities" }
 audio-mixer-xaudio2 = { path = "../Engine/Source/Runtime/Windows/AudioMixerXAudio2" }
 audio-mixer = { path = "../Engine/Source/Runtime/AudioMixer" }
@@ -66,9 +71,10 @@ required-features = ["visual"]
 name = "performance"
 path = "performance/main.rs"
 harness = false
-required-features = ["visual"]
+required-features = ["performance"]
 
 [features]
+performance = ["visual","dep:parking_lot","dep:crossbeam-queue","dep:crossbeam-deque","dep:rustfft"]
 visual = ["dep:windows","dep:application-core","dep:d3d12-rhi","dep:slate-rhi-renderer","dep:png"]
 
 [lints]

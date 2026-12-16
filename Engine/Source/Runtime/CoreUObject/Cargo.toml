@@ -13,6 +13,8 @@ doctest = false
 
 
 [dependencies]
+slotmap.workspace = true
+thiserror.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 blake3 = { version = "1", features = ["pure"] }
 ue-core = { path = "../Core" }

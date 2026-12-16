@@ -1,0 +1,16 @@
+[package]
+name = "render-core-macros"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "ShaderParameterStruct.rs"
+proc-macro = true
+test = false
+doctest = false
+
+[lints]
+workspace = true

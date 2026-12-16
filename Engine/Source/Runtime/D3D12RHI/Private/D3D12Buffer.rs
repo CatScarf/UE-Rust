@@ -1,6 +1,7 @@
 use super::*;
 #[path = "D3D12UploadHeap.rs"]
 mod heap;
+pub(super) use heap::FUploadHeap;
 
 pub(super) struct FD3D12Buffer {
     upload: ID3D12Resource,

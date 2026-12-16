@@ -16,6 +16,7 @@ members = [
     "Engine/Source/Programs/UnrealBuildTool",
     "Engine/Source/Programs/UnrealBuildTool/Modes",
     "Tests",
+    "Tests/integration",
     "Engine/Source/Runtime/Core",
     "Engine/Source/Runtime/Curves",
     "Engine/Source/Runtime/MovieScene",
@@ -56,6 +57,7 @@ members = [
     "Engine/Source/Runtime/CoreUObject",
     "Engine/Source/Runtime/CoreUObjectMacros",
     "Engine/Source/Runtime/RenderCore",
+    "Engine/Source/Runtime/RenderCore/Private",
     "Engine/Source/Runtime/Renderer",
     "Engine/Source/Developer/MeshUtilities",
     "Engine/Source/Developer/NaniteBuilder",
@@ -69,6 +71,20 @@ members = [
     "Engine/Source/Editor/GameProjectGeneration",
 ]
 resolver = "3"
+
+[workspace.dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+bumpalo = "3"
+slotmap = "1"
+crc32fast = "1"
+smallvec = "1"
+hashbrown = "0.15"
+parking_lot = "0.12"
+crossbeam-queue = "0.3"
+crossbeam-deque = "0.8"
+thiserror = "2"
+rustfft = "6"
+rayon = "1"
 
 [profile.dev]
 debug = 1

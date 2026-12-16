@@ -8,6 +8,7 @@ mod movement;
 mod niagara;
 mod persona;
 mod ray_tracing_scene;
+mod render_graph;
 mod rig_vm;
 mod scene_upload;
 mod skinning;
@@ -50,6 +51,7 @@ fn main() -> Result<(), String> {
     let start = std::time::Instant::now();
     let size = (1920, 1080);
     ray_tracing_scene::measure().map_err(|e| format!("Ray scene benchmark: {e}"))?;
+    render_graph::run().map_err(|e| format!("Graph benchmark: {e}"))?;
     landscape::run().map_err(|e| format!("Terrain benchmark: {e}"))?;
     movement::enhanced_actions().map_err(|e| format!("Enhanced input benchmark: {e}"))?;
     movement::convex_casts().map_err(|e| format!("Chaos benchmark: {e}"))?;

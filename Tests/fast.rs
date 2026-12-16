@@ -3,6 +3,10 @@ mod integration;
 mod sky;
 #[path = "unit/main.rs"]
 mod unit;
+#[path = "integration/VVMAssembler.rs"]
+pub mod vvm_assembler;
+#[path = "integration/VVMTestValues.rs"]
+pub mod vvm_test_values;
 
 /// Run both independent suites with one process startup unless a single suite was requested.
 fn main() -> Result<(), String> {

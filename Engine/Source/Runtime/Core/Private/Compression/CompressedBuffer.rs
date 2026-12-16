@@ -8,18 +8,7 @@ pub struct FCompressedBuffer<'a> {
 impl<'a> FCompressedBuffer<'a> {
     /// Compute the reflected CRC of the network-order header and block table.
     pub fn header_crc(bytes: &[u8]) -> u32 {
-        let mut crc = u32::MAX;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 {
-                    (crc >> 1) ^ 0xedb88320
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-        !crc
+        crc32fast::hash(bytes)
     }
 
     /// Read a checked big-endian size from the fixed header.

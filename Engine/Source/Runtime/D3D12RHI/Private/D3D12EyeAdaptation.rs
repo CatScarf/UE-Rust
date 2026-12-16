@@ -1,5 +1,174 @@
 use super::*;
+use render_core::render_graph_allocator::{FRDGAllocator, RenderThreadToken};
+use render_core::render_graph_builder::FRDGBuilder;
+use render_core::render_graph_definitions::{
+    ERDGPassFlags as F, ERHIAccess as A, FRDGResourceHandle,
+};
+use render_core::render_graph_pass::FRDGPassContext;
+use render_core::render_graph_resources::FRDGBufferDesc;
 use rhi::FRHIEyeAdaptationParameters;
+
+#[derive(Clone, Copy)]
+enum EExposurePass {
+    Downsample,
+    Clear,
+    Scatter,
+    Convert,
+    Adapt,
+    Bloom,
+    Tonemap,
+}
+
+struct FExposureCommand {
+    stage: EExposurePass,
+    resources: [FRDGResourceHandle; 6],
+}
+
+impl FExposureCommand {
+    /// Describe the direct-queue exposure chain and its persistent history imports.
+    fn setup(graph: &mut FRDGBuilder<'_, Self>, [full, half]: [usize; 2]) -> Result<(), String> {
+        let raw = |bytes: usize| -> Result<FRDGBufferDesc, String> {
+            let elements =
+                u32::try_from(bytes / 4).map_err(|e| format!("Raw buffer size {bytes}: {e}"))?;
+            Ok(FRDGBufferDesc {
+                bytes_per_element: 4,
+                elements,
+            })
+        };
+        let scene = graph.register_external_buffer("SceneColor", raw(full)?, A::UAV_COMPUTE)?;
+        let previous = graph.register_external_buffer(
+            "PreviousEyeAdaptationBuffer",
+            raw(FExposureBuffers::ALLOCATION_BYTES)?,
+            A::SRV_COMPUTE,
+        )?;
+        let half_res = graph.create_buffer("PostProcessing.SceneColor.HalfRes", raw(half)?)?;
+        let histogram = graph.create_buffer("Histogram.Scatter32", raw(64 * 8)?)?;
+        let converted = graph.create_buffer(
+            "Histogram",
+            FRDGBufferDesc {
+                bytes_per_element: 16,
+                elements: 32,
+            },
+        )?;
+        let next = graph.register_external_buffer(
+            "EyeAdaptationBuffer",
+            raw(FExposureBuffers::ALLOCATION_BYTES)?,
+            A::UNKNOWN,
+        )?;
+        let resources = [scene, previous, half_res, histogram, converted, next].map(|v| v.handle());
+        let command = |stage| Self { stage, resources };
+        graph.add_pass("Downsample/Bilinear", F::COMPUTE, |p| {
+            p.buffer_srv(scene)?;
+            p.buffer_srv(previous)?;
+            p.buffer_uav(half_res, false)?;
+            Ok(command(EExposurePass::Downsample))
+        })?;
+        graph.add_pass("HistogramClear", F::COMPUTE, |p| {
+            p.buffer_uav(histogram, false)?;
+            Ok(command(EExposurePass::Clear))
+        })?;
+        graph.add_pass("HistogramAtomic", F::COMPUTE, |p| {
+            p.buffer_srv(half_res)?;
+            p.buffer_srv(previous)?;
+            p.buffer_uav(histogram, true)?;
+            Ok(command(EExposurePass::Scatter))
+        })?;
+        graph.add_pass("HistogramConvert", F::COMPUTE, |p| {
+            p.buffer_srv(histogram)?;
+            p.buffer_srv(previous)?;
+            p.buffer_uav(converted, false)?;
+            Ok(command(EExposurePass::Convert))
+        })?;
+        graph.add_pass("EyeAdaptation", F::COMPUTE, |p| {
+            p.buffer_srv(converted)?;
+            p.buffer_srv(previous)?;
+            p.buffer_uav(next, false)?;
+            Ok(command(EExposurePass::Adapt))
+        })?;
+        let bloom = graph.add_pass("Bloom", F::COMPUTE, |p| {
+            p.buffer_srv(half_res)?;
+            p.buffer_srv(next)?;
+            Ok(command(EExposurePass::Bloom))
+        })?;
+        let tonemap = graph.add_pass("Tonemap", F::COMPUTE | F::NEVER_CULL, |p| {
+            p.buffer_srv(scene)?;
+            p.buffer_srv(next)?;
+            Ok(command(EExposurePass::Tonemap))
+        })?;
+        graph
+            .add_pass_dependency(bloom, tonemap)
+            .map_err(|e| format!("Bind bloom output: {e}"))
+    }
+
+    /// Translate access only for the raw compute resources owned by this chain.
+    fn state(access: A) -> Result<D3D12_RESOURCE_STATES, String> {
+        match access {
+            A::UNKNOWN => Ok(D3D12_RESOURCE_STATE_COMMON),
+            A::SRV_COMPUTE => Ok(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            A::UAV_COMPUTE => Ok(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            _ => Err(format!("Unsupported exposure access {access:?}")),
+        }
+    }
+
+    /// Resolve graph transitions against the persistent physical buffer pool.
+    fn transition(
+        &self,
+        context: &FRDGPassContext<'_>,
+        list: &ID3D12GraphicsCommandList,
+        buffers: &FExposureBuffers,
+    ) -> Result<(), String> {
+        let physical = [
+            &buffers.scene,
+            &buffers.history[0],
+            &buffers.half_res,
+            &buffers.histogram,
+            &buffers.converted,
+            &buffers.history[1],
+        ];
+        for barrier in context.transitions {
+            let index = self
+                .resources
+                .iter()
+                .position(|id| *id == barrier.resource)
+                .ok_or_else(|| format!("Unbound buffer in {}", context.name))?;
+            let before =
+                Self::state(barrier.before.access).map_err(|e| format!("Producer state: {e}"))?;
+            let after =
+                Self::state(barrier.after.access).map_err(|e| format!("Consumer state: {e}"))?;
+            if before == after && after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+                #[allow(unsafe_code)]
+                // SAFETY: A null UAV barrier orders all outstanding unordered writes on this list.
+                unsafe {
+                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                        },
+                    }]);
+                }
+            } else {
+                FD3D12DynamicRHI::transition(list, physical[index], before, after);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+struct FEyeAdaptationParameters {
+    percentiles: [f32; 2],
+    luminance: [f32; 2],
+    log_range: [f32; 2],
+    speed: [f32; 2],
+    delta_seconds: f32,
+    has_history: u32,
+    apply_exposure: u32,
+    force_target: u32,
+}
 
 struct FExposureBuffers {
     scene: ID3D12Resource,
@@ -355,45 +524,34 @@ impl FEyeAdaptationPass {
 
     /// Restore the metering constants after world tracing borrows the deferred root range.
     pub(super) fn bind_parameters(&self, list: &ID3D12GraphicsCommandList) {
-        let mut words = [0u32; 12];
-        if let Some(p) = self.settings {
-            let dt = self.last.map_or(0., |last| self.view_time - last);
-            let floats = [
-                p.percentiles[0],
-                p.percentiles[1],
-                p.luminance[0],
-                p.luminance[1],
-                p.log_range[0],
-                p.log_range[1],
-                p.speed[0],
-                p.speed[1],
-                dt,
-            ];
-            words[..9].copy_from_slice(&floats.map(f32::to_bits));
-            words[9] = u32::from(self.last.is_some());
-            words[10] = 1;
-        }
+        use render_core::FShaderParameterStruct;
+        let parameters = self
+            .settings
+            .map_or_else(FEyeAdaptationParameters::default, |p| {
+                FEyeAdaptationParameters {
+                    percentiles: p.percentiles,
+                    luminance: p.luminance,
+                    log_range: p.log_range,
+                    speed: p.speed,
+                    delta_seconds: self.last.map_or(0., |last| self.view_time - last),
+                    has_history: u32::from(self.last.is_some()),
+                    apply_exposure: 1,
+                    force_target: 0,
+                }
+            });
+        let bytes = parameters.parameter_bytes();
         #[allow(unsafe_code)]
         // SAFETY: The deferred root reserves twelve DWORDs at b6.
         unsafe {
-            list.SetComputeRoot32BitConstants(14, 12, words.as_ptr().cast(), 0)
+            list.SetComputeRoot32BitConstants(14, 12, bytes.as_ptr().cast(), 0)
         }
-    }
-
-    /// Order producer writes before a compute shader reads the same buffer.
-    fn readable(list: &ID3D12GraphicsCommandList, resource: &ID3D12Resource) {
-        FD3D12DynamicRHI::transition(
-            list,
-            resource,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
     }
 
     /// Dispatch metering and adaptation entirely on the graphics queue before the final display pass.
     pub(super) fn finish(
         &self,
         list: &ID3D12GraphicsCommandList,
+        allocator: &mut FRDGAllocator,
         display: u64,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
@@ -416,136 +574,195 @@ impl FEyeAdaptationPass {
         );
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
-        Self::readable(list, &buffers.scene);
         let [hw, hh] = self.extent.map(|n| n.div_ceil(2));
-        for resource in [
-            &buffers.half_res,
-            &buffers.histogram,
-            &buffers.converted,
-            next,
-        ] {
-            FD3D12DynamicRHI::transition(
-                list,
-                resource,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            );
-        }
-
-        #[allow(unsafe_code)]
-        // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
-        unsafe {
-            list.SetPipelineState(&self.downsample);
-            list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
-            list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, buffers.half_res.GetGPUVirtualAddress());
-            dump.begin(
-                "PostProcessing/Downsample/Bilinear",
-                &["SceneColor", "PreviousEyeAdaptationBuffer"],
-            );
-            list.Dispatch(hw.div_ceil(8), hh.div_ceil(8), 1);
-            dump.end();
-            dump.buffer(
-                "PostProcessing.SceneColor.HalfRes",
-                &buffers.half_res,
-                "PF_FloatRGB",
-                [hw, hh],
-            )
-            .map_err(|e| format!("Capture downsampled scene: {e}"))?;
-            Self::readable(list, &buffers.half_res);
-            list.SetPipelineState(&self.clear);
-            list.SetComputeRootUnorderedAccessView(5, buffers.histogram.GetGPUVirtualAddress());
-            dump.begin("PostProcessing/HistogramClear", &[]);
-            list.Dispatch(1, 1, 1);
-            dump.end();
-            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+        let mut bloom = None;
+        RenderThreadToken::scope(|owner| {
+            FRDGBuilder::execute(
+                allocator,
+                owner,
+                |graph| FExposureCommand::setup(graph, buffers.capacity),
+                |context, command| {
+                    dump.graph_pass("PostProcessing", &context);
+                    command
+                        .transition(&context, list, buffers)
+                        .map_err(|e| format!("Apply exposure barriers: {e}"))?;
+                    #[allow(unsafe_code)]
+                    // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
+                    unsafe {
+                        match command.stage {
+                            EExposurePass::Downsample => {
+                                list.SetPipelineState(&self.downsample);
+                                list.SetComputeRootShaderResourceView(
+                                    8,
+                                    buffers.scene.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootShaderResourceView(
+                                    6,
+                                    previous.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootUnorderedAccessView(
+                                    5,
+                                    buffers.half_res.GetGPUVirtualAddress(),
+                                );
+                                dump.begin(
+                                    "PostProcessing/Downsample/Bilinear",
+                                    &["SceneColor", "PreviousEyeAdaptationBuffer"],
+                                );
+                                list.Dispatch(hw.div_ceil(8), hh.div_ceil(8), 1);
+                                dump.end();
+                                dump.buffer(
+                                    "PostProcessing.SceneColor.HalfRes",
+                                    &buffers.half_res,
+                                    "PF_FloatRGB",
+                                    [hw, hh],
+                                )
+                                .map_err(|e| format!("Capture downsampled scene: {e}"))?;
+                            }
+                            EExposurePass::Clear => {
+                                list.SetPipelineState(&self.clear);
+                                list.SetComputeRootUnorderedAccessView(
+                                    5,
+                                    buffers.histogram.GetGPUVirtualAddress(),
+                                );
+                                dump.begin("PostProcessing/HistogramClear", &[]);
+                                list.Dispatch(1, 1, 1);
+                                dump.end();
+                            }
+                            EExposurePass::Scatter => {
+                                // Reuse the vertex coordinates and deferred flags after the last geometry pass.
+                                let [red, green, blue] = settings.luminance_weights;
+                                let controls = [
+                                    red,
+                                    green,
+                                    blue,
+                                    settings.black_influence,
+                                    settings.slopes[0],
+                                    settings.slopes[1],
+                                ];
+                                list.SetComputeRoot32BitConstants(
+                                    2,
+                                    6,
+                                    controls.as_ptr().cast(),
+                                    0,
+                                );
+                                list.SetComputeRoot32BitConstant(
+                                    14,
+                                    settings.start_distance.to_bits(),
+                                    10,
+                                );
+                                list.SetComputeRoot32BitConstant(14, u32::from(force_target), 11);
+                                list.SetPipelineState(&self.histogram);
+                                list.SetComputeRootShaderResourceView(
+                                    8,
+                                    buffers.half_res.GetGPUVirtualAddress(),
+                                );
+                                dump.begin(
+                                    "PostProcessing/HistogramAtomic",
+                                    &[
+                                        "PostProcessing.SceneColor.HalfRes",
+                                        "PreviousEyeAdaptationBuffer",
+                                    ],
+                                );
+                                list.Dispatch(hh, 1, 1);
+                                dump.end();
+                                dump.buffer(
+                                    "Histogram.Scatter32",
+                                    &buffers.histogram,
+                                    "PF_R32_UINT",
+                                    [128, 1],
+                                )
+                                .map_err(|e| format!("Dump histogram counters: {e}"))?;
+                            }
+                            EExposurePass::Convert => {
+                                list.SetPipelineState(&self.convert);
+                                list.SetComputeRootShaderResourceView(
+                                    8,
+                                    buffers.histogram.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootShaderResourceView(
+                                    6,
+                                    previous.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootUnorderedAccessView(
+                                    5,
+                                    buffers.converted.GetGPUVirtualAddress(),
+                                );
+                                dump.begin(
+                                    "PostProcessing/HistogramConvert",
+                                    &["Histogram.Scatter32", "PreviousEyeAdaptationBuffer"],
+                                );
+                                list.Dispatch(1, 1, 1);
+                                dump.end();
+                                dump.buffer(
+                                    "Histogram",
+                                    &buffers.converted,
+                                    "PF_A32B32G32R32F",
+                                    [16, 2],
+                                )
+                                .map_err(|e| format!("Dump converted histogram: {e}"))?;
+                            }
+                            EExposurePass::Adapt => {
+                                list.SetPipelineState(&self.adapt);
+                                list.SetComputeRootShaderResourceView(
+                                    8,
+                                    buffers.converted.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootUnorderedAccessView(
+                                    5,
+                                    next.GetGPUVirtualAddress(),
+                                );
+                                self.bind_curve(list, previous, dump)
+                                    .map_err(|e| format!("Bind exposure LUT: {e}"))?;
+                                list.Dispatch(1, 1, 1);
+                                dump.end();
+                                dump.buffer("EyeAdaptationBuffer", next, "EyeHistory", [2, 1])
+                                    .map_err(|e| format!("Dump exposure: {e}"))?;
+                                list.SetComputeRoot32BitConstant(14, 1, 10);
+                                list.SetComputeRoot32BitConstant(14, 0, 11);
+                            }
+                            EExposurePass::Bloom => {
+                                list.SetComputeRootShaderResourceView(
+                                    6,
+                                    next.GetGPUVirtualAddress(),
+                                );
+                                bloom = self
+                                    .bloom
+                                    .apply(list, dump, &buffers.half_res, settings.bloom)
+                                    .map_err(|e| format!("Apply Gaussian bloom: {e}"))?;
+                            }
+                            EExposurePass::Tonemap => {
+                                list.SetPipelineState(&self.tonemap);
+                                list.SetComputeRootShaderResourceView(
+                                    8,
+                                    buffers.scene.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootShaderResourceView(
+                                    6,
+                                    next.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRootUnorderedAccessView(5, display);
+                                let inputs = [
+                                    "SceneColor",
+                                    "EyeAdaptationBuffer",
+                                    "Translucency",
+                                    "EditorPrimitiveColor",
+                                    "EditorPrimitivesDepth",
+                                    bloom.unwrap_or_default(),
+                                ];
+                                dump.begin(
+                                    "PostProcessing/Tonemap",
+                                    &inputs[..5 + usize::from(bloom.is_some())],
+                                );
+                                list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                                dump.end();
+                            }
+                        }
+                    }
+                    Ok(())
                 },
-            }]);
-            // Reuse the vertex coordinates and deferred flags after the last geometry pass.
-            let [red, green, blue] = settings.luminance_weights;
-            let controls = [
-                red,
-                green,
-                blue,
-                settings.black_influence,
-                settings.slopes[0],
-                settings.slopes[1],
-            ];
-            list.SetComputeRoot32BitConstants(2, 6, controls.as_ptr().cast(), 0);
-            list.SetComputeRoot32BitConstant(14, settings.start_distance.to_bits(), 10);
-            list.SetComputeRoot32BitConstant(14, u32::from(force_target), 11);
-            list.SetPipelineState(&self.histogram);
-            list.SetComputeRootShaderResourceView(8, buffers.half_res.GetGPUVirtualAddress());
-            dump.begin(
-                "PostProcessing/HistogramAtomic",
-                &[
-                    "PostProcessing.SceneColor.HalfRes",
-                    "PreviousEyeAdaptationBuffer",
-                ],
-            );
-            list.Dispatch(hh, 1, 1);
-            dump.end();
-            dump.buffer(
-                "Histogram.Scatter32",
-                &buffers.histogram,
-                "PF_R32_UINT",
-                [128, 1],
             )
-            .map_err(|e| format!("Dump histogram counters: {e}"))?;
-            Self::readable(list, &buffers.histogram);
-            list.SetPipelineState(&self.convert);
-            list.SetComputeRootShaderResourceView(8, buffers.histogram.GetGPUVirtualAddress());
-            list.SetComputeRootShaderResourceView(6, previous.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, buffers.converted.GetGPUVirtualAddress());
-            dump.begin(
-                "PostProcessing/HistogramConvert",
-                &["Histogram.Scatter32", "PreviousEyeAdaptationBuffer"],
-            );
-            list.Dispatch(1, 1, 1);
-            dump.end();
-            dump.buffer("Histogram", &buffers.converted, "PF_A32B32G32R32F", [16, 2])
-                .map_err(|e| format!("Dump converted histogram: {e}"))?;
-            Self::readable(list, &buffers.converted);
-            list.SetPipelineState(&self.adapt);
-            list.SetComputeRootShaderResourceView(8, buffers.converted.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
-            self.bind_curve(list, previous, dump)
-                .map_err(|e| format!("Bind exposure LUT: {e}"))?;
-            list.Dispatch(1, 1, 1);
-            dump.end();
-            dump.buffer("EyeAdaptationBuffer", next, "EyeHistory", [2, 1])
-                .map_err(|e| format!("Dump exposure: {e}"))?;
-            list.SetComputeRoot32BitConstant(14, 1, 10);
-            list.SetComputeRoot32BitConstant(14, 0, 11);
-            Self::readable(list, next);
-            list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
-            let bloom = self
-                .bloom
-                .apply(list, dump, &buffers.half_res, settings.bloom)
-                .map_err(|e| format!("Apply Gaussian bloom: {e}"))?;
-            list.SetPipelineState(&self.tonemap);
-            list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
-            list.SetComputeRootShaderResourceView(6, next.GetGPUVirtualAddress());
-            list.SetComputeRootUnorderedAccessView(5, display);
-            let inputs = [
-                "SceneColor",
-                "EyeAdaptationBuffer",
-                "Translucency",
-                "EditorPrimitiveColor",
-                "EditorPrimitivesDepth",
-                bloom.unwrap_or_default(),
-            ];
-            dump.begin(
-                "PostProcessing/Tonemap",
-                &inputs[..5 + usize::from(bloom.is_some())],
-            );
-            list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
-            dump.end();
-        }
+        })
+        .map_err(|e| format!("Run exposure passes: {e}"))?;
         Ok(())
     }
 

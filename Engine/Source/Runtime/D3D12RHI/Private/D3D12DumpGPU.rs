@@ -45,6 +45,17 @@ struct FReadback {
 }
 
 impl FDump {
+    /// Serialize graph metadata only when a capture owns this frame.
+    pub(super) fn graph_pass(
+        &mut self,
+        scope: &str,
+        context: &render_core::render_graph_pass::FRDGPassContext<'_>,
+    ) {
+        if let Some(frame) = &mut self.0 {
+            frame.output.record_graph_pass(scope, context);
+        }
+    }
+
     /// Allocate independent timestamps only for the frame selected by the editor.
     pub(super) fn new(
         rhi: &FD3D12DynamicRHI,

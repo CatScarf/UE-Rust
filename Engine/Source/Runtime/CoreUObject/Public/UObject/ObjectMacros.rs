@@ -4,6 +4,8 @@ mod class;
 pub mod field;
 #[path = "../../Private/UObject/Class.rs"]
 mod function;
+#[path = "UObjectArray.rs"]
+pub mod object_array;
 pub use function::UFunction;
 #[path = "../../Private/Serialization/BulkData.rs"]
 pub mod bulk;

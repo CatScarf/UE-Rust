@@ -22,6 +22,10 @@ pub fn run(suite: Suite) -> Outcome<()> {
 
 /// Forward benchmark inputs to the test binary without exposing them to Cargo.
 pub fn execute(suite: Suite, params: &[String]) -> Outcome<()> {
+    if suite == Suite::Fast {
+        build::cargo(&["test", "--release", "-p", "render-graph-contracts", "--doc"])
+            .map_err(|e| format!("Compile lifetime contracts: {e}"))?;
+    }
     let name = if suite == Suite::Performance {
         "performance"
     } else if suite == Suite::Visual {
@@ -42,7 +46,14 @@ pub fn execute(suite: Suite, params: &[String]) -> Outcome<()> {
     if matches!(suite, Suite::Visual | Suite::Performance) {
         shader_format_d3d::compile(&root())
             .map_err(|e| format!("Visual shader build failed: {e}"))?;
-        args.extend(["--features", "visual"]);
+        args.extend([
+            "--features",
+            if suite == Suite::Performance {
+                "performance"
+            } else {
+                "visual"
+            },
+        ]);
     }
     let messages = build::messages(&args).map_err(|e| format!("Failed to compile tests: {e}"))?;
     let start = Instant::now();

@@ -106,6 +106,8 @@ pub struct FD3D12DynamicRHI {
     pub adapter: FD3D12AdapterDesc,
     dump_path: Option<std::path::PathBuf>,
     profile_gpu: bool,
+    graph_allocator: render_core::render_graph_allocator::FRDGAllocator,
+    exposure_allocator: render_core::render_graph_allocator::FRDGAllocator,
     query_heap: Option<query::FD3D12QueryHeap>,
     timings: Option<rhi::FGPUTimings>,
     previous: Option<FPrimaryViewState>,
@@ -394,6 +396,8 @@ impl FD3D12DynamicRHI {
             primary: None,
             dump_path: None,
             profile_gpu: false,
+            graph_allocator: Default::default(),
+            exposure_allocator: Default::default(),
             query_heap: None,
             timings: None,
             previous: None,
@@ -589,34 +593,10 @@ impl FD3D12DynamicRHI {
 
     /// Validate the entire scatter list before mapping the shared upload heap once.
     fn upload_regions(resource: &ID3D12Resource, writes: &[(usize, &[u8])]) -> Result<(), String> {
-        if writes.is_empty() {
-            return Ok(());
-        }
-        let mut ptr = std::ptr::null_mut();
-        #[allow(unsafe_code)]
-        // SAFETY: The private resource is fenced and all disjoint source slices fit the destination.
-        unsafe {
-            let capacity = resource.GetDesc().Width;
-            if writes.iter().any(|(start, src)| {
-                src.is_empty()
-                    || start
-                        .checked_add(src.len())
-                        .is_none_or(|end| end as u64 > capacity)
-            }) {
-                return Err("Upload exceeds buffer".into());
-            }
-            resource
-                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut ptr))
-                .map_err(|e| format!("Upload map failed: {e}"))?;
-            for &(offset, src) in writes {
-                std::ptr::copy_nonoverlapping(
-                    src.as_ptr(),
-                    ptr.cast::<u8>().add(offset),
-                    src.len(),
-                );
-            }
-            resource.Unmap(0, None);
-        }
-        Ok(())
+        buffer::FUploadHeap::new(resource, writes)
+            .validate()
+            .map_err(|e| format!("Check upload: {e}"))?
+            .commit()
+            .map_err(|e| format!("Upload regions: {e}"))
     }
 }

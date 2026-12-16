@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use ue_core::color::FLinearColor;
 
 pub struct FTextureCompressorModule;
@@ -33,6 +34,7 @@ impl FTextureCompressorModule {
             })
         };
         let mut linear = Vec::<[f32; 4]>::with_capacity((width / 2).max(1) * (height / 2).max(1));
+        let mut scratch = Vec::with_capacity(linear.capacity() / 2);
         let mut bytes = Vec::with_capacity(linear.capacity());
         while width > 1 || height > 1 {
             let (w, h) = ((width / 2).max(1), (height / 2).max(1));
@@ -40,28 +42,45 @@ impl FTextureCompressorModule {
             bytes.clear();
             let row = if height > 1 { width } else { 0 };
             let column = usize::from(width > 1);
-            for y in 0..h {
-                for x in 0..w {
-                    let a = y * 2 * width + 2 * x;
-                    let indices = [a, a + column, a + row, a + row + column];
-                    let [p, q, r, s] = if initial {
-                        indices.map(|i| decode_pixel(source[i]))
-                    } else {
-                        indices.map(|i| linear[i])
-                    };
-                    let average = std::array::from_fn(|i| (p[i] + q[i] + r[i] + s[i]) * 0.25);
-                    if initial {
-                        linear.push(average);
-                    } else {
-                        linear[y * w + x] = average;
-                    }
-                    let [blue, green, red, alpha] = average;
-                    bytes.push(if srgb {
-                        FLinearColor([red, green, blue, alpha]).to_bgra()
-                    } else {
-                        average.map(|v| (v * 255.).round() as u8)
-                    });
+            let filter = |index: usize| {
+                let a = (index / w) * 2 * width + 2 * (index % w);
+                let indices = [a, a + column, a + row, a + row + column];
+                let [p, q, r, s] = if initial {
+                    indices.map(|i| decode_pixel(source[i]))
+                } else {
+                    indices.map(|i| linear[i])
+                };
+                std::array::from_fn(|i| (p[i] + q[i] + r[i] + s[i]) * 0.25)
+            };
+            let encode = |average: [f32; 4]| {
+                let [blue, green, red, alpha] = average;
+                if srgb {
+                    FLinearColor([red, green, blue, alpha]).to_bgra()
+                } else {
+                    average.map(|v| (v * 255.).round() as u8)
                 }
+            };
+            let count = w * h;
+            if count >= 16384 {
+                (0..count)
+                    .into_par_iter()
+                    .with_min_len(4096)
+                    .map(filter)
+                    .collect_into_vec(&mut scratch);
+                scratch
+                    .par_iter()
+                    .with_min_len(4096)
+                    .map(|&v| encode(v))
+                    .collect_into_vec(&mut bytes);
+                std::mem::swap(&mut linear, &mut scratch);
+            } else {
+                scratch.clear();
+                for index in 0..count {
+                    let value = filter(index);
+                    scratch.push(value);
+                    bytes.push(encode(value));
+                }
+                std::mem::swap(&mut linear, &mut scratch);
             }
             output(w, h, &bytes);
             width = w;

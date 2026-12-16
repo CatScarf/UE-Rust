@@ -6,6 +6,7 @@ mod material;
 mod niagara_ue6_parity;
 mod partition;
 mod paths;
+mod render_graph;
 mod sim_oracle;
 mod vector_vm_golden;
 mod viewport;
@@ -86,6 +87,7 @@ fn home_screen() -> Result<(), String> {
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
     crate::sky::view_cache();
     let mut selection = SLevelEditor::new("Headless".into());
     selection.world = ue_engine::UWorld::default();

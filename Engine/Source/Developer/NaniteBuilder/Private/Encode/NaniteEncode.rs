@@ -122,8 +122,13 @@ impl FPositionGrid {
     /// Reconstruct grid positions in local space before any instance transforms.
     pub fn apply(&self, vertices: &mut [[f32; 3]]) {
         let step = self.scale.recip();
-        for value in vertices.as_flattened_mut() {
-            *value = Self::round(*value, self.scale) * step;
+        use rayon::prelude::*;
+        let project = |value: &mut f32| *value = Self::round(*value, self.scale) * step;
+        let values = vertices.as_flattened_mut();
+        if values.len() >= 65536 {
+            values.par_iter_mut().with_min_len(16384).for_each(project);
+        } else {
+            values.iter_mut().for_each(project);
         }
     }
 }

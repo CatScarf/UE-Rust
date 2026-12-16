@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+rayon.workspace = true
 ue-core = { path = "../../Runtime/Core" }
 
 [lints]

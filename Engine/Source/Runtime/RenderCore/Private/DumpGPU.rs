@@ -158,6 +158,7 @@ impl FResource {
 pub struct FCapture {
     root: PathBuf,
     descriptors: Vec<Value>,
+    graph_passes: Vec<Value>,
 }
 
 /// Decode IEEE binary16 values including subnormal and special encodings.
@@ -824,7 +825,59 @@ impl FCapture {
         Ok(Self {
             root: path.into(),
             descriptors: Vec::new(),
+            graph_passes: Vec::new(),
         })
+    }
+
+    /// Preserve graph-local dependencies independently of the finer native timing scopes.
+    pub fn record_graph_pass(
+        &mut self,
+        scope: &str,
+        pass: &crate::render_graph_pass::FRDGPassContext<'_>,
+    ) {
+        let producers: Vec<_> = pass.producers.iter().map(|id| id.index()).collect();
+        let bindings: Vec<_> = pass
+            .bindings
+            .iter()
+            .map(|binding| {
+                let resource = pass.resources[binding.resource.index()];
+                json!({
+                    "Resource":binding.resource.index(),"Name":resource.name,
+                    "Plane":binding.subresource,"Access":binding.access.bits(),
+                    "Load":binding.requires_input,"Write":binding.access.writable(),
+                    "External":resource.initial.is_some(),"Extracted":resource.extracted
+                })
+            })
+            .collect();
+        let transitions: Vec<_> = pass
+            .transitions
+            .iter()
+            .map(|b| {
+                json!({
+                    "Resource":b.resource.index(),"First":b.first_subresource,"Count":b.count,
+                    "Producer":b.producer.map(|id|id.index()),
+                    "Before":b.before.access.bits(),"After":b.after.access.bits(),
+                    "SourcePipeline":format!("{:?}",b.before.pipeline),
+                    "DestinationPipeline":format!("{:?}",b.after.pipeline)
+                })
+            })
+            .collect();
+        let allocations: Vec<_> = pass
+            .allocations
+            .iter()
+            .map(|slot| {
+                json!({
+                    "Allocation":slot.id.index(),"Resource":slot.resource.index(),
+                    "Previous":slot.previous.map(|id|id.index()),
+                    "FirstPass":slot.first.index(),"LastPass":slot.last.index()
+                })
+            })
+            .collect();
+        self.graph_passes.push(json!({
+            "Graph":scope,"Name":pass.name,"Pass":pass.handle.index(),"Flags":pass.flags.bits(),
+            "Producers":producers,"Bindings":bindings,"Transitions":transitions,
+            "TransientPlan":allocations
+        }));
     }
 
     /// Export scene-referred histogram parameters for offline exposure replay.
@@ -1984,6 +2037,12 @@ impl FCapture {
     /// Link each resource version to its producer and write a self-contained offline viewer.
     pub fn finish(self, passes: &[FPass]) -> Result<(), String> {
         let base = self.root.join("Base");
+        if !self.graph_passes.is_empty() {
+            let bytes = serde_json::to_vec(&self.graph_passes)
+                .map_err(|e| format!("Encode render graph: {e}"))?;
+            fs::write(base.join("RenderGraph.json"), bytes)
+                .map_err(|e| format!("Write render graph: {e}"))?;
+        }
         let mut events = Vec::new();
         let mut timings = Vec::new();
         for (i, pass) in passes.iter().enumerate() {

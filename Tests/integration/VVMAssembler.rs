@@ -1,5 +1,5 @@
-use super::EVectorVMOperandLocation;
-use super::{EVectorVMOp, create_src_operand_mask};
+use niagara::vector_vm::EVectorVMOperandLocation;
+use niagara::vector_vm::{EVectorVMOp, create_src_operand_mask};
 
 /// One assembler operand, either a temp register or a constant table index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,17 +26,17 @@ pub fn constant(index: u16) -> FOperand {
 
 /// Return an opcode's assembler name.
 pub fn get_op_name(op: EVectorVMOp) -> &'static str {
-    super::get_op_name(op)
+    niagara::vector_vm::get_op_name(op)
 }
 
 /// Return an opcode's declared input count.
 pub fn get_op_num_inputs(op: EVectorVMOp) -> i32 {
-    super::op_num_inputs(op)
+    niagara::vector_vm::op_num_inputs(op)
 }
 
 /// Return an opcode's declared output count.
 pub fn get_op_num_outputs(op: EVectorVMOp) -> i32 {
-    super::op_num_outputs(op)
+    niagara::vector_vm::op_num_outputs(op)
 }
 
 /// Compiler-format VectorVM bytecode writer.

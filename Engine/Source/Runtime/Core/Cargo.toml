@@ -13,6 +13,7 @@ doctest = false
 
 
 [dependencies]
+crc32fast.workspace = true
 oodle-data-compression = { path = "../OodleDataCompression" }
 blake3 = { version = "1", features = ["pure"] }
 

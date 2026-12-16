@@ -1,4 +1,50 @@
 use super::*;
+use render_core::render_graph_allocator::RhiThreadToken;
+
+pub(super) struct FRecording(ID3D12GraphicsCommandList);
+pub(super) struct FClosed(ID3D12CommandList);
+pub(super) struct FD3D12CommandList<State> {
+    state: State,
+}
+
+impl FD3D12CommandList<FRecording> {
+    /// Take ownership of a newly created graphics list.
+    pub(super) fn recording(list: ID3D12GraphicsCommandList) -> Self {
+        Self {
+            state: FRecording(list),
+        }
+    }
+
+    /// Borrow the native encoder until closing consumes this recording.
+    pub(super) fn encoder(&self) -> &ID3D12GraphicsCommandList {
+        &self.state.0
+    }
+
+    /// Transfer ownership to the submit path only after a successful native close.
+    pub(super) fn close(self) -> Result<FD3D12CommandList<FClosed>, String> {
+        let list = self.state.0;
+        #[allow(unsafe_code)]
+        // SAFETY: Closing consumes the recording state after all encoder borrows have expired.
+        unsafe { list.Close() }.map_err(|e| format!("Close direct command list: {e}"))?;
+        let commands = list
+            .cast()
+            .map_err(|e| format!("Query closed command list: {e}"))?;
+        Ok(FD3D12CommandList {
+            state: FClosed(commands),
+        })
+    }
+}
+
+impl FD3D12CommandList<FClosed> {
+    /// Consume the closed list in a single submission on its owning queue.
+    pub(super) fn submit(self, _owner: &RhiThreadToken<'_>, queue: &ID3D12CommandQueue) {
+        #[allow(unsafe_code)]
+        // SAFETY: The closed direct list belongs to this device and the frame retains its allocator.
+        unsafe {
+            queue.ExecuteCommandLists(&[Some(self.state.0)])
+        }
+    }
+}
 
 impl FD3D12DynamicRHI {
     /// Create a dispatch-only signature so indirect execution preserves the deferred root bindings.

@@ -32,6 +32,7 @@ mod light;
 mod lumen_mesh_cards;
 mod movie_scene;
 mod reference_skeleton;
+mod render_graph;
 mod rig_vm;
 mod script_array;
 mod script_math;
@@ -341,6 +342,7 @@ fn stacked_geometry() {
 
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
+    render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
     lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     audio_algorithms::run().map_err(|e| format!("Audio algorithms: {e}"))?;

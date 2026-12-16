@@ -892,7 +892,37 @@ impl Default for FRHIRadianceCacheParameters {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ERHIScenePass {
+    ShadowDepth,
+    BasePass,
+    Hzb,
+    ScreenProbeGather,
+    DeferredLighting,
+    Reflections,
+    Fog,
+    PostProcessing,
+    DumpGpu,
+    Primary,
+}
+
+#[derive(Clone, Copy)]
+pub struct FRHISceneGraph {
+    pub shadow_extent: Option<[u32; 2]>,
+    pub extent: [u32; 2],
+    pub deferred: bool,
+    pub screen_probes: bool,
+    pub reflections: bool,
+    pub dump: bool,
+}
+
+pub type FBuildSceneGraph = fn(
+    &mut render_core::render_graph_builder::FRDGBuilder<'_, ERHIScenePass>,
+    FRHISceneGraph,
+) -> Result<(), String>;
+
 pub struct FRHIFrame<'a> {
+    pub build_scene_graph: FBuildSceneGraph,
     pub radiance_cache: FRHIRadianceCacheParameters,
     pub blue_noise: Option<&'static FBlueNoiseTexture>,
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,

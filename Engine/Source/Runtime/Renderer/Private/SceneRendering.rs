@@ -57,6 +57,180 @@ use scene_view_state::FSceneViewState;
 #[path = "SkyAtmosphereRendering.rs"]
 pub mod sky_atmosphere;
 use render_core::{FShaderParameters, vertex::FVertexFactory};
+
+/// Declare primary view dependencies after the backend has selected its resident features.
+pub fn build_scene_graph(
+    graph: &mut render_core::render_graph_builder::FRDGBuilder<'_, rhi::ERHIScenePass>,
+    view: rhi::FRHISceneGraph,
+) -> Result<(), String> {
+    use render_core::render_graph_definitions::ERDGPassFlags as F;
+    use render_core::render_graph_resources::{FRDGBufferDesc, FRDGTextureDesc};
+    use rhi::ERHIScenePass as Pass;
+
+    let surface = |format| FRDGTextureDesc::texture_2d(view.extent, format);
+    let pixels = view.extent[0]
+        .checked_mul(view.extent[1])
+        .ok_or("Primary view storage overflow")?;
+    let color = FRDGBufferDesc {
+        bytes_per_element: 8,
+        elements: pixels,
+    };
+    let output = graph.create_buffer("Tonemap", color)?;
+    graph.queue_buffer_extraction(output);
+    let atlas = view
+        .shadow_extent
+        .map(|size| {
+            graph.create_texture(
+                "ShadowDepthAtlas",
+                FRDGTextureDesc::texture_2d(size, "PF_R32_FLOAT"),
+            )
+        })
+        .transpose()
+        .map_err(|e| format!("Shadow atlas: {e}"))?;
+    let shadow = graph.add_pass("ShadowDepths", F::RASTER, |p| {
+        if let Some(depth) = atlas {
+            p.depth(depth, true, false)?;
+        }
+        Ok(Pass::ShadowDepth)
+    })?;
+    if !view.deferred {
+        let base = graph.add_pass("BasePass", F::RASTER, |_| Ok(Pass::BasePass))?;
+        let gather = graph.add_pass("ScreenProbeGather", F::COMPUTE, |_| {
+            Ok(Pass::ScreenProbeGather)
+        })?;
+        let primary = graph.add_pass("Primary", F::COMPUTE, |p| {
+            p.buffer_uav(output, false)?;
+            Ok(Pass::Primary)
+        })?;
+        graph.add_pass_dependency(shadow, base)?;
+        graph.add_pass_dependency(base, gather)?;
+        graph.add_pass_dependency(gather, primary)?;
+        return Ok(());
+    }
+
+    let depth = graph.create_texture("SceneDepth", surface("PF_DepthStencil"))?;
+    let gbuffer = [
+        graph.create_texture("GBufferA", surface("PF_A2B10G10R10"))?,
+        graph.create_texture("GBufferB", surface("PF_R8G8B8A8"))?,
+        graph.create_texture("GBufferC", surface("PF_R8G8B8A8"))?,
+        graph.create_texture("Emissive", surface("PF_FloatRGBA"))?,
+        graph.create_texture("GBufferD", surface("PF_R8G8B8A8"))?,
+        graph.create_texture("PrimitiveId", surface("PF_R32_FLOAT"))?,
+    ];
+    let overlays = [
+        graph.create_texture("Translucency", surface("PF_FloatRGBA"))?,
+        graph.create_texture("EditorPrimitiveColor", surface("PF_R8G8B8A8"))?,
+        graph.create_texture("SelectionDepth", surface("PF_R32_FLOAT"))?,
+    ];
+    let base = graph.add_pass("BasePass", F::RASTER, |p| {
+        for target in overlays {
+            p.rtv(target, false)?;
+        }
+        p.depth(depth, true, false)?;
+        for target in gbuffer {
+            p.rtv(target, false)?;
+        }
+        Ok(Pass::BasePass)
+    })?;
+    graph.add_pass_dependency(shadow, base)?;
+    let hierarchy = if view.screen_probes || view.reflections {
+        let layout = render_core::hzb::FHZBLayout::new(view.extent)
+            .map_err(|e| format!("Declare scene HZB: {e}"))?;
+        let elements =
+            u32::try_from(layout.bytes() / 8).map_err(|e| format!("Depth pair count: {e}"))?;
+        let hzb = graph.create_buffer(
+            "HZB",
+            FRDGBufferDesc {
+                bytes_per_element: 8,
+                elements,
+            },
+        )?;
+        graph.add_pass("BuildHZB", F::COMPUTE, |p| {
+            p.srv(depth)?;
+            p.buffer_uav(hzb, false)?;
+            Ok(Pass::Hzb)
+        })?;
+        Some(hzb)
+    } else {
+        None
+    };
+    let gather = if view.screen_probes {
+        let indirect = graph.create_buffer("DiffuseIndirect", color)?;
+        let probes = graph.add_pass("Lumen/ScreenProbeGather", F::COMPUTE, |p| {
+            if let Some(shadow) = atlas {
+                p.srv(shadow)?;
+            }
+            p.srv(depth)?;
+            if let Some(hzb) = hierarchy {
+                p.buffer_srv(hzb)?;
+            }
+            for texture in gbuffer {
+                p.srv(texture)?;
+            }
+            p.buffer_uav(indirect, false)?;
+            Ok(Pass::ScreenProbeGather)
+        })?;
+        graph.add_pass_dependency(shadow, probes)?;
+        Some(indirect)
+    } else {
+        None
+    };
+
+    let lighting = graph.create_buffer("DeferredLighting", color)?;
+    let deferred = graph.add_pass("DeferredLighting", F::COMPUTE, |p| {
+        if let Some(shadow) = atlas {
+            p.srv(shadow)?;
+        }
+        p.srv(depth)?;
+        for texture in gbuffer {
+            p.srv(texture)?;
+        }
+        if let Some(probes) = gather {
+            p.buffer_srv(probes)?;
+        }
+        p.buffer_uav(lighting, false)?;
+        Ok(Pass::DeferredLighting)
+    })?;
+    graph.add_pass_dependency(shadow, deferred)?;
+    let linear = if view.reflections {
+        let resolved = graph.create_buffer("ReflectionResolve", color)?;
+        graph.add_pass("Lumen/Reflections", F::COMPUTE, |p| {
+            p.srv(depth)?;
+            if let Some(hzb) = hierarchy {
+                p.buffer_srv(hzb)?;
+            }
+            for texture in gbuffer {
+                p.srv(texture)?;
+            }
+            p.buffer_srv(lighting)?;
+            p.buffer_uav(resolved, false)?;
+            Ok(Pass::Reflections)
+        })?;
+        resolved
+    } else {
+        lighting
+    };
+    graph.add_pass("FogAndSceneHistory", F::COMPUTE, |p| {
+        p.srv(depth)?;
+        p.buffer_uav(linear, true)?;
+        Ok(Pass::Fog)
+    })?;
+    graph.add_pass("PostProcessing", F::COMPUTE, |p| {
+        p.buffer_srv(linear)?;
+        for input in overlays {
+            p.srv(input)?;
+        }
+        p.buffer_uav(output, false)?;
+        Ok(Pass::PostProcessing)
+    })?;
+    if view.dump {
+        graph.add_pass("DumpGPU/Tonemap", F::READBACK, |p| {
+            p.copy_buffer(output, false)?;
+            Ok(Pass::DumpGpu)
+        })?;
+    }
+    Ok(())
+}
 use rhi::{FDynamicRHI, FRHIFrame};
 use sky_atmosphere::FSkyAtmosphereSceneProxy;
 use ue_engine::{FSceneView, UWorld, material_compiler::FMaterialShader};
@@ -910,6 +1084,7 @@ impl FSceneRenderer {
             let result = self
                 .backend
                 .draw(FRHIFrame {
+                    build_scene_graph,
                     width,
                     height,
                     preintegrated_gf: None,
@@ -1134,6 +1309,7 @@ impl FSceneRenderer {
         let result = self
             .backend
             .draw(FRHIFrame {
+                build_scene_graph,
                 width,
                 height,
                 blue_noise: if needs_system_textures {

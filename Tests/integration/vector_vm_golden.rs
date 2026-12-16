@@ -38,7 +38,7 @@ fn instruction_name(line: &str) -> Option<&str> {
 
 /// Verify deterministic VectorVM test value generation.
 fn test_value_generation() -> Result<(), String> {
-    use niagara::vector_vm::vvm_test_values::{EValueKind, is_int_kind, make_column, make_value};
+    use crate::vvm_test_values::{EValueKind, is_int_kind, make_column, make_value};
     assert_eq!(f32::from_bits(make_value(EValueKind::Float, 0, 0)), 0.0);
     assert_eq!(f32::from_bits(make_value(EValueKind::Float, 0, 1)), 1.0);
     assert_eq!(make_column(EValueKind::Int, 0, 3), vec![0u32, 1, u32::MAX]);
@@ -51,8 +51,8 @@ fn test_value_generation() -> Result<(), String> {
 
 /// Verify assembler bytecode layout and failure replacement.
 fn assembler_round_trip() -> Result<(), String> {
+    use crate::vvm_assembler::{FAssembler, constant, reg};
     use niagara::vector_vm::EVectorVMOp;
-    use niagara::vector_vm::vvm_assembler::{FAssembler, constant, reg};
     let mut assembler = FAssembler::new();
     assembler
         .op(EVectorVMOp::add, &[reg(1), constant(2)], 3)

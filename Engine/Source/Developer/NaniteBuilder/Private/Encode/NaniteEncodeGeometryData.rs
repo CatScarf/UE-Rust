@@ -1,6 +1,7 @@
 #[path = "NaniteEncode.rs"]
 mod encode;
 pub use encode::FPositionGrid;
+use rayon::prelude::*;
 
 /// Local octahedral coordinates share the same precision in both dimensions.
 #[derive(Clone, Copy)]
@@ -76,10 +77,16 @@ impl FNormalEncoding {
         if self.bits == 0 {
             return;
         }
-        for n in triangles.as_flattened_mut() {
+        let encode = |n: &mut [f32; 3]| {
             if *n != [0.; 3] {
                 *n = self.unpack(self.pack(*n));
             }
+        };
+        let normals = triangles.as_flattened_mut();
+        if normals.len() >= 16384 {
+            normals.par_iter_mut().with_min_len(4096).for_each(encode);
+        } else {
+            normals.iter_mut().for_each(encode);
         }
     }
 }

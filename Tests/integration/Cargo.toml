@@ -1,0 +1,19 @@
+[package]
+name = "render-graph-contracts"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "render_graph_lifetimes.rs"
+test = false
+doctest = true
+
+[dev-dependencies]
+render-core = { path = "../../Engine/Source/Runtime/RenderCore" }
+bytemuck.workspace = true
+
+[lints]
+workspace = true

@@ -35,7 +35,48 @@ pub fn run(engine: &Path) -> Result<(), String> {
             wave.sample_rate,
             start.elapsed()
         );
+        if name == "1kSineTonePing" {
+            spectrum(wave.samples(), usize::from(wave.channels), wave.sample_rate)
+                .map_err(|e| format!("Check tone: {e}"))?;
+        }
         render(Arc::new(wave)).map_err(|e| format!("Render {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Validate the decoded real spectrum against time-domain energy and the known tone.
+fn spectrum(samples: &[f32], channels: usize, rate: u32) -> Result<(), String> {
+    use rustfft::{FftPlanner, num_complex::Complex32};
+    let mut data: Vec<_> = samples
+        .iter()
+        .step_by(channels)
+        .take(8192)
+        .map(|&x| Complex32::new(x, 0.))
+        .collect();
+    let n = data.len();
+    if n < 2 || !n.is_multiple_of(2) {
+        return Err(format!("Invalid tone length {n}"));
+    }
+    let energy: f64 = data.iter().map(|v| f64::from(v.norm_sqr())).sum();
+    FftPlanner::<f32>::new()
+        .plan_fft_forward(n)
+        .process(&mut data);
+    let mut peak = 0;
+    let mut packed = 0.;
+    for (index, v) in data[..=n / 2].iter().enumerate() {
+        if v.norm_sqr() > data[peak].norm_sqr() {
+            peak = index;
+        }
+        let weight = if index == 0 || index == n / 2 { 1. } else { 2. };
+        packed += weight * f64::from(v.norm_sqr());
+    }
+    let resolution = f64::from(rate) / n as f64;
+    let frequency = peak as f64 * resolution;
+    if (packed / n as f64 - energy).abs() > energy * 1e-5 || (frequency - 1000.).abs() > resolution
+    {
+        return Err(format!(
+            "Unexpected tone spectrum at {frequency} Hz, energy {packed} for {energy}"
+        ));
     }
     Ok(())
 }

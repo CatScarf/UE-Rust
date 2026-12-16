@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+bytemuck.workspace = true
 tracing = "0.1"
 application-core = { path = "../ApplicationCore" }
 rhi = { path = "../RHI" }

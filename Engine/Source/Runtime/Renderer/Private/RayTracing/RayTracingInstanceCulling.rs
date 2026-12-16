@@ -128,19 +128,27 @@ impl FRayTracingCullingParameters {
         let Some((proxy, bounds)) = batch.ray_tracing_bounds() else {
             return false;
         };
-        if proxy.ray_tracing_far_field && !self.far_field {
-            return true;
+        self.should_cull_instance(proxy, &bounds)
+    }
+
+    /// Apply the same proxy participation rules to shared and standalone geometry.
+    pub(super) fn should_cull_instance(
+        &self,
+        proxy: ue_engine::primitive_scene_proxy::FPrimitiveSceneProxy,
+        bounds: &FBoxSphereBounds,
+    ) -> bool {
+        if proxy.ray_tracing_far_field {
+            return !self.far_field
+                || self.should_cull_bounds(bounds, proxy.min_draw_distance, true);
         }
         if !proxy.visible_in_ray_tracing
-            || (!proxy.draw_in_game && !proxy.affect_indirect_lighting_while_hidden)
+            || (!proxy.draw_in_game
+                && !proxy.affect_indirect_lighting_while_hidden
+                && !proxy.cast_hidden_shadow)
         {
             return true;
         }
-        self.should_cull_bounds(
-            &bounds,
-            proxy.min_draw_distance,
-            proxy.ray_tracing_far_field,
-        )
+        self.should_cull_bounds(bounds, proxy.min_draw_distance, false)
     }
 }
 

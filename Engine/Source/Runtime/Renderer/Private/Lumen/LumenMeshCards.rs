@@ -348,47 +348,21 @@ impl FLumenMeshCards {
 struct FPrimitiveCardKey {
     mesh: u64,
     revision: u64,
-    two_sided: bool,
 }
 
 impl FPrimitiveCardKey {
-    /// Invalidate material hit flags independently of transformed geometry.
+    /// Track only the geometry used to construct card projections.
     fn new(batch: FStaticMeshBatch<'_>) -> Self {
         Self {
             mesh: batch.mesh.render_id(),
             revision: batch.mesh.position_revision(),
-            two_sided: batch.resource().is_some_and(|material| material.two_sided),
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct FPrimitiveCardReference {
-    first_instance: u32,
-    two_sided: bool,
-}
-
-impl FPrimitiveCardReference {
-    const INSTANCE_MASK: u32 = (1 << 30) - 1;
-
-    /// Reserve the same two-sided flag bit used by the inline hit group metadata.
-    fn new(index: u32, batch: FStaticMeshBatch<'_>) -> Result<Self, String> {
-        if index > Self::INSTANCE_MASK {
-            return Err(format!(
-                "Card instance base {index} exceeds packed reference range"
-            ));
-        }
-        Ok(Self {
-            first_instance: index,
-            two_sided: batch.resource().is_some_and(|m| m.two_sided),
-        })
-    }
-
-    /// Pack only for the GPU stream, preserving the full source offset in CPU storage.
-    fn word(self) -> u32 {
-        self.first_instance | (u32::from(self.two_sided) << 30)
-    }
-}
+#[repr(transparent)]
+struct FPrimitiveCardReference(u32);
 
 struct FLumenPrimitiveGroup {
     lighting_channel_mask: u8,
@@ -454,9 +428,12 @@ impl FLumenSceneData {
                     *slot.insert(offset)
                 }
             };
-            let reference = FPrimitiveCardReference::new(index, batch)
-                .map_err(|e| format!("Bind Lumen hit group: {e}"))?;
-            scene.primitive_indices.push(Some(reference));
+            if index == u32::MAX {
+                return Err("Lumen instance offset collides with the unmapped sentinel".into());
+            }
+            scene
+                .primitive_indices
+                .push(Some(FPrimitiveCardReference(index)));
         }
         if task.tile_capture_limit() > 0 {
             scene.update_surface_cache_primitives(task, origins);
@@ -841,7 +818,7 @@ impl FLumenSceneFrameTemporaries {
                     continue;
                 };
                 for span in &section.card_ranges {
-                    let offset = (reference.first_instance as usize)
+                    let offset = (reference.0 as usize)
                         .checked_add(span.instance)
                         .ok_or("Lumen source offset overflow")?;
                     let &mesh = self.scene.instance_indices.get(offset).ok_or_else(|| {
@@ -1037,7 +1014,7 @@ impl FLumenSceneFrameTemporaries {
                     .get(i)
                     .copied()
                     .flatten()
-                    .map_or(u32::MAX, FPrimitiveCardReference::word);
+                    .map_or(u32::MAX, |reference| reference.0);
                 f32::from_bits(word)
             });
             data.push([values[0], values[1], values[2]], values[3]);

@@ -2240,7 +2240,7 @@ bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 n
     if(primitive>=bytes/4 || localInstance==0xffffffffu)return false;
     uint firstInstance=PrimitiveInstanceOffsets.Load(4*primitive);
     if(firstInstance==0xffffffffu)return false;
-    firstInstance&=0x3fffffffu;
+
     uint instance=firstInstance+localInstance;
     if(instance<firstInstance)return false;
     Surface_SceneInstanceIndexToMeshCardsIndexBuffer.GetDimensions(bytes);

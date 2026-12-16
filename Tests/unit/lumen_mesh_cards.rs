@@ -4,6 +4,30 @@ use renderer::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use renderer::lumen_scene_rendering::FLumenCardRenderer;
 use ue_core::transform::FTransform;
 
+/// Check material, shadow and sidedness flags with independent instance addressing.
+fn check_hit_group_bindings() -> Result<(), String> {
+    use renderer::lumen_hardware_ray_tracing_materials::FHitGroupRootConstants;
+    use ue_engine::material_compiler::EBlendMode;
+    let masked = FHitGroupRootConstants::from_section(
+        23,
+        EBlendMode::Masked { clip: 0.5 },
+        true,
+        true,
+        false,
+    )
+    .map_err(|e| format!("Bind masked mesh: {e}"))?;
+    assert_eq!(masked.user_data(), 0x7000_0017);
+    let glass =
+        FHitGroupRootConstants::from_section(2, EBlendMode::Translucent, false, false, true)
+            .map_err(|e| format!("Bind moving glass: {e}"))?;
+    assert_eq!(glass.user_data(), 0x8800_0002);
+    assert!(
+        FHitGroupRootConstants::from_section(1 << 27, EBlendMode::Opaque, false, true, false)
+            .is_err()
+    );
+    Ok(())
+}
+
 /// Check the independent light thresholds and the transition through a disabled source.
 fn propagate_global_lighting_changes() {
     use renderer::lumen_scene_rendering::FLumenGlobalLightingState;
@@ -142,6 +166,7 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
 
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
+    check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;
     propagate_global_lighting_changes();
     check_clipmap_camera();
     let [a, b, c, d] = [
@@ -426,6 +451,17 @@ fn check_trace_visibility(view: &ue_engine::FSceneView) {
         ..Default::default()
     };
     let proxy = FPrimitiveSceneProxy::from(component);
+    use renderer::ray_tracing_instance_mask::FSceneProxyRayTracingMaskInfo;
+    let hidden = FSceneProxyRayTracingMaskInfo::from(proxy);
+    assert!(hidden.visible_to_indirect && hidden.visible_to_reflections);
+    assert!(!hidden.visible_to_shadow && !hidden.visible_to_camera);
+    let shadow =
+        FSceneProxyRayTracingMaskInfo::from(FPrimitiveSceneProxy::from(UPrimitiveComponent {
+            cast_hidden_shadow: true,
+            visible_in_reflections: false,
+            ..component
+        }));
+    assert!(shadow.visible_to_shadow && !shadow.visible_to_reflections);
     assert!(proxy.visible_in_lumen_scene(tracing));
     assert_eq!(proxy.lighting_channel_mask, 1);
     let disabled = FPrimitiveSceneProxy::from(UPrimitiveComponent {

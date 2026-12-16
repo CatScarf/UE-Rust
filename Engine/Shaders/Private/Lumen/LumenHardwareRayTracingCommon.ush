@@ -1,13 +1,17 @@
 #if UE_INLINE_RAY_TRACING
 RaytracingAccelerationStructure LumenAccelerationStructure : register(t15);
 StructuredBuffer<uint2> LumenTriangleMap : register(t16);
+static const uint LUMEN_INSTANCE_SHADOW=0x10000000u;
+static const uint LUMEN_INSTANCE_INDIRECT=0x20000000u;
+static const uint LUMEN_INSTANCE_REFLECTION=0x40000000u;
+static const uint LUMEN_INSTANCE_NO_CULL=0x80000000u;
 
 // Reuse the original scene material and triangle attributes after hardware traversal.
 uint LumenTriangleAddress(uint first,uint triangleIndex,out uint primitive)
 {
     uint2 record=LumenTriangleMap[triangleIndex];
-    primitive=first+5*record.x;
-    return asuint(Scene[primitive+2].x)+(record.y&0x7fffffffu);
+    primitive=first+5*(record.x&0x07ffffffu);
+    return asuint(Scene[primitive+2].x)+(record.y&0x0fffffffu);
 }
 
 // Recover interpolants from the original uncompressed vertex-instance stream.
@@ -25,7 +29,7 @@ float3 LumenFaceNormal(uint face,float3 direction)
     return dot(n,direction)>0?-n:n;
 }
 
-// Apply the same opacity predicate as the mesh hierarchy before committing a candidate.
+// Full material rays evaluate opacity after interpolating the original triangle attributes.
 bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 position,float3 direction)
 {
     uint primitive;
@@ -36,11 +40,19 @@ bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 po
     if(optics.x!=1)return true;
     return TestMaterialMask(program,optics,position,LumenFaceNormal(face,direction),LumenHitUV(face,primitive,bary));
 }
-
-// Mirror the opaque shadow instance mask for sections sharing a single acceleration structure.
+// Test shadow participation independently of the diffuse and reflection instance masks.
 bool LumenCastsShadow(uint triangleIndex)
 {
-    return (LumenTriangleMap[triangleIndex].y&0x80000000u)==0;
+    uint2 record=LumenTriangleMap[triangleIndex];
+    return (record.x&0x20000000u)!=0 && (record.y&LUMEN_INSTANCE_SHADOW)!=0;
+}
+
+// Lumen minimal payloads test segment flags without fetching alpha textures.
+bool LumenMinimalRayAnyHitShader(uint userData,bool shadowRay)
+{
+    bool shadow=(userData&0x20000000u)!=0;
+    bool translucent=(userData&0x80000000u)!=0;
+    return !translucent && (!shadowRay || shadow);
 }
 
 // Stop at the first opaque or alpha-tested blocker on a secondary light path.
@@ -91,6 +103,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     {
         if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
+            if((LumenTriangleMap[query.CandidatePrimitiveIndex()].y&LUMEN_INSTANCE_INDIRECT)==0)continue;
             float3 p=origin+direction*query.CandidateTriangleRayT();
             if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),query.CandidateTriangleBarycentrics(),p,direction))
                 query.CommitNonOpaqueTriangleHit();
@@ -137,14 +150,10 @@ struct FRayTracedLightingResult
     bool twoSided;
 };
 
-// Retrieve section flags without interpreting an unmapped primitive as a two-sided material.
-bool LumenTwoSided(uint primitive)
+// Retrieve geometric sidedness even for a segment without a surface cache allocation.
+bool LumenTwoSided(uint triangleIndex)
 {
-    uint bytes;
-    PrimitiveInstanceOffsets.GetDimensions(bytes);
-    if(primitive>=bytes/4)return false;
-    uint flags=PrimitiveInstanceOffsets.Load(4*primitive);
-    return flags!=0xffffffffu && (flags&0x40000000u)!=0;
+    return (LumenTriangleMap[triangleIndex].x&0x40000000u)!=0;
 }
 
 // Select the geometric policy before traversal of the merged scene instance.
@@ -152,11 +161,13 @@ static const uint LUMEN_KEEP_BACK_FACES=0;
 static const uint LUMEN_CULL_BACK_FACES=1;
 static const uint LUMEN_RETRACE_RECEIVER=2;
 
-// Filter one-sided back faces per section because both windings share a single BLAS.
+// Apply instance culling independently of the material sidedness reported to the hit shader.
 bool AcceptLumenMinimalHit(uint triangleIndex,bool frontFace,uint policy)
 {
-    if(frontFace || policy!=LUMEN_CULL_BACK_FACES)return true;
-    return LumenTwoSided(LumenTriangleMap[triangleIndex].x);
+    uint2 record=LumenTriangleMap[triangleIndex];
+    uint mask=policy==LUMEN_CULL_BACK_FACES?LUMEN_INSTANCE_REFLECTION:LUMEN_INSTANCE_INDIRECT;
+    if((record.y&mask)==0 || !LumenMinimalRayAnyHitShader(record.x,false))return false;
+    return frontFace || policy!=LUMEN_CULL_BACK_FACES || (record.y&LUMEN_INSTANCE_NO_CULL)!=0;
 }
 
 // Trace a minimal payload while preserving geometric orientation independently of shading normals.
@@ -180,11 +191,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
             break;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        if(!AcceptLumenMinimalHit(query.CandidatePrimitiveIndex(),query.CandidateTriangleFrontFace(),policy))
-            continue;
-        float3 pointOnRay=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
-        if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
-            query.CandidateTriangleBarycentrics(),pointOnRay,ray.Direction))
+        if(AcceptLumenMinimalHit(query.CandidatePrimitiveIndex(),query.CandidateTriangleFrontFace(),policy))
             query.CommitNonOpaqueTriangleHit();
     }
     result.completed=iterations<=asuint(ExposurePercentiles.y);
@@ -195,7 +202,7 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
         result.primitive=primitive;
         result.distance=query.CommittedRayT();
         result.frontFace=query.CommittedTriangleFrontFace();
-        result.twoSided=LumenTwoSided((primitive-first)/5);
+        result.twoSided=LumenTwoSided(query.CommittedPrimitiveIndex());
     }
     return result;
 }

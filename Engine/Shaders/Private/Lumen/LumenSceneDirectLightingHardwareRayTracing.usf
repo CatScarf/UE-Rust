@@ -7,7 +7,7 @@ void LumenDirectLightingHardwareRayTracingIndirectArgsCS()
 }
 
 // Trace the finite segment from the slope-biased receiver toward the source.
-bool CardShadowOccluded(FCardLightLayout layout,FLumenSurfaceCacheData receiver,FCardLightSample light)
+bool CardShadowOccluded(FLumenSurfaceCacheData receiver,FCardLightSample light)
 {
     RayDesc ray;
     ray.Direction=light.Direction;
@@ -19,8 +19,8 @@ bool CardShadowOccluded(FCardLightLayout layout,FLumenSurfaceCacheData receiver,
     ray.Origin=GetCardWorldPositionForShadowing(receiver.WorldPosition,ray.Direction,
                                                receiver.WorldNormal,ExposureLuminance.x);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    uint flags=asuint(ExposureLuminance.y)!=0?RAY_FLAG_NONE:RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
-    query.TraceRayInline(LumenAccelerationStructure,flags,255,ray);
+    bool forceTwoSided=asuint(ExposureLuminance.y)!=0;
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
     uint iterations=0;
     while(query.Proceed())
     {
@@ -30,10 +30,10 @@ bool CardShadowOccluded(FCardLightLayout layout,FLumenSurfaceCacheData receiver,
             return true;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        if(!LumenCastsShadow(query.CandidatePrimitiveIndex()))continue;
-        float3 hit=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
-        if(AcceptLumenIntersection(layout.PrimitiveStart,query.CandidatePrimitiveIndex(),
-                                    query.CandidateTriangleBarycentrics(),hit,ray.Direction))
+        uint2 record=LumenTriangleMap[query.CandidatePrimitiveIndex()];
+        if((record.y&LUMEN_INSTANCE_SHADOW)==0)continue;
+        if(!forceTwoSided && (record.y&LUMEN_INSTANCE_NO_CULL)==0 && query.CandidateTriangleFrontFace())continue;
+        if(LumenMinimalRayAnyHitShader(record.x,true))
             query.CommitNonOpaqueTriangleHit();
     }
     return query.CommittedStatus()==COMMITTED_TRIANGLE_HIT;
@@ -64,6 +64,6 @@ void LumenDirectLightingHardwareRayTracingCS(FCardLightLayout layout,uint index)
     uint2 offset=tile.TileCoord*CARD_TILE_SIZE+trace.LightTileCoord;
     FLumenSurfaceCacheData surface=CardReceiver(page,offset);
     FCardLightSample light=SampleCardLight(layout,tile.LightIndex,surface.WorldPosition);
-    bool blocked=CardShadowOccluded(layout,surface,light);
+    bool blocked=CardShadowOccluded(surface,light);
     CompleteCardShadow(layout,trace,blocked);
 }

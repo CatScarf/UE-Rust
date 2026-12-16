@@ -2,18 +2,18 @@ use std::sync::Weak;
 
 pub(super) struct FGeometryKey {
     revision: Weak<()>,
-    primitive: u32,
+    user_data: u32,
+    instance_masks: std::sync::Arc<[u8]>,
     stride: usize,
-    cast_shadow: bool,
 }
 
 impl FGeometryKey {
     /// Compare weak revisions without extending the lifetime of unloaded meshes.
     pub(super) fn matches(&self, geometry: &rhi::FRHIRayTracingGeometry<'_>) -> bool {
-        self.primitive == geometry.primitive
+        self.user_data == geometry.user_data
             && self.stride == geometry.stride
-            && self.cast_shadow == geometry.cast_shadow
             && self.revision.ptr_eq(&geometry.source.revision())
+            && self.instance_masks == geometry.instance_masks
     }
 }
 
@@ -37,12 +37,36 @@ impl FBuildGeometry {
         for source in input {
             result
                 .append(source)
-                .map_err(|e| format!("Ray tracing primitive {}: {e}", source.primitive))?;
+                .map_err(|e| format!("Ray tracing segment {:#x}: {e}", source.user_data))?;
         }
         if result.triangles.is_empty() {
             return Err("Empty acceleration structure".into());
         }
         Ok(result)
+    }
+
+    /// Recover an instance mask without narrowing the source material index.
+    fn triangle_mask(
+        source: &rhi::FRHIRayTracingGeometry<'_>,
+        rows: &[[u8; 16]],
+        row: usize,
+    ) -> Result<u32, String> {
+        if source.stride == 5 {
+            let (words, _) = rows[row + 4].as_chunks::<4>();
+            let owner = u32::from_le_bytes(words[2]);
+            if owner != u32::MAX {
+                let mask = source.instance_masks.get(owner as usize).ok_or_else(|| {
+                    format!("Missing visibility for instance {owner} at row {row}")
+                })?;
+                if *mask > 15 {
+                    return Err(format!(
+                        "Ray instance {owner} has an invalid visibility mask {mask}"
+                    ));
+                }
+                return Ok(u32::from(*mask));
+            }
+        }
+        Ok(7 | (((source.user_data >> 30) & 1) << 3))
     }
 
     /// Walk preorder leaf payloads without interpreting packed normal bits as positions.
@@ -52,13 +76,12 @@ impl FBuildGeometry {
         if !extra.is_empty() || !matches!(stride, 3 | 5) {
             return Err(format!("Invalid triangle stride {stride}"));
         }
-        if rows.len() > 1usize << 31 {
+        if rows.len() > 1 << 28 {
             return Err(format!(
-                "Ray tracing geometry exceeds 31-bit row offsets: {} rows",
+                "Ray tracing row count {} exceeds shader addressing",
                 rows.len()
             ));
         }
-        let flags = u32::from(!source.cast_shadow) << 31;
         let mut row = 0;
         while row < rows.len() {
             let high = rows.get(row + 1).ok_or("Incomplete hierarchy node")?;
@@ -92,17 +115,17 @@ impl FBuildGeometry {
                     self.positions.extend_from_slice(&value.to_le_bytes());
                 }
                 self.triangles
-                    .extend_from_slice(&source.primitive.to_le_bytes());
-                let address = row as u32;
-                self.triangles
-                    .extend_from_slice(&(address | flags).to_le_bytes());
+                    .extend_from_slice(&source.user_data.to_le_bytes());
+                let mask = Self::triangle_mask(source, rows, row)?;
+                let address = row as u32 | (mask << 28);
+                self.triangles.extend_from_slice(&address.to_le_bytes());
                 row += stride;
             }
         }
         self.keys.push(FGeometryKey {
             revision: source.source.revision(),
-            cast_shadow: source.cast_shadow,
-            primitive: source.primitive,
+            user_data: source.user_data,
+            instance_masks: std::sync::Arc::clone(&source.instance_masks),
             stride,
         });
         Ok(())

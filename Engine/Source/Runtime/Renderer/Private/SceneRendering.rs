@@ -37,6 +37,8 @@ pub mod combine_luts;
 mod eye_adaptation;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
+#[path = "Lumen/LumenHardwareRayTracingMaterials.rs"]
+pub mod lumen_hardware_ray_tracing_materials;
 #[path = "Lumen/LumenMeshCards.rs"]
 pub mod lumen_mesh_cards;
 #[path = "Lumen/LumenRadiosity.rs"]
@@ -65,6 +67,8 @@ pub mod post_process_aa;
 pub mod post_process_upscale;
 #[path = "RayTracing/RayTracingInstanceCulling.rs"]
 pub mod ray_tracing_instance_culling;
+#[path = "RayTracing/RayTracingInstanceMask.rs"]
+pub mod ray_tracing_instance_mask;
 #[path = "RayTracing/RayTracingScene.rs"]
 pub mod ray_tracing_scene;
 #[path = "SceneViewState.rs"]
@@ -986,17 +990,47 @@ impl FSceneRenderer {
                 .iter()
                 .any(|(_, _, batch, _)| batch.is_some_and(|s| s.is_transient()));
 
+        let mut previous_masks = None;
         for (primitive, (_, _, batch, cast_shadow)) in draws.into_iter().enumerate() {
             if let Some(section) = batch
                 && !section.is_empty()
             {
                 if inline && !ray_culling.should_cull_batch(section) {
-                    layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
-                        source: section.geometry(),
-                        primitive: primitive as u32,
+                    use lumen_hardware_ray_tracing_materials::FHitGroupRootConstants;
+                    let surface = section.resource();
+                    let blend = surface
+                        .and_then(|m| m.program.as_ref())
+                        .map(|p| p.blend)
+                        .unwrap_or_default();
+                    let binding = FHitGroupRootConstants::from_section(
+                        primitive,
+                        blend,
+                        surface.is_some_and(|m| m.two_sided),
                         cast_shadow,
+                        section.is_transient(),
+                    )
+                    .map_err(|e| format!("Bind ray tracing section {primitive}: {e}"))?;
+                    let id = section.mesh.render_id();
+                    let (_, masks) = previous_masks
+                        .take()
+                        .filter(|(key, _)| *key == id)
+                        .unwrap_or_else(|| {
+                            (
+                                id,
+                                ray_tracing_instance_mask::instance_masks(
+                                    section,
+                                    view.surface_override.is_some(),
+                                    &ray_culling,
+                                ),
+                            )
+                        });
+                    layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
+                        instance_masks: std::sync::Arc::clone(&masks),
+                        source: section.geometry(),
+                        user_data: binding.user_data(),
                         stride: section.layout().1,
                     });
+                    previous_masks = Some((id, masks));
                 }
                 layout
                     .geometry(section.geometry())

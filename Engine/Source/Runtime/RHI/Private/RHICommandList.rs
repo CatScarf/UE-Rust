@@ -12,9 +12,9 @@ pub enum FRHIScenePart<'a> {
 
 pub struct FRHIRayTracingGeometry<'a> {
     pub source: &'a FShaderParameters,
-    pub primitive: u32,
+    pub user_data: u32,
+    pub instance_masks: Arc<[u8]>,
     pub stride: usize,
-    pub cast_shadow: bool,
 }
 
 #[derive(Clone)]

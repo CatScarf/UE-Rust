@@ -399,6 +399,31 @@ impl FStaticMeshInstance {
             .map(|_| index)
     }
 
+    /// Visit each source instance touched by the sorted triangle list exactly once.
+    pub(super) fn visit_card_ranges(
+        &self,
+        indices: Option<&[usize]>,
+        mut visit: impl FnMut(usize),
+    ) {
+        let mut remaining = indices;
+        for (index, source) in self.card_build.iter().enumerate() {
+            if let Some(faces) = remaining {
+                let start = faces.partition_point(|&face| face < source.range.start);
+                let tail = &faces[start..];
+                if tail.is_empty() {
+                    break;
+                }
+                if tail[0] >= source.range.end {
+                    continue;
+                }
+                remaining = Some(&tail[tail.partition_point(|&face| face < source.range.end)..]);
+            }
+            if !source.range.is_empty() {
+                visit(index);
+            }
+        }
+    }
+
     /// Require both triangle endpoints to belong to the same undeformed source.
     pub(super) fn component_trace_bounds(
         &self,

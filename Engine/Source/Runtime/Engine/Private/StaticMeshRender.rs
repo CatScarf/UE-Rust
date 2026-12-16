@@ -161,6 +161,12 @@ impl<'a> FStaticMeshBatch<'a> {
             .map_or_else(|| self.mesh.faces.is_empty(), |s| s.triangles.is_empty())
     }
 
+    /// Retain the original instance boundaries when a section spans multiple components.
+    pub fn visit_card_instances(self, visit: impl FnMut(usize)) {
+        self.mesh
+            .visit_card_ranges(self.section.map(FStaticMeshSection::triangles), visit);
+    }
+
     /// Visit only the source indices assigned to this batch in the original corner order.
     pub fn triangles(self) -> impl ExactSizeIterator<Item = usize> + DoubleEndedIterator + 'a {
         let indices = self.section.map(|s| s.triangles());

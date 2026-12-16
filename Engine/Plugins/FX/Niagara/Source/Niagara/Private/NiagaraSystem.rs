@@ -39,16 +39,24 @@ pub mod mesh_common;
 pub mod neighbor_grid3d;
 #[path = "../Internal/NiagaraAnalytics.rs"]
 pub mod niagara_analytics;
+#[path = "../Classes/NiagaraCollision.rs"]
+pub mod niagara_collision;
 #[path = "../Public/NiagaraDataChannelCommon.rs"]
 pub mod niagara_data_channel_common;
 #[path = "../Public/NiagaraDataChannelPublishRequest.rs"]
 pub mod niagara_data_channel_publish_request;
 #[path = "../Public/NiagaraDataChannelVariable.rs"]
 pub mod niagara_data_channel_variable;
+#[path = "../Classes/NiagaraDataInterfaceCollisionQuery.rs"]
+pub mod niagara_data_interface_collision_query;
 #[path = "../Classes/NiagaraDataInterfaceCurveBase.rs"]
 pub mod niagara_data_interface_curve_base;
+#[path = "../Classes/NiagaraDataInterfaceRenderTarget2D.rs"]
+pub mod niagara_data_interface_render_target_2d;
 #[path = "../Classes/NiagaraDataInterfaceSpline.rs"]
 pub mod niagara_data_interface_spline;
+#[path = "../Classes/NiagaraDataInterfaceTexture.rs"]
+pub mod niagara_data_interface_texture;
 #[path = "../Classes/NiagaraDataInterfaceVector2DCurve.rs"]
 pub mod niagara_data_interface_vector2d_curve;
 #[path = "../Classes/NiagaraDataInterfaceVector4Curve.rs"]
@@ -135,6 +143,11 @@ pub struct UNiagaraSystem {
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
     pub effect_type: Option<niagara_effect_type::UNiagaraEffectType>,
     pub light_renderers: Vec<niagara_light_renderer_properties::UNiagaraLightRendererProperties>,
+    pub collision_queries:
+        Vec<niagara_data_interface_collision_query::UNiagaraDataInterfaceCollisionQuery>,
+    pub texture_interfaces: Vec<niagara_data_interface_texture::UNiagaraDataInterfaceTexture>,
+    pub render_target_2d_interfaces:
+        Vec<niagara_data_interface_render_target_2d::UNiagaraDataInterfaceRenderTarget2D>,
 }
 
 impl Default for UNiagaraSystem {
@@ -146,6 +159,9 @@ impl Default for UNiagaraSystem {
             emitters: Vec::new(),
             effect_type: None,
             light_renderers: Vec::new(),
+            collision_queries: Vec::new(),
+            texture_interfaces: Vec::new(),
+            render_target_2d_interfaces: Vec::new(),
         }
     }
 }
@@ -306,6 +322,9 @@ impl UNiagaraSystem {
             stateless,
             effect_type: None,
             light_renderers: Vec::new(),
+            collision_queries: Vec::new(),
+            texture_interfaces: Vec::new(),
+            render_target_2d_interfaces: Vec::new(),
         })
     }
 }

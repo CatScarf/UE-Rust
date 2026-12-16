@@ -1,4 +1,6 @@
+use crate::bus::FAudioBusKey;
 use signal_processing::float_array_math;
+use signal_processing::multithreaded_patching::FPatchInput;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -411,6 +413,7 @@ pub struct FMixerSubmix {
     parent_submix: Weak<Mutex<FMixerSubmix>>,
     child_submixes: BTreeMap<u32, Weak<Mutex<FMixerSubmix>>>,
     mixer_source_ids: BTreeMap<i32, FSubmixVoiceData>,
+    audio_buses: BTreeMap<FAudioBusKey, FPatchInput>,
     effect_chains: Vec<FSubmixEffectFadeInfo>,
     effect_chain_output_buffer: Vec<f32>,
     submix_chain_mix_buffer: Vec<f32>,
@@ -444,6 +447,7 @@ impl FMixerSubmix {
             parent_submix: Weak::new(),
             child_submixes: BTreeMap::new(),
             mixer_source_ids: BTreeMap::new(),
+            audio_buses: BTreeMap::new(),
             effect_chains: Vec::new(),
             effect_chain_output_buffer: Vec::new(),
             submix_chain_mix_buffer: Vec::new(),
@@ -562,6 +566,16 @@ impl FMixerSubmix {
     /// Remove a source send from this submix.
     pub fn remove_source_by_id(&mut self, source_id: i32) {
         self.mixer_source_ids.remove(&source_id);
+    }
+
+    /// Attach a patch input sending this submix's processed output into an audio bus.
+    pub fn register_audio_bus(&mut self, key: FAudioBusKey, patch_input: FPatchInput) {
+        self.audio_buses.insert(key, patch_input);
+    }
+
+    /// Detach an audio bus patch input from this submix.
+    pub fn unregister_audio_bus(&mut self, key: &FAudioBusKey) {
+        self.audio_buses.remove(key);
     }
 
     /// Add an effect to the current chain, deduplicating by preset identifier.
@@ -749,6 +763,10 @@ impl FMixerSubmix {
             self.input_buffer.fill(0.0);
         }
         self.apply_output_volume();
+        for patch_input in self.audio_buses.values_mut() {
+            let _ =
+                patch_input.push_audio(Some(&self.input_buffer), self.input_buffer.len() as i32);
+        }
         float_array_math::array_mix_in(&self.input_buffer, out_audio_buffer, 1.0);
     }
 

@@ -1,7 +1,11 @@
 use niagara::compiled_data as compiled;
 use niagara::curve::UNiagaraDataInterfaceCurve;
 use niagara::dataset::FNiagaraDataSet;
+use niagara::niagara_collision as col;
+use niagara::niagara_data_interface_collision_query as cq_di;
+use niagara::niagara_data_interface_render_target_2d as rt2d_di;
 use niagara::niagara_data_interface_spline as spline_mod;
+use niagara::niagara_data_interface_texture as tex_di;
 use niagara::niagara_data_interface_vector_curve::FCurveKey;
 use niagara::niagara_data_interface_vector4_curve::UNiagaraDataInterfaceVector4Curve;
 use niagara::niagara_effect_type as effect_type;
@@ -14,18 +18,20 @@ use ue_core::transform::{FQuat, FTransform};
 
 const KEEP_ALL: u32 = 0x8000_0000;
 
-/// Execute a 1-float-input, `num_outputs`-float-output external function via real VectorVM bytecode.
-fn run_ext_fn_1_to_k(
-    in0: &[f32],
+/// Execute a multi-input, multi-output external function with raw 32-bit words via VectorVM bytecode.
+fn run_ext_fn_words(
+    instances: usize,
+    input_cols: &[Vec<u32>],
     num_outputs: usize,
     ext_fn: vm::FVMExternalFunction,
-) -> Result<Vec<Vec<f32>>, String> {
-    let instances = in0.len();
-    let num_temps = num_outputs;
+    user_ptrs: &[vm::FVMUserPtr],
+) -> Result<Vec<Vec<u32>>, String> {
+    let num_inputs = input_cols.len();
+    let num_temps = num_outputs.max(1);
     let constants = vec![KEEP_ALL];
     let keep_reg = num_temps as u16;
-    let input_reg = (num_temps + constants.len()) as u16;
-    let output_base = (input_reg as usize) + 2;
+    let input_base = (num_temps + constants.len()) as u16;
+    let output_base = (input_base as usize) + num_inputs * 2;
 
     let mut bytecode = Vec::new();
     bytecode.push(vm::EVectorVMOp::acquireindex as u8);
@@ -33,7 +39,9 @@ fn run_ext_fn_1_to_k(
     bytecode.push(0);
     bytecode.push(vm::EVectorVMOp::external_func_call as u8);
     bytecode.extend_from_slice(&0u16.to_le_bytes());
-    bytecode.extend_from_slice(&input_reg.to_le_bytes());
+    for in_idx in 0..num_inputs {
+        bytecode.extend_from_slice(&(input_base + in_idx as u16).to_le_bytes());
+    }
     for out_idx in 0..num_outputs {
         bytecode.extend_from_slice(&(out_idx as u16).to_le_bytes());
     }
@@ -47,29 +55,43 @@ fn run_ext_fn_1_to_k(
     bytecode.push(vm::EVectorVMOp::done as u8);
     bytecode.extend_from_slice(&[0u8; 8]);
 
+    let input_data_set_offsets = if num_inputs > 0 {
+        vec![
+            0,
+            num_inputs as u16,
+            num_inputs as u16,
+            num_inputs as u16,
+            num_inputs as u16,
+            num_inputs as u16,
+            num_inputs as u16,
+            0,
+        ]
+    } else {
+        Vec::new()
+    };
     let program = vm::optimized_program::FVectorVMOptimizedProgram {
         bytecode,
         const_remap: vec![0],
-        input_remap_table: vec![0],
-        input_data_set_offsets: vec![0, 1, 1, 1, 1, 1, 1, 0],
+        input_remap_table: (0..num_inputs as u16).collect(),
+        input_data_set_offsets,
         output_remap_data_set_idx: vec![0; num_outputs],
         output_remap_data_type: vec![0; num_outputs],
         output_remap_dst: (0..num_outputs as u16).collect(),
-        ext_fn_num_inputs: vec![1],
+        ext_fn_num_inputs: vec![num_inputs as i32],
         ext_fn_num_outputs: vec![num_outputs as i32],
         max_output_data_set: 1,
         num_consts_alloced: 1,
         num_temp_registers: num_temps as u32,
         num_no_advance_inputs: 0,
         num_output_instructions: num_outputs as u16,
-        max_ext_fn_registers: (1 + num_outputs) as u32,
+        max_ext_fn_registers: (num_inputs + num_outputs) as u32,
         num_dummy_regs_req: 0,
         max_ext_fn_used: 0,
         flags: 1,
     };
     let ext_table = [vm::types::FVectorVMExtFunctionData {
         function: None,
-        num_inputs: 1,
+        num_inputs: num_inputs as i32,
         num_outputs: num_outputs as i32,
     }];
     let context = vm::bridge::freeze_optimized_program(&program, &ext_table, 0)?;
@@ -79,27 +101,31 @@ fn run_ext_fn_1_to_k(
     )?;
 
     let padded = ((instances + 3) & !3) + 8;
-    let mut in_col = vec![0u32; padded];
-    for (dst, src) in in_col.iter_mut().zip(in0.iter()) {
-        *dst = src.to_bits();
-    }
+    let in_cols: Vec<Vec<u32>> = input_cols
+        .iter()
+        .map(|src| {
+            let mut col = vec![0u32; padded];
+            let count = src.len().min(padded);
+            col[..count].copy_from_slice(&src[..count]);
+            col
+        })
+        .collect();
     let out_cols = vec![vec![0u32; padded]; num_outputs];
     let mut data_sets = vec![vm::FDataSetMeta::new(
-        vec![in_col],
+        in_cols,
         out_cols,
-        [0, 1, 1],
+        [0, num_inputs as u32, num_inputs as u32],
         [0, num_outputs as u32, num_outputs as u32],
     )];
     let const_table = [vm::FVectorVMConstantTable { data: constants }];
     let ext_functions = [ext_fn];
-    let empty_ptrs: [vm::FVMUserPtr; 0] = [];
     {
         let mut exec_ctx = vm::types::FVectorVMExecContext {
             internal: vm::types::FVectorVMExecInternal::default(),
             vvm_state: &mut state,
             data_sets: &mut data_sets,
             ext_function_table: &ext_functions,
-            user_ptr_table: &empty_ptrs,
+            user_ptr_table: user_ptrs,
             num_instances: instances as i32,
             constant_tables: &const_table,
         };
@@ -109,13 +135,21 @@ fn run_ext_fn_1_to_k(
     Ok(data_sets[0]
         .output_registers
         .iter()
-        .map(|col| {
-            col[..instances]
-                .iter()
-                .copied()
-                .map(f32::from_bits)
-                .collect()
-        })
+        .map(|col| col[..instances].to_vec())
+        .collect())
+}
+
+/// Execute a 1-float-input, `num_outputs`-float-output external function via real VectorVM bytecode.
+fn run_ext_fn_1_to_k(
+    in0: &[f32],
+    num_outputs: usize,
+    ext_fn: vm::FVMExternalFunction,
+) -> Result<Vec<Vec<f32>>, String> {
+    let words: Vec<u32> = in0.iter().map(|v| v.to_bits()).collect();
+    let raw = run_ext_fn_words(in0.len(), &[words], num_outputs, ext_fn, &[])?;
+    Ok(raw
+        .into_iter()
+        .map(|col| col.into_iter().map(f32::from_bits).collect())
         .collect())
 }
 
@@ -560,6 +594,148 @@ fn verify_system_simulation() -> Result<(), String> {
     Ok(())
 }
 
+/// Exercise sync/async CPU collision queries both directly and through live VectorVM execution.
+fn verify_collision_query_vm() -> Result<(), String> {
+    let world = Arc::new(col::FNiagaraSceneCollisionWorld {
+        boxes: vec![col::FNiagaraCollisionBox {
+            min: [-50.0, -50.0, 0.0],
+            max: [50.0, 50.0, 10.0],
+            channel_mask: 1,
+            friction: 0.75,
+            restitution: 0.25,
+            physical_material_idx: 3,
+        }],
+    });
+    let di = cq_di::UNiagaraDataInterfaceCollisionQuery::new();
+    let per_inst = di.init_per_instance_data(42, [0.0; 3], Some(world.clone()));
+    let user_ptr = cq_di::make_collision_query_user_ptr(per_inst);
+    let sync_fn = cq_di::UNiagaraDataInterfaceCollisionQuery::get_vm_external_function(
+        cq_di::UNiagaraDataInterfaceCollisionQuery::SYNC_TRACE_NAME,
+        0,
+    )
+    .ok_or("Missing sync collision VM fn")?;
+    let inputs = vec![
+        vec![0.0f32.to_bits(), 100.0f32.to_bits()],
+        vec![0.0f32.to_bits(); 2],
+        vec![50.0f32.to_bits(); 2],
+        vec![0.0f32.to_bits(), 100.0f32.to_bits()],
+        vec![0.0f32.to_bits(); 2],
+        vec![(-10.0f32).to_bits(); 2],
+        vec![0; 2],
+        vec![0; 2],
+        vec![0; 2],
+    ];
+    let out = run_ext_fn_words(2, &inputs, 11, sync_fn, std::slice::from_ref(&user_ptr))?;
+    assert_eq!(out[0][0], u32::MAX);
+    assert_eq!(out[0][1], 0);
+    assert!((f32::from_bits(out[4][0]) - 10.0).abs() < 1.0e-4);
+    assert!((f32::from_bits(out[7][0]) - 1.0).abs() < 1.0e-4);
+    assert!((f32::from_bits(out[8][0]) - 0.75).abs() < 1.0e-5);
+    assert_eq!(out[10][0], 3);
+
+    let async_fn = cq_di::UNiagaraDataInterfaceCollisionQuery::get_vm_external_function(
+        cq_di::UNiagaraDataInterfaceCollisionQuery::ASYNC_TRACE_NAME,
+        0,
+    )
+    .ok_or("Missing async collision VM fn")?;
+    let mut async_in = vec![vec![0; 1]];
+    async_in.extend(inputs.iter().map(|c| vec![c[0]]));
+    let out0 = run_ext_fn_words(
+        1,
+        &async_in,
+        12,
+        async_fn.clone(),
+        std::slice::from_ref(&user_ptr),
+    )?;
+    assert_eq!(out0[1][0], 0);
+    assert!(out0[0][0] > 0);
+    {
+        let mut guard = user_ptr.lock().unwrap_or_else(|p| p.into_inner());
+        let data = guard
+            .downcast_mut::<cq_di::FCQDIPerInstanceData>()
+            .ok_or("Downcast CQ instance data")?;
+        di.per_instance_tick_post_simulate(data, 0.016);
+        di.per_instance_tick(data, 0.016);
+    }
+    async_in[0][0] = out0[0][0];
+    let out1 = run_ext_fn_words(1, &async_in, 12, async_fn, std::slice::from_ref(&user_ptr))?;
+    assert_eq!(out1[1][0], u32::MAX);
+    assert!((f32::from_bits(out1[5][0]) - 10.0).abs() < 1.0e-4);
+    Ok(())
+}
+
+/// Exercise `UNiagaraDataInterfaceTexture` & `UNiagaraDataInterfaceRenderTarget2D` in VM and `FNiagaraSystemInstance`.
+fn verify_texture_and_rt2d_vm() -> Result<(), String> {
+    let mut tex = tex_di::FNiagaraTextureResource::new(2, 2, [0.0; 4]);
+    tex.mip_levels[0] = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ];
+    let mut tex_di_obj = tex_di::UNiagaraDataInterfaceTexture::new();
+    tex_di_obj.set_texture(Some(Arc::new(tex)));
+    let tex_ptr = tex_di::make_texture_user_ptr(tex_di_obj.init_per_instance_data());
+    let sample_fn = tex_di::UNiagaraDataInterfaceTexture::get_vm_external_function(
+        tex_di::UNiagaraDataInterfaceTexture::SAMPLE_TEXTURE_2D_NAME,
+        0,
+    )
+    .ok_or("Missing SampleTexture2D VM fn")?;
+    let tex_out = run_ext_fn_words(
+        1,
+        &[
+            vec![0.5f32.to_bits()],
+            vec![0.5f32.to_bits()],
+            vec![0.0f32.to_bits()],
+        ],
+        4,
+        sample_fn,
+        std::slice::from_ref(&tex_ptr),
+    )?;
+    assert!((f32::from_bits(tex_out[0][0]) - 0.5).abs() < 1.0e-4);
+    assert!((f32::from_bits(tex_out[1][0]) - 0.5).abs() < 1.0e-4);
+
+    let mut rt_di = rt2d_di::UNiagaraDataInterfaceRenderTarget2D::new();
+    rt_di.mip_map_generation = rt2d_di::ENiagaraMipMapGeneration::PostSimulate;
+    let rt_ptr = rt2d_di::make_render_target_2d_user_ptr(rt_di.init_per_instance_data()?);
+    let set_sz = rt2d_di::UNiagaraDataInterfaceRenderTarget2D::get_vm_external_function(
+        rt2d_di::UNiagaraDataInterfaceRenderTarget2D::SET_SIZE_NAME,
+        0,
+        1.0,
+    )
+    .ok_or("Missing SetRenderTargetSize")?;
+    let set_out = run_ext_fn_words(
+        1,
+        &[vec![8], vec![4], vec![u32::MAX]],
+        1,
+        set_sz,
+        std::slice::from_ref(&rt_ptr),
+    )?;
+    assert_eq!(set_out[0][0], u32::MAX);
+    let get_mips = rt2d_di::UNiagaraDataInterfaceRenderTarget2D::get_vm_external_function(
+        rt2d_di::UNiagaraDataInterfaceRenderTarget2D::GET_NUM_MIP_LEVELS_NAME,
+        0,
+        1.0,
+    )
+    .ok_or("Missing GetNumMipLevels")?;
+    let mips_out = run_ext_fn_words(1, &[], 1, get_mips, std::slice::from_ref(&rt_ptr))?;
+    assert_eq!(mips_out[0][0], 4);
+
+    let mut sys = niagara::UNiagaraSystem::empty();
+    sys.collision_queries
+        .push(cq_di::UNiagaraDataInterfaceCollisionQuery::new());
+    sys.texture_interfaces.push(tex_di_obj);
+    sys.render_target_2d_interfaces.push(rt_di);
+    let mut inst =
+        niagara::FNiagaraSystemInstance::new(Arc::new(sys), FTransform::identity(), true, false);
+    assert!(inst.tick(0.016));
+    assert_eq!(inst.collision_query_data().len(), 1);
+    assert_eq!(inst.texture_data()[0].current_texture_size, [2, 2]);
+    assert_eq!(inst.render_target_2d_data()[0].size, [256, 256]);
+    assert!(inst.render_target_2d_data()[0].b_managed_texture);
+    Ok(())
+}
+
 /// Run all Niagara curve, spline, scalability, light renderer, and system simulation unit tests.
 pub fn run() -> Result<(), String> {
     verify_curves()?;
@@ -567,5 +743,7 @@ pub fn run() -> Result<(), String> {
     verify_effect_type();
     verify_lights();
     verify_system_simulation()?;
+    verify_collision_query_vm()?;
+    verify_texture_and_rt2d_vm()?;
     Ok(())
 }

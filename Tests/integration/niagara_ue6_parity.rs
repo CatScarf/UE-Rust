@@ -1,7 +1,11 @@
 use crate::integration::sim_oracle;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
 use niagara::curve::UNiagaraDataInterfaceCurve;
+use niagara::niagara_collision as col;
+use niagara::niagara_data_interface_collision_query as cq_di;
+use niagara::niagara_data_interface_render_target_2d as rt2d_di;
 use niagara::niagara_data_interface_spline as spline_mod;
+use niagara::niagara_data_interface_texture as tex_di;
 use niagara::niagara_data_interface_vector_curve::FCurveKey;
 use niagara::niagara_data_interface_vector4_curve::UNiagaraDataInterfaceVector4Curve;
 use niagara::niagara_effect_type as effect_type;
@@ -229,10 +233,98 @@ fn effect_type_and_lights_parity() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify CollisionQuery double-buffering/LWC, Texture mip sizing, and RenderTarget2D UAV remap parity.
+fn collision_texture_and_rt_parity() -> Result<(), String> {
+    let world = Arc::new(col::FNiagaraSceneCollisionWorld {
+        boxes: vec![col::FNiagaraCollisionBox {
+            min: [990.0, -10.0, 0.0],
+            max: [1010.0, 10.0, 5.0],
+            channel_mask: 0,
+            friction: 0.4,
+            restitution: 0.6,
+            physical_material_idx: 2,
+        }],
+    });
+    let di = cq_di::UNiagaraDataInterfaceCollisionQuery::new();
+    let mut inst = di.init_per_instance_data(1, [1000.0, 0.0, 0.0], Some(world));
+    assert_eq!(
+        inst.collision_batch
+            .submit_query([0.0; 3], [0.0; 3], 0, false),
+        -1
+    );
+    let (ok, hit) = cq_di::UNiagaraDataInterfaceCollisionQuery::perform_query_sync_cpu(
+        &inst,
+        [0.0, 0.0, 20.0],
+        [0.0, 0.0, -5.0],
+        0,
+        false,
+        false,
+    );
+    assert!(ok);
+    let sim_hit = inst.convert_world_pos_to_sim(hit.collision_pos);
+    assert!(sim_hit[0].abs() < 1.0e-5 && (sim_hit[2] - 5.0).abs() < 1.0e-5);
+
+    inst.collision_batch.init(2, None);
+    let tid = inst
+        .collision_batch
+        .submit_query([0.0, 0.0, 20.0], [0.0, 0.0, -5.0], 0, false);
+    assert_eq!(tid, 0);
+    assert_eq!(inst.collision_batch.get_write_buffer_idx(), 0);
+    di.per_instance_tick_post_simulate(&mut inst, 0.016);
+    assert_eq!(inst.collision_batch.get_write_buffer_idx(), 1);
+    assert_eq!(inst.collision_batch.get_read_buffer_idx(), 0);
+
+    let mut tex = tex_di::FNiagaraTextureResource::new(8, 4, [0.25, 0.5, 0.75, 1.0]);
+    tex.mip_levels.push(vec![[0.5; 4]; 4 * 2]);
+    let mut tex_di_obj = tex_di::UNiagaraDataInterfaceTexture::new();
+    tex_di_obj.set_texture(Some(Arc::new(tex)));
+    let mut tex_inst = tex_di_obj.init_per_instance_data();
+    assert_eq!(
+        tex_di::UNiagaraDataInterfaceTexture::get_texture_dimensions(&tex_inst, 2),
+        [2.0, 1.0]
+    );
+    assert_eq!(
+        tex_di::UNiagaraDataInterfaceTexture::get_num_mip_levels(&tex_inst),
+        2
+    );
+    let rt_snap = tex_di_obj.per_instance_tick(&mut tex_inst, None);
+    assert!(rt_snap.has_valid_resource && rt_snap.texture_size == [8, 4]);
+
+    assert_eq!(
+        rt2d_di::get_render_target_format(
+            true,
+            rt2d_di::ETextureRenderTargetFormat::RGBA8,
+            rt2d_di::ETextureRenderTargetFormat::RGBA16f,
+        ),
+        Some(rt2d_di::ETextureRenderTargetFormat::RGBA16f)
+    );
+    let mut rt_di = rt2d_di::UNiagaraDataInterfaceRenderTarget2D::new();
+    rt_di.size = [4, 4];
+    rt_di.mip_map_generation = rt2d_di::ENiagaraMipMapGeneration::PostSimulate;
+    let mut rt_inst = rt_di.init_per_instance_data()?;
+    rt_inst.set_render_target_value(true, 0, 0, [1.0, 0.0, 0.0, 1.0]);
+    rt_inst.set_render_target_value(true, 1, 0, [0.0, 1.0, 0.0, 1.0]);
+    di_tick_rt(&rt_di, &mut rt_inst);
+    assert_eq!(
+        rt_inst.load_render_target_value(0, 0, 1),
+        [0.25, 0.25, 0.0, 0.5]
+    );
+    Ok(())
+}
+
+/// Helper invoking post-simulate render target mip rebuild.
+fn di_tick_rt(
+    rt_di: &rt2d_di::UNiagaraDataInterfaceRenderTarget2D,
+    rt_inst: &mut rt2d_di::FRenderTarget2DRWInstanceData,
+) {
+    rt_di.per_instance_tick_post_simulate(rt_inst);
+}
+
 /// Compare Niagara white-box state with the optional UE6 oracle snapshot.
 pub fn run() -> Result<(), String> {
     sim_oracle::check_entries("niagara_whitebox.txt", &whitebox_entries())?;
     curve_and_spline_ue6_parity()?;
     effect_type_and_lights_parity()?;
+    collision_texture_and_rt_parity()?;
     Ok(())
 }

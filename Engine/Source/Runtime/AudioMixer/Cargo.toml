@@ -12,7 +12,9 @@ test = false
 doctest = false
 
 [dependencies]
+hashbrown.workspace = true
 signal-processing = { path = "../SignalProcessing" }
+smallvec.workspace = true
 ue-engine = { path = "../Engine" }
 
 [lints]

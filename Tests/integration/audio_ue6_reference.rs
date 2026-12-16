@@ -1,10 +1,24 @@
+use audio_mixer::FPlaybackParameters;
+use audio_mixer::bus::{FAudioBusKey, FSendFilterSettings};
+use audio_mixer::mixer_device::{ERequiredSubmixes, FMixerDevice};
+use audio_mixer::source_output_buffer::{
+    FMixerSourceSubmixOutputBuffer, FMixerSourceSubmixOutputBufferSettings, FSpatializationParams,
+    convert_cartesian_to_spherical,
+};
+use audio_mixer::submix::{
+    EMixerSourceSubmixSendStage, FAudioEQEffect, FAudioEffectParameters, FAudioReverbEffect,
+};
 use signal_processing::audio_fft::get_power_spectrum_scaling;
+use signal_processing::buffer_vector_operations;
 use signal_processing::convolution_algorithm::{FConvolutionFactory, FConvolutionSettings};
 use signal_processing::delay::FDelay;
 use signal_processing::delay_stereo::{EStereoDelayMode, FDelayStereo};
 use signal_processing::fft_algorithm::{EFFTScaling, FFFTFactory, FFFTSettings};
 use signal_processing::filter::EBiquadFilter;
+use signal_processing::float_array_math;
 use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
+use std::sync::Arc;
+use ue_engine::sound_wave::USoundWave;
 
 /// Check one value with an explicit tolerance and descriptive label.
 fn check(label: &str, actual: f32, expected: f32, tolerance: f32) -> Result<(), String> {
@@ -444,6 +458,142 @@ fn fft_convolution_reference() -> Result<(), String> {
     }
     Ok(())
 }
+/// Verify UE6 Cartesian-to-spherical transform, 2xN matrix ramping, filter mix, and submix chain parity.
+fn mixer_architecture_reference() -> Result<(), String> {
+    let (az, el, rad) = convert_cartesian_to_spherical([0.0, 0.0, -1.0]);
+    check("spherical[0,0,-1] elevation", el, 0.0, 1.0e-5)?;
+    check(
+        "spherical[0,0,-1] azimuth",
+        az,
+        std::f32::consts::FRAC_PI_2,
+        1.0e-5,
+    )?;
+    check("spherical[0,0,-1] radius", rad, 1.0, 1.0e-5)?;
+    let (_, _, r_3412) = convert_cartesian_to_spherical([3.0, 4.0, 12.0]);
+    check("spherical[3,4,12] radius", r_3412, 13.0, 1.0e-5)?;
+
+    let src = [1.0f32, 0.5, 0.25, -0.5, 0.5, 0.25];
+    let mut dst_const = [0.0f32; 6];
+    buffer_vector_operations::mix_2channels_to_2channels_fast(
+        &src,
+        &mut dst_const,
+        &[0.5, 0.25, 0.75, -0.5],
+    );
+    check("2x2 cross L0", dst_const[0], 0.875, 1.0e-6)?;
+    check("2x2 cross R0", dst_const[1], 0.0, 1.0e-6)?;
+
+    let mut dst_ramp = [0.0f32; 6];
+    buffer_vector_operations::mix_2channels_to_2channels_fast_ramped(
+        &src,
+        &mut dst_ramp,
+        &[1.0, 0.0, 0.0, 1.0],
+        &[0.0, 1.0, 1.0, 0.0],
+    );
+    check("2x2 ramp frame0 L", dst_ramp[0], 1.0, 1.0e-6)?;
+    check("2x2 ramp frame1 L", dst_ramp[2], 0.5 * (0.25 - 0.5), 1.0e-6)?;
+    check("2x2 ramp frame2 R", dst_ramp[5], 0.5, 1.0e-6)?;
+
+    let mut lpf_a = FInterpolatedLPF::new();
+    let mut hpf_a = FInterpolatedHPF::new();
+    lpf_a.init(48000.0, 2);
+    hpf_a.init(48000.0, 2);
+    let mut lpf_b = FInterpolatedLPF::new();
+    let mut hpf_b = FInterpolatedHPF::new();
+    lpf_b.init(48000.0, 2);
+    hpf_b.init(48000.0, 2);
+    let mut out_a = vec![0.0f32; 6];
+    let mut scratch = vec![0.0f32; 6];
+    float_array_math::array_filter_and_mix_in(
+        &src,
+        &mut out_a,
+        0.5,
+        2,
+        true,
+        1200.0,
+        true,
+        200.0,
+        &mut lpf_a,
+        &mut hpf_a,
+        &mut scratch,
+    );
+    let mut ref_buf = src.to_vec();
+    lpf_b.start_frequency_interpolation(1200.0, 3);
+    lpf_b.process_buffer_in_place(&mut ref_buf, 6);
+    lpf_b.stop_frequency_interpolation();
+    hpf_b.start_frequency_interpolation(200.0, 3);
+    hpf_b.process_buffer_in_place(&mut ref_buf, 6);
+    hpf_b.stop_frequency_interpolation();
+    let mut out_b = vec![0.0f32; 6];
+    float_array_math::array_mix_in(&ref_buf, &mut out_b, 0.5);
+    for (i, (&a, &b)) in out_a.iter().zip(out_b.iter()).enumerate() {
+        check(&format!("array_filter_and_mix_in[{i}]"), a, b, 1.0e-6)?;
+    }
+
+    let mut device = FMixerDevice::new(48000, 2, 16).map_err(|e| format!("Device init: {e}"))?;
+    device.initialize_hardware();
+    let [main_id, _, reverb_id, eq_id] = device.init_required_submixes()?;
+    device
+        .source_manager
+        .get_effects_manager()
+        .set_reverb_effect_parameters(&FAudioEffectParameters::Reverb(
+            FAudioReverbEffect::default(),
+        ))?;
+    let eq_params = FAudioEQEffect {
+        gain: [0.25, 1.0, 1.0, 1.0],
+        ..Default::default()
+    };
+    device
+        .source_manager
+        .get_effects_manager()
+        .set_eq_effect_parameters(&FAudioEffectParameters::Eq(eq_params))?;
+    let mut bytes = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+    bytes.extend(48000_u32.to_le_bytes());
+    bytes.extend(192000_u32.to_le_bytes());
+    bytes.extend(b"\x04\0\x10\0data\x08\0\0\0");
+    for value in [16384_i16, 16384, 16384, 16384] {
+        bytes.extend(value.to_le_bytes());
+    }
+    let wave = Arc::new(USoundWave::from_wave(&bytes).map_err(|e| format!("Wave: {e}"))?);
+    let sid = device
+        .source_manager
+        .play(
+            wave,
+            FPlaybackParameters {
+                looping: Some(true),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("Play: {e}"))?;
+    device.source_manager.set_submix_send(
+        sid,
+        main_id,
+        0.0,
+        EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+    )?;
+    device.source_manager.set_submix_send(
+        sid,
+        eq_id,
+        1.0,
+        EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+    )?;
+    device.source_manager.set_submix_send(
+        sid,
+        reverb_id,
+        0.25,
+        EMixerSourceSubmixSendStage::PostDistanceAttenuation,
+    )?;
+    let _ = device.get_required_submix_id(ERequiredSubmixes::Reverb);
+    let _ = FAudioBusKey::default();
+    let _ = FSendFilterSettings::default();
+    let _ = FMixerSourceSubmixOutputBufferSettings::default();
+    let _ = FSpatializationParams::default();
+    let _ = FMixerSourceSubmixOutputBuffer::new(2, 2, 4);
+    let mut stream_out = vec![0.0f32; 32];
+    assert!(device.on_process_audio_stream(&mut stream_out));
+    assert!(stream_out.iter().any(|v| v.abs() > 0.05));
+    Ok(())
+}
+
 /// Run all ported UE6 SignalProcessing reference checks.
 pub fn run() -> Result<(), String> {
     delay_reference().map_err(|e| format!("UE6 delay reference: {e}"))?;
@@ -451,5 +601,6 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("UE6 interpolated one-pole reference: {e}"))?;
     stereo_delay_reference().map_err(|e| format!("UE6 stereo delay reference: {e}"))?;
     fft_convolution_reference().map_err(|e| format!("UE6 FFT convolution reference: {e}"))?;
+    mixer_architecture_reference().map_err(|e| format!("UE6 mixer architecture reference: {e}"))?;
     Ok(())
 }

@@ -1,6 +1,11 @@
 use crate::FMixerSourceManager;
+use crate::audio_bus_subsystem::UAudioBusSubsystem;
+use crate::bus::FAudioBusKey;
 use crate::channel_maps::EMonoChannelUpmixMethod;
-use crate::submix::FMixerSubmix;
+use crate::submix::{FMixerSubmix, FSoundEffectSubmixPtr};
+use crate::submix_effect_eq::FSubmixEffectSubmixEQ;
+use crate::submix_effect_reverb::FSubmixEffectReverb;
+use signal_processing::multithreaded_patching::{FPatchOutput, FPatchOutputStrongPtr};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -104,6 +109,8 @@ pub struct FMixerDevice {
     pub audio_thread_timing: FAudioThreadTimingData,
     pub audio_clock_timing: FAudioClockTimingData,
     pub submixes: FSubmixMap,
+    pub bus_subsystem: UAudioBusSubsystem,
+    required_submix_ids: [Option<u32>; 4],
     pub b_initialized: bool,
     pub master_fade_volume: f32,
     pub mono_channel_upmix_method: EMonoChannelUpmixMethod,
@@ -133,10 +140,121 @@ impl FMixerDevice {
             audio_thread_timing: FAudioThreadTimingData::default(),
             audio_clock_timing: FAudioClockTimingData::default(),
             submixes: FSubmixMap::default(),
+            bus_subsystem: UAudioBusSubsystem::new(),
+            required_submix_ids: [None; 4],
             b_initialized: false,
             master_fade_volume: 1.0,
             mono_channel_upmix_method: EMonoChannelUpmixMethod::EqualPower,
         })
+    }
+
+    /// Initialize UE required Main, BaseDefault, Reverb, and Eq submixes and wire effect control.
+    pub fn init_required_submixes(&mut self) -> Result<[u32; 4], String> {
+        let main_id = self.source_manager.get_master_submix_id();
+        let base_default_id = self.source_manager.add_submix("BaseDefault")?;
+        let reverb_id = self.source_manager.add_submix("Reverb")?;
+        let eq_id = self.source_manager.add_submix("Eq")?;
+
+        let mut reverb = FSubmixEffectReverb::new();
+        reverb.init(self.sample_rate);
+        let reverb_ptr: FSoundEffectSubmixPtr = Arc::new(Mutex::new(reverb));
+        if let Some(reverb_submix) = self.source_manager.get_submix(reverb_id) {
+            reverb_submix
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .add_sound_effect_submix(reverb_ptr);
+            self.source_manager
+                .get_effects_manager()
+                .set_master_reverb_submix(Some(Arc::clone(&reverb_submix)));
+            self.submixes.add(reverb_id, reverb_submix);
+        }
+
+        let mut eq = FSubmixEffectSubmixEQ::new();
+        eq.init(self.sample_rate);
+        let eq_ptr: FSoundEffectSubmixPtr = Arc::new(Mutex::new(eq));
+        if let Some(eq_submix) = self.source_manager.get_submix(eq_id) {
+            eq_submix
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .add_sound_effect_submix(eq_ptr);
+            self.source_manager
+                .get_effects_manager()
+                .set_master_eq_submix(Some(Arc::clone(&eq_submix)));
+            self.submixes.add(eq_id, eq_submix);
+        }
+
+        self.source_manager
+            .set_submix_parent(base_default_id, main_id)?;
+        self.source_manager.set_submix_parent(reverb_id, main_id)?;
+        self.source_manager.set_submix_parent(eq_id, main_id)?;
+        if let Some(main_submix) = self.source_manager.get_submix(main_id) {
+            self.submixes.add(main_id, main_submix);
+        }
+        if let Some(base_submix) = self.source_manager.get_submix(base_default_id) {
+            self.submixes.add(base_default_id, base_submix);
+        }
+        self.required_submix_ids = [
+            Some(main_id),
+            Some(base_default_id),
+            Some(reverb_id),
+            Some(eq_id),
+        ];
+        Ok([main_id, base_default_id, reverb_id, eq_id])
+    }
+
+    /// Return the submix identifier initialized for one required submix slot.
+    pub fn get_required_submix_id(&self, slot: ERequiredSubmixes) -> Option<u32> {
+        let index = match slot {
+            ERequiredSubmixes::Main => 0,
+            ERequiredSubmixes::BaseDefault => 1,
+            ERequiredSubmixes::Reverb => 2,
+            ERequiredSubmixes::Eq => 3,
+            ERequiredSubmixes::Count => return None,
+        };
+        self.required_submix_ids[index]
+    }
+
+    /// Allocate a patch output endpoint sized for the mixer's block geometry.
+    pub fn make_patch(&self, frames: usize, channels: usize, gain: f32) -> FPatchOutputStrongPtr {
+        let capacity = (frames * channels * 2).max(1) as i32;
+        Arc::new(FPatchOutput::new(capacity, gain))
+    }
+
+    /// Register a submix output tap onto an audio bus via the audio bus subsystem.
+    pub fn register_audio_bus_to_submix(
+        &mut self,
+        submix_id: u32,
+        bus_key: FAudioBusKey,
+        bus_channels: usize,
+    ) -> Result<(), String> {
+        let submix = self
+            .source_manager
+            .get_submix(submix_id)
+            .ok_or_else(|| format!("Missing submix {submix_id}"))?;
+        self.bus_subsystem.register_audio_bus_to_submix(
+            &submix,
+            bus_key,
+            self.num_output_frames,
+            bus_channels,
+        );
+        self.bus_subsystem
+            .flush_pending_actions(&mut self.source_manager);
+        Ok(())
+    }
+
+    /// Detach a submix output tap from an audio bus via the audio bus subsystem.
+    pub fn unregister_audio_bus_from_submix(
+        &mut self,
+        submix_id: u32,
+        bus_key: FAudioBusKey,
+    ) -> Result<(), String> {
+        let submix = self
+            .source_manager
+            .get_submix(submix_id)
+            .ok_or_else(|| format!("Missing submix {submix_id}"))?;
+        self.bus_subsystem
+            .unregister_audio_bus_from_submix(&submix, bus_key);
+        Ok(())
     }
 
     /// Initialize the CPU render path.
@@ -197,6 +315,8 @@ impl FMixerDevice {
         if frames == 0 {
             return true;
         }
+        self.bus_subsystem
+            .flush_pending_actions(&mut self.source_manager);
         let mut scratch = vec![[0.0f32; 2]; frames];
         let mixed = self.source_manager.mix(&mut scratch).min(frames);
         output.fill(0.0);

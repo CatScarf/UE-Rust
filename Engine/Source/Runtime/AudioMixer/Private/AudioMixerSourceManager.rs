@@ -3,6 +3,10 @@ use std::sync::{Arc, Mutex};
 use ue_engine::sound_wave::USoundWave;
 
 use signal_processing as resampler;
+use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
+use signal_processing::multithreaded_patching::{FPatchInput, FPatchOutputStrongPtr};
+#[path = "AudioBusSubsystem.rs"]
+pub mod audio_bus_subsystem;
 #[path = "../Classes/Generators/AudioGenerator.rs"]
 pub mod audio_generator;
 #[path = "Quartz/AudioMixerClock.rs"]
@@ -27,6 +31,8 @@ pub mod loudness_block_meter;
 pub mod mixer_device;
 #[path = "Quartz/QuartzClockHandleErrors.rs"]
 pub mod quartz_clock_handle_errors;
+#[path = "AudioRenderScheduler.rs"]
+pub mod render_scheduler;
 #[path = "IAudioMixerRenderStep.rs"]
 pub mod render_step;
 #[path = "SoundFileIO/SoundFile.rs"]
@@ -39,6 +45,8 @@ mod source;
 pub mod source_buffer;
 #[path = "AudioMixerSourceDecode.rs"]
 pub mod source_decode;
+#[path = "AudioMixerSourceOutputBuffer.rs"]
+pub mod source_output_buffer;
 #[path = "AudioMixerSourceVoice.rs"]
 pub mod source_voice;
 #[path = "AudioMixerSubmix.rs"]
@@ -84,16 +92,39 @@ impl Default for FPlaybackParameters {
     }
 }
 
+struct FSubmixSendFilterState {
+    settings: bus::FSendFilterSettings,
+    lpf: FInterpolatedLPF,
+    hpf: FInterpolatedHPF,
+}
+
+impl FSubmixSendFilterState {
+    /// Allocate and initialize per-send filters at the mixer sample rate and channel count.
+    fn new(settings: bus::FSendFilterSettings, sample_rate: f32, num_channels: usize) -> Self {
+        let mut lpf = FInterpolatedLPF::new();
+        let mut hpf = FInterpolatedHPF::new();
+        lpf.init(sample_rate, num_channels.max(1));
+        hpf.init(sample_rate, num_channels.max(1));
+        Self { settings, lpf, hpf }
+    }
+}
+
 pub struct FMixerSourceManager {
     sample_rate: u32,
     limit: usize,
     serial: i32,
     sources: BTreeMap<FSourceId, source::FMixerSource>,
+    output_buffers: BTreeMap<FSourceId, source_output_buffer::FMixerSourceSubmixOutputBuffer>,
+    source_channel_maps: BTreeMap<i32, (Vec<f32>, bool, bool)>,
+    source_spat_params: BTreeMap<i32, source_output_buffer::FSpatializationParams>,
+    submix_send_filters: BTreeMap<(i32, u32), FSubmixSendFilterState>,
     submixes: BTreeMap<u32, Arc<Mutex<submix::FMixerSubmix>>>,
     master_submix_id: u32,
     next_submix_id: u32,
     buses: BTreeMap<bus::FAudioBusKey, bus::FMixerAudioBus>,
     effects_manager: effects_manager::FAudioMixerEffectsManager,
+    render_scheduler: render_scheduler::FAudioRenderScheduler,
+    mono_upmix_method: channel_maps::EMonoChannelUpmixMethod,
 }
 
 impl FMixerSourceManager {
@@ -116,11 +147,17 @@ impl FMixerSourceManager {
             limit,
             serial: 0,
             sources: BTreeMap::new(),
+            output_buffers: BTreeMap::new(),
+            source_channel_maps: BTreeMap::new(),
+            source_spat_params: BTreeMap::new(),
+            submix_send_filters: BTreeMap::new(),
             submixes,
             master_submix_id: 0,
             next_submix_id: 1,
             buses: BTreeMap::new(),
             effects_manager: effects_manager::FAudioMixerEffectsManager::new(None, None),
+            render_scheduler: render_scheduler::FAudioRenderScheduler::new(),
+            mono_upmix_method: channel_maps::EMonoChannelUpmixMethod::EqualPower,
         })
     }
 
@@ -232,6 +269,7 @@ impl FMixerSourceManager {
     pub fn mix(&mut self, output: &mut [[f32; 2]]) -> usize {
         output.fill([0.; 2]);
         let frames = output.len();
+        self.render_scheduler.render_block(true);
         let mut source_buffers = BTreeMap::new();
         let mut finished = Vec::new();
         let mut valid = 0;
@@ -249,10 +287,15 @@ impl FMixerSourceManager {
                 finished.push(*id);
             }
         }
+        for (&id, buf) in &source_buffers {
+            self.update_source_output_buffer(FSourceId(id), frames, buf);
+        }
         if let Some(master) = self.submixes.get(&self.master_submix_id).cloned() {
             let mut interleaved_output = vec![0.0f32; frames * 2];
             let mut mixer = FSourceSubmixMixer {
                 source_buffers: &source_buffers,
+                output_buffers: &self.output_buffers,
+                send_filters: &mut self.submix_send_filters,
             };
             submix::lock_submix(&master).process_audio(
                 &mut interleaved_output,
@@ -450,8 +493,191 @@ impl FMixerSourceManager {
         Ok(())
     }
 
+    /// Configure a per-source channel gain matrix (`2 x 2` default) and optional 3D ramping.
+    pub fn set_source_channel_map(
+        &mut self,
+        source_id: FSourceId,
+        channel_map: &[f32],
+        b_is_3d: bool,
+        b_is_center_channel_only: bool,
+    ) -> Result<(), String> {
+        if !self.sources.contains_key(&source_id) {
+            return Err(format!("Missing audio source {source_id:?}"));
+        }
+        self.source_channel_maps.insert(
+            source_id.0,
+            (channel_map.to_vec(), b_is_3d, b_is_center_channel_only),
+        );
+        if let Some(buf) = self.output_buffers.get_mut(&source_id) {
+            if buf.is_3d() != b_is_3d {
+                buf.reset(
+                    &source_output_buffer::FMixerSourceSubmixOutputBufferSettings {
+                        num_source_channels: 2,
+                        num_output_channels: 2,
+                        b_is_3d,
+                        b_is_vorbis: false,
+                        b_is_soundfield: false,
+                    },
+                );
+            }
+            let _ = buf.set_channel_map_with_device(
+                channel_map,
+                b_is_center_channel_only,
+                self.mono_upmix_method,
+            );
+        }
+        Ok(())
+    }
+
+    /// Update spatialization metadata evaluated by a source's submix output buffer.
+    pub fn set_source_spatialization_params(
+        &mut self,
+        source_id: FSourceId,
+        params: source_output_buffer::FSpatializationParams,
+    ) -> Result<(), String> {
+        if !self.sources.contains_key(&source_id) {
+            return Err(format!("Missing audio source {source_id:?}"));
+        }
+        self.source_spat_params.insert(source_id.0, params);
+        Ok(())
+    }
+
+    /// Configure a submix send with LPF/HPF send filter settings.
+    pub fn set_submix_send_with_filter(
+        &mut self,
+        source_id: FSourceId,
+        submix_id: u32,
+        send_level: f32,
+        stage: submix::EMixerSourceSubmixSendStage,
+        filter: bus::FSendFilterSettings,
+    ) -> Result<(), String> {
+        self.set_submix_send(source_id, submix_id, send_level, stage)?;
+        let channels = self
+            .submixes
+            .get(&submix_id)
+            .map(|s| submix::lock_submix(s).get_submix_channels())
+            .unwrap_or(2);
+        if filter.is_filtering() {
+            self.submix_send_filters.insert(
+                (source_id.0, submix_id),
+                FSubmixSendFilterState::new(filter, self.sample_rate as f32, channels),
+            );
+        } else {
+            self.submix_send_filters.remove(&(source_id.0, submix_id));
+        }
+        Ok(())
+    }
+
+    /// Inspect a source's `FMixerSourceSubmixOutputBuffer` if present.
+    pub fn get_source_output_buffer(
+        &self,
+        source_id: FSourceId,
+    ) -> Option<&source_output_buffer::FMixerSourceSubmixOutputBuffer> {
+        self.output_buffers.get(&source_id)
+    }
+
+    /// Register a scheduled audio render step on this mixer.
+    pub fn add_render_step(
+        &mut self,
+        id: render_scheduler::FAudioRenderStepId,
+        step: render_scheduler::FAudioRenderStepPtr,
+    ) -> bool {
+        self.render_scheduler.add_step(id, step)
+    }
+
+    /// Unregister a scheduled audio render step by identifier.
+    pub fn remove_render_step(&mut self, id: render_scheduler::FAudioRenderStepId) -> bool {
+        self.render_scheduler.remove_step(id)
+    }
+
+    /// Declare an ordering dependency between two scheduled render steps.
+    pub fn add_render_dependency(
+        &mut self,
+        first_step: render_scheduler::FAudioRenderStepId,
+        second_step: render_scheduler::FAudioRenderStepId,
+    ) {
+        self.render_scheduler
+            .add_dependency(first_step, second_step);
+    }
+
+    /// Borrow the audio render scheduler for diagnostics.
+    pub fn get_render_scheduler(&self) -> &render_scheduler::FAudioRenderScheduler {
+        &self.render_scheduler
+    }
+
+    /// Connect a patch input to an audio bus, creating an automatic bus when absent.
+    pub fn add_pending_audio_bus_connection_input(
+        &mut self,
+        key: bus::FAudioBusKey,
+        num_channels: usize,
+        b_is_automatic: bool,
+        patch_input: FPatchInput,
+    ) {
+        let entry = self
+            .buses
+            .entry(key)
+            .or_insert_with(|| bus::FMixerAudioBus::new(b_is_automatic, num_channels, key, 0));
+        entry.add_new_patch_input(&patch_input);
+    }
+
+    /// Connect a patch output to an audio bus, creating an automatic bus when absent.
+    pub fn add_pending_audio_bus_connection_output(
+        &mut self,
+        key: bus::FAudioBusKey,
+        num_channels: usize,
+        b_is_automatic: bool,
+        patch_output: FPatchOutputStrongPtr,
+    ) {
+        let entry = self
+            .buses
+            .entry(key)
+            .or_insert_with(|| bus::FMixerAudioBus::new(b_is_automatic, num_channels, key, 0));
+        entry.add_new_patch_output(&patch_output);
+    }
+
+    /// Synchronize and evaluate a source's `FMixerSourceSubmixOutputBuffer` for this block.
+    fn update_source_output_buffer(&mut self, id: FSourceId, frames: usize, interleaved: &[f32]) {
+        let (b_is_3d, b_center_only, custom_map) = match self.source_channel_maps.get(&id.0) {
+            Some((map, is_3d, center)) => (*is_3d, *center, Some(map.as_slice())),
+            None => (false, false, None),
+        };
+        let buf = self.output_buffers.entry(id).or_insert_with(|| {
+            let mut created =
+                source_output_buffer::FMixerSourceSubmixOutputBuffer::new(2, 2, frames);
+            created.reset(
+                &source_output_buffer::FMixerSourceSubmixOutputBufferSettings {
+                    num_source_channels: 2,
+                    num_output_channels: 2,
+                    b_is_3d,
+                    b_is_vorbis: false,
+                    b_is_soundfield: false,
+                },
+            );
+            created
+        });
+        buf.set_num_frames(frames);
+        if let Some(map) = custom_map {
+            buf.set_channel_map_with_device(map, b_center_only, self.mono_upmix_method);
+        } else {
+            buf.set_channel_map(&[1.0, 0.0, 0.0, 1.0], &[1.0, 0.0, 0.0, 1.0]);
+        }
+        buf.set_pre_attenuation_source_buffer(Some(interleaved));
+        buf.set_post_attenuation_source_buffer(Some(interleaved));
+        let spat = self
+            .source_spat_params
+            .get(&id.0)
+            .copied()
+            .unwrap_or_default();
+        buf.compute_output(&spat);
+    }
+
     /// Remove a source from every submix and audio bus send list.
     fn remove_source_from_submixes_and_buses(&mut self, source_id: i32) {
+        self.output_buffers.remove(&FSourceId(source_id));
+        self.source_channel_maps.remove(&source_id);
+        self.source_spat_params.remove(&source_id);
+        self.submix_send_filters
+            .retain(|&(src, _), _| src != source_id);
         for target in self.submixes.values() {
             submix::lock_submix(target).remove_source_by_id(source_id);
         }
@@ -465,6 +691,8 @@ impl FMixerSourceManager {
 
 struct FSourceSubmixMixer<'a> {
     source_buffers: &'a BTreeMap<i32, Vec<f32>>,
+    output_buffers: &'a BTreeMap<FSourceId, source_output_buffer::FMixerSourceSubmixOutputBuffer>,
+    send_filters: &'a mut BTreeMap<(i32, u32), FSubmixSendFilterState>,
 }
 
 impl submix::FSubmixSourceMixer for FSourceSubmixMixer<'_> {
@@ -473,11 +701,31 @@ impl submix::FSubmixSourceMixer for FSourceSubmixMixer<'_> {
         source_id: i32,
         num_output_channels: usize,
         send: submix::FSubmixVoiceData,
-        _submix_id: u32,
-        _filter_scratch_buffer: &mut [f32],
+        submix_id: u32,
+        filter_scratch_buffer: &mut [f32],
         out_wet_buffer: &mut [f32],
     ) {
         if send.send_level <= 0.0 || num_output_channels == 0 {
+            return;
+        }
+        if let Some(out_buf) = self.output_buffers.get(&FSourceId(source_id))
+            && out_buf.get_num_output_channels() == num_output_channels
+        {
+            if let Some(filter_state) = self.send_filters.get_mut(&(source_id, submix_id))
+                && filter_state.settings.is_filtering()
+            {
+                out_buf.mix_output_filtered(
+                    send.send_level,
+                    send.submix_send_stage,
+                    &filter_state.settings,
+                    &mut filter_state.lpf,
+                    &mut filter_state.hpf,
+                    filter_scratch_buffer,
+                    out_wet_buffer,
+                );
+            } else {
+                out_buf.mix_output(send.send_level, send.submix_send_stage, out_wet_buffer);
+            }
             return;
         }
         let Some(source) = self.source_buffers.get(&source_id) else {

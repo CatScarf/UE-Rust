@@ -1,5 +1,8 @@
 use signal_processing::float_array_math;
 use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
+use signal_processing::multithreaded_patching::{
+    FPatchInput, FPatchMixer, FPatchOutputStrongPtr, FPatchSplitter,
+};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -184,6 +187,8 @@ pub struct FMixerAudioBus {
     audio_bus_sends: [Vec<FAudioBusSend>; 3],
     mixed_source_data: [Vec<f32>; 2],
     filter_scratch_buffer: Vec<f32>,
+    patch_mixer: FPatchMixer,
+    patch_splitter: FPatchSplitter,
     current_buffer_index: usize,
     num_channels: usize,
     num_frames: usize,
@@ -206,12 +211,39 @@ impl FMixerAudioBus {
             audio_bus_sends: std::array::from_fn(|_| Vec::new()),
             mixed_source_data: [vec![0.0; num_samples], vec![0.0; num_samples]],
             filter_scratch_buffer: Vec::new(),
+            patch_mixer: FPatchMixer::new(),
+            patch_splitter: FPatchSplitter::new(),
             current_buffer_index: 1,
             num_channels,
             num_frames,
             bus_key,
             is_automatic,
         }
+    }
+
+    /// Attach a patch input whose pushed samples are mixed into this bus.
+    pub fn add_new_patch_input(&self, patch_input: &FPatchInput) {
+        self.patch_mixer.add_new_input_handle(patch_input);
+    }
+
+    /// Detach a previously registered patch input from this bus.
+    pub fn remove_patch_input(&self, patch_input: &FPatchInput) {
+        self.patch_mixer.remove_patch(patch_input);
+    }
+
+    /// Attach a patch output that receives mixed audio from this bus.
+    pub fn add_new_patch_output(&self, patch_output: &FPatchOutputStrongPtr) {
+        self.patch_splitter.add_new_patch_handle(patch_output);
+    }
+
+    /// Return the number of patch inputs mixed by this bus.
+    pub fn get_num_patch_inputs(&self) -> i32 {
+        self.patch_mixer.num()
+    }
+
+    /// Return the number of patch outputs fed by this bus.
+    pub fn get_num_patch_outputs(&self) -> i32 {
+        self.patch_splitter.num()
     }
 
     /// Return whether this bus was created automatically.
@@ -336,6 +368,9 @@ impl FMixerAudioBus {
         let mut bus_data = std::mem::take(&mut self.mixed_source_data[self.current_buffer_index]);
         bus_data.clear();
         bus_data.resize(num_samples, 0.0);
+        let _ = self
+            .patch_mixer
+            .pop_audio(&mut bus_data, num_samples as i32, false);
         for send_type_index in 0..3 {
             let send_type = EBusSendType::from_index(send_type_index);
             for send in &mut self.audio_bus_sends[send_type_index] {
@@ -349,14 +384,19 @@ impl FMixerAudioBus {
                 }
                 if source_channels == self.num_channels {
                     if send.filter.is_filtering() {
-                        self.filter_scratch_buffer.clear();
-                        self.filter_scratch_buffer
-                            .extend_from_slice(&source[..source_samples]);
-                        apply_send_filters(send, &mut self.filter_scratch_buffer, self.num_frames);
-                        float_array_math::array_mix_in(
-                            &self.filter_scratch_buffer,
+                        self.filter_scratch_buffer.resize(source_samples, 0.0);
+                        float_array_math::array_filter_and_mix_in(
+                            &source[..source_samples],
                             &mut bus_data,
                             send.send_level,
+                            self.num_channels,
+                            send.filter.b_enable_lpf,
+                            send.filter.lpf_cutoff,
+                            send.filter.b_enable_hpf,
+                            send.filter.hpf_cutoff,
+                            &mut send.lpf,
+                            &mut send.hpf,
+                            &mut self.filter_scratch_buffer,
                         );
                     } else {
                         float_array_math::array_mix_in(
@@ -388,6 +428,9 @@ impl FMixerAudioBus {
                 }
             }
         }
+        let _ = self
+            .patch_splitter
+            .push_audio(Some(&bus_data), num_samples as i32);
         self.mixed_source_data[self.current_buffer_index] = bus_data;
     }
 

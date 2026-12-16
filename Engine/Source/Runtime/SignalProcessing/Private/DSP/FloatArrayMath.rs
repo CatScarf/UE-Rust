@@ -1,4 +1,5 @@
 use crate::dsp::is_nearly_equal;
+use crate::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
 
 /// Convert signed 16-bit PCM samples to normalized floats.
 pub fn array_pcm16_to_float(input: &[i16], output: &mut [f32]) {
@@ -196,6 +197,48 @@ pub fn array_mix_in_fade(input: &[f32], destination: &mut [f32], start_gain: f32
         *dst += *src * gain;
         gain += delta;
     }
+}
+
+/// Apply optional interpolated low-pass and high-pass filters and mix into a destination buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn array_filter_and_mix_in(
+    input: &[f32],
+    buffer_to_sum_to: &mut [f32],
+    gain: f32,
+    num_channels: usize,
+    b_enable_lpf: bool,
+    lpf_cutoff: f32,
+    b_enable_hpf: bool,
+    hpf_cutoff: f32,
+    lpf: &mut FInterpolatedLPF,
+    hpf: &mut FInterpolatedHPF,
+    scratch_buffer: &mut [f32],
+) {
+    if input.len() != buffer_to_sum_to.len() || num_channels == 0 {
+        return;
+    }
+    if !b_enable_lpf && !b_enable_hpf {
+        array_mix_in(input, buffer_to_sum_to, gain);
+        return;
+    }
+    let num_samples = input.len();
+    if scratch_buffer.len() < num_samples {
+        return;
+    }
+    let scratch = &mut scratch_buffer[..num_samples];
+    scratch.copy_from_slice(input);
+    let num_frames = (num_samples / num_channels.max(1)) as i32;
+    if b_enable_lpf {
+        lpf.start_frequency_interpolation(lpf_cutoff, num_frames);
+        lpf.process_buffer_in_place(scratch, num_samples);
+        lpf.stop_frequency_interpolation();
+    }
+    if b_enable_hpf {
+        hpf.start_frequency_interpolation(hpf_cutoff, num_frames);
+        hpf.process_buffer_in_place(scratch, num_samples);
+        hpf.stop_frequency_interpolation();
+    }
+    array_mix_in(scratch, buffer_to_sum_to, gain);
 }
 
 /// Subtract one buffer from another in place.

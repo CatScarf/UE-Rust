@@ -192,7 +192,7 @@ pub fn mix_mono_to_8channels_fast_ramped(
     mix_mono_to_channels_ramped(mono, destination, 8, start_gains, end_gains);
 }
 
-/// Insert a two-channel source into a destination with the requested channel count.
+/// Mix a two-channel source into a destination using a `2 x destination_channels` gain matrix.
 fn mix_channels(
     source: &[f32],
     destination: &mut [f32],
@@ -201,11 +201,48 @@ fn mix_channels(
 ) {
     let frames = source.len() / 2;
     for frame in 0..frames {
+        let left = source[frame * 2];
+        let right = source[frame * 2 + 1];
         for channel in 0..destination_channels {
-            let source_index = frame * 2 + channel.min(1);
-            let destination_index = frame * destination_channels + channel;
-            if let Some(output) = destination.get_mut(destination_index) {
-                *output = source[source_index] * gains.get(channel).copied().unwrap_or(0.0);
+            let gain_l = gains.get(channel).copied().unwrap_or(0.0);
+            let gain_r = gains
+                .get(destination_channels + channel)
+                .copied()
+                .unwrap_or(0.0);
+            if let Some(output) = destination.get_mut(frame * destination_channels + channel) {
+                *output = left * gain_l + right * gain_r;
+            }
+        }
+    }
+}
+
+/// Mix a two-channel source into destination channels with per-frame linearly ramped gains.
+fn mix_channels_ramped(
+    source: &[f32],
+    destination: &mut [f32],
+    destination_channels: usize,
+    start_gains: &[f32],
+    end_gains: &[f32],
+) {
+    let required = 2 * destination_channels;
+    if destination_channels == 0 || start_gains.len() < required || end_gains.len() < required {
+        return;
+    }
+    let frames = source.len() / 2;
+    for frame in 0..frames {
+        let alpha = if frames > 1 {
+            frame as f32 / (frames - 1) as f32
+        } else {
+            1.0
+        };
+        let left = source[frame * 2];
+        let right = source[frame * 2 + 1];
+        for channel in 0..destination_channels {
+            let gain_l = start_gains[channel] + (end_gains[channel] - start_gains[channel]) * alpha;
+            let idx_r = destination_channels + channel;
+            let gain_r = start_gains[idx_r] + (end_gains[idx_r] - start_gains[idx_r]) * alpha;
+            if let Some(output) = destination.get_mut(frame * destination_channels + channel) {
+                *output = left * gain_l + right * gain_r;
             }
         }
     }
@@ -216,9 +253,29 @@ pub fn mix_2channels_to_2channels_fast(source: &[f32], destination: &mut [f32], 
     mix_channels(source, destination, 2, gains);
 }
 
+/// Mix a two-channel source into two interleaved channels with ramped gains.
+pub fn mix_2channels_to_2channels_fast_ramped(
+    source: &[f32],
+    destination: &mut [f32],
+    start_gains: &[f32],
+    end_gains: &[f32],
+) {
+    mix_channels_ramped(source, destination, 2, start_gains, end_gains);
+}
+
 /// Mix a two-channel source into four interleaved channels.
 pub fn mix_2channels_to_4channels_fast(source: &[f32], destination: &mut [f32], gains: &[f32]) {
     mix_channels(source, destination, 4, gains);
+}
+
+/// Mix a two-channel source into four interleaved channels with ramped gains.
+pub fn mix_2channels_to_4channels_fast_ramped(
+    source: &[f32],
+    destination: &mut [f32],
+    start_gains: &[f32],
+    end_gains: &[f32],
+) {
+    mix_channels_ramped(source, destination, 4, start_gains, end_gains);
 }
 
 /// Mix a two-channel source into six interleaved channels.
@@ -226,9 +283,29 @@ pub fn mix_2channels_to_6channels_fast(source: &[f32], destination: &mut [f32], 
     mix_channels(source, destination, 6, gains);
 }
 
+/// Mix a two-channel source into six interleaved channels with ramped gains.
+pub fn mix_2channels_to_6channels_fast_ramped(
+    source: &[f32],
+    destination: &mut [f32],
+    start_gains: &[f32],
+    end_gains: &[f32],
+) {
+    mix_channels_ramped(source, destination, 6, start_gains, end_gains);
+}
+
 /// Mix a two-channel source into eight interleaved channels.
 pub fn mix_2channels_to_8channels_fast(source: &[f32], destination: &mut [f32], gains: &[f32]) {
     mix_channels(source, destination, 8, gains);
+}
+
+/// Mix a two-channel source into eight interleaved channels with ramped gains.
+pub fn mix_2channels_to_8channels_fast_ramped(
+    source: &[f32],
+    destination: &mut [f32],
+    start_gains: &[f32],
+    end_gains: &[f32],
+) {
+    mix_channels_ramped(source, destination, 8, start_gains, end_gains);
 }
 
 /// Downmix interleaved source channels through a gain matrix.

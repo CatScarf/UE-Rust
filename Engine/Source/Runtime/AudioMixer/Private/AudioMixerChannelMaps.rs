@@ -154,6 +154,25 @@ impl FMixerDevice {
         b_is_center_channel_only: bool,
         out_channel_map: &mut Vec<f32>,
     ) {
+        Self::get_2d_channel_map_static(
+            b_is_vorbis,
+            num_source_channels,
+            num_output_channels,
+            b_is_center_channel_only,
+            self.mono_channel_upmix_method,
+            out_channel_map,
+        );
+    }
+
+    /// Fill the cached 2D channel map for an explicit upmix method and channel layout.
+    pub fn get_2d_channel_map_static(
+        b_is_vorbis: bool,
+        num_source_channels: i32,
+        num_output_channels: i32,
+        b_is_center_channel_only: bool,
+        mono_upmix_method: EMonoChannelUpmixMethod,
+        out_channel_map: &mut Vec<f32>,
+    ) {
         let max_channels = channel_map::CHANNEL_MAP_MAX_NUM_CHANNELS;
         if num_source_channels <= 0
             || num_output_channels <= 0
@@ -164,7 +183,7 @@ impl FMixerDevice {
             return;
         }
         let mut caches = lock_caches();
-        initialize_caches(&mut caches, self.mono_channel_upmix_method);
+        initialize_caches(&mut caches, mono_upmix_method);
         if b_is_vorbis && num_source_channels == 6 {
             if let Some(map) = caches
                 .vorbis_channel_map_cache

@@ -201,10 +201,14 @@ pub mod per_particle_init_force;
 pub mod per_particle_pbdeuler_step;
 #[path = "Framework/PhysicsSolverBase.rs"]
 pub mod physics_solver_base;
+#[path = "../../Public/Chaos/Plane.rs"]
+pub mod plane;
 #[path = "../../Public/Chaos/Collision/SimRaycast.rs"]
 pub mod sim_raycast;
 #[path = "../../Public/Chaos/Collision/SimSweep.rs"]
 pub mod sim_sweep;
+#[path = "../../Public/Chaos/Simplex.rs"]
+pub mod simplex;
 #[path = "../../Public/Chaos/Evolution/SimulationSpace.rs"]
 pub mod simulation_space;
 #[path = "../../Public/Chaos/SpatialAccelerationCollection.rs"]
@@ -217,6 +221,8 @@ pub mod sphere_convex_contact_point;
 pub mod sphere_triangle_contact_point;
 #[path = "../../Public/Chaos/Collision/StatsData.rs"]
 pub mod stats_data;
+#[path = "../../Public/Chaos/Triangle.rs"]
+pub mod triangle;
 #[path = "VelocityField.rs"]
 pub mod velocity_field;
 #[path = "XPBDAnisotropicBendingConstraints.rs"]

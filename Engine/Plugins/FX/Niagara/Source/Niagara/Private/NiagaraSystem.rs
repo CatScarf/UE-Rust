@@ -59,6 +59,8 @@ pub mod niagara_message_store;
 pub mod niagara_script_runtime_cooked_data;
 #[path = "../Public/NiagaraSoloReasonEnum.rs"]
 pub mod niagara_solo_reason_enum;
+#[path = "Stateless/NiagaraStatelessNoiseLUT.rs"]
+pub mod niagara_stateless_noise_lut;
 #[path = "NiagaraSystemStaticBuffers.rs"]
 pub mod niagara_system_static_buffers;
 #[path = "../Classes/NiagaraValidationRule.rs"]

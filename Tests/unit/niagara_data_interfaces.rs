@@ -539,6 +539,27 @@ impl niagara::niagara_message_store::INiagaraMessageDataBase for FTestMessage {
     }
 }
 
+/// Verify stateless noise LUT row layout and global singleton.
+fn stateless_noise_lut() -> Result<(), String> {
+    use niagara::niagara_stateless_noise_lut::FNoiseLUT;
+    let lut = FNoiseLUT::new(2, 4, 0.1);
+    assert_eq!(lut.get_num_rows(), 2);
+    assert_eq!(lut.get_row_width(), 4);
+    assert_eq!(lut.get_cpu_data().len(), 8);
+    assert_eq!(lut.get_cpu_data()[0], [0.0, 0.0, 0.0]);
+    assert_eq!(lut.get_cpu_data()[4], [0.0, 0.0, 0.0]);
+    assert!(
+        lut.get_cpu_data()
+            .iter()
+            .any(|value| value[0] != 0.0 || value[1] != 0.0 || value[2] != 0.0)
+    );
+    let global = FNoiseLUT::get_global_lut();
+    assert_eq!(global.get_num_rows(), 32);
+    assert_eq!(global.get_row_width(), 64);
+    assert!(std::ptr::eq(global, FNoiseLUT::get_global_lut()));
+    Ok(())
+}
+
 /// Verify validation rule scope filtering and analytics plugin classification.
 fn validation_and_analytics() -> Result<(), String> {
     use niagara::niagara_analytics::is_plugin_asset;
@@ -926,5 +947,6 @@ pub fn run() -> Result<(), String> {
     solo_reason_and_message_store()
         .map_err(|e| format!("Niagara solo reason and message store: {e}"))?;
     validation_and_analytics().map_err(|e| format!("Niagara validation and analytics: {e}"))?;
+    stateless_noise_lut().map_err(|e| format!("Niagara stateless noise LUT: {e}"))?;
     Ok(())
 }

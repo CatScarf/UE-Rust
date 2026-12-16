@@ -318,7 +318,7 @@ impl FLumenSurfaceCacheUpdateMeshCardsTask {
             (self.texel_density_scale * extent * scale / distance)
                 .min(self.settings.max_texel_density() * extent)
         };
-        let resolution = (projected as u32).min(self.max_resolution);
+        let resolution = (self.settings.card_resolution(projected) as u32).min(self.max_resolution);
         if resolution == 0 {
             return None;
         }
@@ -577,7 +577,13 @@ impl FLumenCardRenderer {
         self.feedback
             .gather()
             .map_err(|e| format!("Gather card usage: {e}"))?;
-        for request in self.feedback.requests(cards, &self.origins) {
+        if !self.settings.feedback.enabled {
+            return Ok(());
+        }
+        for request in
+            self.feedback
+                .requests(cards, &self.origins, self.settings.feedback.min_page_hits())
+        {
             let card = request.card_index;
             let Some(locked) = self.locked_mips[card].as_ref() else {
                 requests.push(request);
@@ -646,7 +652,7 @@ impl FLumenCardRenderer {
         let desc = FLumenSurfaceMipMap::new(card, level, 0)
             .map_err(|e| format!("Describe high resolution card {index}: {e}"))?;
         while !self.atlas.is_space_available(&desc, true) {
-            let age = rhi::FRHISurfaceCacheFeedback::TILE_SIZE.pow(2);
+            let age = self.settings.feedback.tile_size().pow(2);
             if !self
                 .evict_oldest_allocation(age)
                 .map_err(|e| format!("Reserve sparse surface space: {e}"))?
@@ -866,12 +872,12 @@ impl FLumenCardRenderer {
             .map_err(|e| format!("Continue surface capture: {e}"))?;
         self.process_invalidations(&cards, &mut temporary)
             .map_err(|e| format!("Recapture invalidated surface pages: {e}"))?;
-        while self
-            .evict_oldest_allocation(256)
-            .map_err(|e| format!("Expire unused surface pages: {e}"))?
-        {}
         self.refresh(&cards, &mut temporary)
             .map_err(|e| format!("Refresh visible surface pages: {e}"))?;
+        while self
+            .evict_oldest_allocation(self.settings.keep_unused_pages)
+            .map_err(|e| format!("Expire unused surface pages: {e}"))?
+        {}
         self.feedback.invalidate_usage(&self.dirty_pages);
         Ok(())
     }
@@ -982,6 +988,10 @@ impl FLumenCardRenderer {
         cards: &[&FLumenCard],
         temporary: &mut FLumenSurfaceCacheAllocator,
     ) -> Result<(), String> {
+        if !self.settings.capture_invalidation {
+            self.pages_to_recapture = Default::default();
+            return Ok(());
+        }
         while let Some((index, _)) = self.pages_to_recapture.top() {
             let captured = self
                 .recapture_card_page(index, cards, temporary, u32::MAX)

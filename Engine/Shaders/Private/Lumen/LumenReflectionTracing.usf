@@ -246,11 +246,13 @@ FReflectionRay MakeReflectionRay(uint2 coord)
 void BeginReflectionFeedback(uint2 coord)
 {
     SurfaceTraceCoord=coord;
-    SurfaceHighResolution=true;
+    SurfaceHighResolution=asuint(XY2.y)!=0;
     SurfaceFeedbackStart=asuint(ExposureLogRange.x);
     SurfaceCacheFeedbackBufferSize=asuint(ExposureLogRange.y);
     uint jitter=asuint(AdaptationSpeed.x);
-    SurfaceCacheFeedbackBufferTileJitter=uint2(jitter&65535,jitter>>16);
+    SurfaceCacheFeedbackBufferTileJitter=uint2(jitter&255u,(jitter>>8)&255u);
+    SurfaceCacheFeedbackBufferTileWrapMask=(jitter>>16)&255u;
+    SurfaceCacheFeedbackResLevelBias=XY01.y;
     SurfaceCacheUpdateFrameIndex=asuint(AdaptationSpeed.y);
 }
 
@@ -269,10 +271,12 @@ RayDesc ReflectionContinuation(FReflectionRay source,float3 direction,float scre
     RayDesc ray;
     ray.Origin=source.origin;
     ray.Direction=direction;
-    ray.TMin=max(screenDistance,0.1f);
-    ray.TMax=max(ReflectionTraceDistance,0.1f);
-    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-8.0f,0.1f);
-    ray.Origin+=source.normal*saturate(dot(source.normal,ray.Direction))*0.1f;
+    float rayBias=XY01.z;
+    float normalBias=XY01.w;
+    ray.TMin=max(screenDistance,rayBias);
+    ray.TMax=max(ReflectionTraceDistance,rayBias);
+    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-XY2.x,rayBias);
+    if(normalBias>0)ray.Origin+=source.normal*saturate(dot(source.normal,ray.Direction))*normalBias;
     return ray;
 }
 
@@ -288,7 +292,7 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
     RayDesc ray=ReflectionContinuation(source,packedRay.xyz,screenDistance);
     FRayCone cone=ReflectionRayCone(source.depth,packedRay.w);
     BeginReflectionFeedback(pixel);
-    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,true);
+    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,LUMEN_CULL_BACK_FACES);
     distanceToHit=result.travel;
     hit=result.hit;
     reusedSceneColor=false;

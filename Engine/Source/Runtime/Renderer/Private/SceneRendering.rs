@@ -1124,6 +1124,7 @@ impl FSceneRenderer {
                     screen_probes: false,
                     probe_history: None,
                     view_frame_index: 0,
+                    state_prev_view_info_is_read_only: true,
                     prev_transforms_reset: true,
                     probe_resolution: Default::default(),
                     radiance_cache: Default::default(),
@@ -1320,6 +1321,9 @@ impl FSceneRenderer {
                             && l.indirect_lighting_intensity > 0.
                     })
                 }));
+        let reflections = lumen_reflections::parameters(view, deferred);
+        let wants_history =
+            probes || reflections.is_some_and(|pass| pass.world_trace_distance > 0.);
         let view_frame_index = self.states[0].next_frame_index(view);
         let prev_transforms_reset = self.states[0].prev_transforms_reset(view, real_time);
         let history = &mut self.states[0].probes;
@@ -1327,7 +1331,10 @@ impl FSceneRenderer {
             history.invalidate();
         }
         let probe_history = history
-            .update(view, base_pass.as_ref().filter(|_| deferred && probes))
+            .update(
+                view,
+                base_pass.as_ref().filter(|_| deferred && wants_history),
+            )
             .filter(|_| !prev_transforms_reset);
         let mut eye_adaptation = eye_adaptation::parameters(view, deferred, self.quality);
         if let Some(settings) = &mut eye_adaptation {
@@ -1362,6 +1369,7 @@ impl FSceneRenderer {
                 screen_probes: probes,
                 probe_history,
                 view_frame_index,
+                state_prev_view_info_is_read_only: view.state_prev_view_info_is_read_only,
                 prev_transforms_reset,
                 probe_resolution: lumen_screen_probe_gather::resolution(
                     view,
@@ -1421,7 +1429,7 @@ impl FSceneRenderer {
                 radiance_probe_budget: self
                     .quality
                     .probe_budget(view.post_process.lumen_final_gather_lighting_update_speed),
-                reflections: lumen_reflections::parameters(view, deferred),
+                reflections,
                 eye_adaptation,
                 fog,
                 primary_view: {

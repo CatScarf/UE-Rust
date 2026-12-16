@@ -133,6 +133,7 @@ pub struct FD3D12DynamicRHI {
     filter_pipeline: ID3D12PipelineState,
     deferred_filter_pipeline: ID3D12PipelineState,
     probes: Option<([ID3D12Resource; 3], usize)>,
+    probe_filter_scratch: Option<(ID3D12Resource, usize)>,
     probe_history: Option<rhi::FRHIProbeHistory>,
     view_frame_index: u32,
 
@@ -389,6 +390,7 @@ impl FD3D12DynamicRHI {
             filter_pipeline,
             deferred_filter_pipeline,
             probes: None,
+            probe_filter_scratch: None,
             probe_history: None,
             view_frame_index: 0,
 

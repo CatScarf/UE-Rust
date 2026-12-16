@@ -880,7 +880,16 @@ impl FLumenSceneFrameTemporaries {
         let count = self.renderer.page_table_size();
         Ok(rhi::FRHICardCapture {
             feedback: self.renderer.feedback().clone(),
-            feedback_jitter: self.renderer.feedback.tile_jitter(),
+            feedback_jitter: self
+                .renderer
+                .feedback
+                .tile_jitter(self.surface_cache.feedback.tile_size()),
+            feedback_parameters: rhi::FRHISurfaceCacheFeedbackParameters {
+                enabled: self.surface_cache.feedback.enabled && !self.surface_cache.freeze,
+                tile_size: self.surface_cache.feedback.tile_size(),
+                unique_elements: self.surface_cache.feedback.unique_elements(),
+                res_level_bias: self.surface_cache.feedback.res_level_bias(),
+            },
             feedback_frame: self.renderer.frame,
             previous_cards: self.previous_cards.clone(),
             previous_page_table: self.previous_page_table.clone(),

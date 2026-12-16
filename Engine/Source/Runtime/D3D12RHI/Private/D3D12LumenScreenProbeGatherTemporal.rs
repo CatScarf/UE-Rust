@@ -6,7 +6,8 @@ pub(super) struct FScreenProbeGatherTemporalState {
     extent: [u32; 2],
     short_range: Option<ID3D12Resource>,
     history: Option<[ID3D12Resource; 2]>,
-    read: usize,
+    output_is_scratch: bool,
+    read_only: bool,
     valid: bool,
     last_filter: rhi::FRHIProbeFilter,
 }
@@ -28,7 +29,8 @@ impl FScreenProbeGatherTemporalState {
             extent: [0; 2],
             history: None,
             short_range: None,
-            read: 0,
+            output_is_scratch: false,
+            read_only: false,
             valid: false,
             last_filter: Default::default(),
         })
@@ -40,7 +42,9 @@ impl FScreenProbeGatherTemporalState {
         device: &ID3D12Device,
         extent: [u32; 2],
         filter: rhi::FRHIProbeFilter,
+        read_only: bool,
     ) -> Result<(), String> {
+        self.read_only = read_only;
         if self.last_filter != filter {
             self.last_filter = filter;
             self.valid = false;
@@ -69,7 +73,7 @@ impl FScreenProbeGatherTemporalState {
         ]);
         self.short_range = Some(short_range);
         self.extent = extent;
-        self.read = 0;
+        self.output_is_scratch = false;
         self.valid = false;
         Ok(())
     }
@@ -111,7 +115,7 @@ impl FScreenProbeGatherTemporalState {
     fn previous_gather(&self) -> Result<&ID3D12Resource, String> {
         self.history
             .as_ref()
-            .map(|pair| &pair[self.read])
+            .map(|pair| &pair[0])
             .ok_or_else(|| "Missing previous gather allocation".to_owned())
     }
 
@@ -207,8 +211,7 @@ impl FScreenProbeGatherTemporalState {
             .history
             .as_ref()
             .ok_or("Missing screen probe gather targets")?;
-        let previous = &pair[self.read];
-        let next = &pair[1 - self.read];
+        let [previous, next] = pair;
         let srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let common = D3D12_RESOURCE_STATE_COMMON;
@@ -224,7 +227,7 @@ impl FScreenProbeGatherTemporalState {
             list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
             list.SetPipelineState(&self.temporal);
             list.SetComputeRootUnorderedAccessView(5, next.GetGPUVirtualAddress());
-            let mut inputs = vec![
+            let inputs = [
                 "ScreenProbeIrradiance",
                 "ScreenSpaceBentNormal",
                 "BlueNoiseScalar",
@@ -235,17 +238,13 @@ impl FScreenProbeGatherTemporalState {
                 "PrimitiveId",
                 "BlueNoiseVec2",
                 "PreviousEyeAdaptationBuffer",
+                "PreviousGatherHistory",
+                "PreviousGatherHistoryDepth",
+                "PreviousGatherHistoryNormal",
             ];
-            if reuse {
-                inputs.extend([
-                    "PreviousGatherHistory",
-                    "PreviousGatherHistoryDepth",
-                    "PreviousGatherHistoryNormal",
-                ]);
-            }
             dump.begin(
                 "Scene/Lumen/ScreenProbeGather/ScreenProbeTemporalReprojection",
-                &inputs,
+                if reuse { &inputs } else { &inputs[..10] },
             );
             list.Dispatch(self.extent[0].div_ceil(8), self.extent[1].div_ceil(8), 1);
             dump.end();
@@ -255,7 +254,7 @@ impl FScreenProbeGatherTemporalState {
             .as_ref()
             .ok_or("Missing short range result")?;
         FD3D12DynamicRHI::transition(list, short_range, srv, common);
-        let repair = dimensions[7] & (1 << 12) != 0;
+        let repair = dimensions[7] & (1 << 12) != 0 && !self.read_only;
         let name = if repair {
             "GatherTemporal"
         } else {
@@ -269,16 +268,16 @@ impl FScreenProbeGatherTemporalState {
             self.fix(list, next, previous, dump)
                 .map_err(|e| format!("Repair gather history: {e}"))?;
             FD3D12DynamicRHI::transition(list, next, srv, common);
-        } else {
-            self.read = 1 - self.read;
         }
+        self.output_is_scratch = !repair;
+        let output = if repair { previous } else { next };
         #[allow(unsafe_code)]
         // SAFETY: The selected SRV stays readable through the deferred lighting dispatch.
         unsafe {
-            list.SetComputeRootShaderResourceView(11, pair[self.read].GetGPUVirtualAddress());
+            list.SetComputeRootShaderResourceView(11, output.GetGPUVirtualAddress());
         }
         Self::bind_filter(list, &self.last_filter.horizon_constants);
-        self.valid = true;
+
         Ok(())
     }
 
@@ -328,16 +327,28 @@ impl FScreenProbeGatherTemporalState {
 
     /// Return the completed resource to the shared state before reflection tracing starts.
     pub(super) fn finish(&self, list: &ID3D12GraphicsCommandList) -> Result<(), String> {
-        let history = self
+        let pair = self
             .history
             .as_ref()
             .ok_or("Missing completed gather history")?;
         FD3D12DynamicRHI::transition(
             list,
-            &history[self.read],
+            &pair[usize::from(self.output_is_scratch)],
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_COMMON,
         );
         Ok(())
+    }
+
+    /// Publish only after submission so a read-only pass cannot replace the retained gather.
+    pub(super) fn complete(&mut self) {
+        if !self.read_only
+            && let Some(pair) = self.history.as_mut()
+        {
+            if self.output_is_scratch {
+                pair.swap(0, 1);
+            }
+            self.valid = true;
+        }
     }
 }

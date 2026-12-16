@@ -129,8 +129,13 @@ impl FScreenProbeGatherTemporalState {
         view: &FSceneView,
         pass: Option<&FRHIBasePass>,
     ) -> Option<FRHIProbeHistory> {
+        let Some(pass) = pass else {
+            if !view.state_prev_view_info_is_read_only {
+                self.previous = None;
+            }
+            return None;
+        };
         let previous = self.previous.take();
-        let pass = pass?;
         let projection = previous
             .as_ref()
             .filter(|frame| {

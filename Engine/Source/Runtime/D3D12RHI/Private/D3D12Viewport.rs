@@ -188,14 +188,22 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         }
         self.probe_resolution = frame.probe_resolution;
         let near_clip = frame.base_pass.map(|pass| pass.transform[3][2]);
-        let previous = self.previous.take().filter(|state| {
-            !frame.prev_transforms_reset
-                && state.near_clip == near_clip
-                && (!frame.screen_probes
-                    || (state.probe_resolution == frame.probe_resolution
-                        && state.probe_primitives == frame.layout.primitive_labels.len()
-                        && state.probe_filter == frame.probe_filter
-                        && state.probe_budget == frame.radiance_probe_budget))
+        let retained_view = self.previous.take();
+        let previous = retained_view
+            .as_ref()
+            .filter(|state| !frame.prev_transforms_reset && state.near_clip == near_clip);
+        let screen_projection = frame.probe_history.filter(|_| {
+            deferred
+                && previous
+                    .as_ref()
+                    .is_some_and(|state| state.deferred && Some(state.rect) == frame.primary_view)
+        });
+        let previous = previous.filter(|state| {
+            !frame.screen_probes
+                || (state.probe_resolution == frame.probe_resolution
+                    && state.probe_primitives == frame.layout.primitive_labels.len()
+                    && state.probe_filter == frame.probe_filter
+                    && state.probe_budget == frame.radiance_probe_budget)
         });
         let previous_projection = frame.probe_history.filter(|_| {
             deferred
@@ -295,11 +303,8 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 self.reflections
                     .install(resource, resolved, [history()?, history()?], bytes);
             }
-            self.reflections.reproject(
-                previous_projection
-                    .filter(|_| previous.is_some_and(|s| s.reflections == frame.reflections)),
-                self.view_frame_index,
-            );
+            self.reflections
+                .reproject(screen_projection, self.view_frame_index);
             if (frame.screen_probes || self.reflections.active()) && deferred {
                 let size = hzb::FHierarchicalZBuffer::storage([x, y])
                     .map_err(|e| format!("Depth hierarchy extent: {e}"))?;
@@ -323,7 +328,12 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         )
                         .map_err(|e| format!("Prepare probe cache: {e}"))?;
                     self.gather_temporal
-                        .prepare(&self.device, [x, y], frame.probe_filter)
+                        .prepare(
+                            &self.device,
+                            [x, y],
+                            frame.probe_filter,
+                            frame.state_prev_view_info_is_read_only,
+                        )
                         .map_err(|e| format!("Allocate integrated lighting: {e}"))?;
                 }
                 let size = FScreenProbeAtlas::new([x, y], frame.probe_resolution)
@@ -348,14 +358,36 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     self.probe_history = None;
                     self.probes = Some(([input, output, history], size));
                 }
+                if frame.state_prev_view_info_is_read_only
+                    && !reuse
+                    && self
+                        .probe_filter_scratch
+                        .as_ref()
+                        .is_none_or(|(_, cap)| *cap < size)
+                {
+                    let scratch = self
+                        .allocate_buffer(
+                            size,
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        )
+                        .map_err(|e| format!("Allocate read-only probe filter for {x}x{y}: {e}"))?;
+                    self.probe_filter_scratch = Some((scratch, size));
+                }
             }
             if !reuse && deferred {
-                let track = frame.screen_probes && self.eye.linear_target().is_some();
+                let track = (frame.screen_probes
+                    || frame
+                        .reflections
+                        .is_some_and(|p| p.world_trace_distance > 0.))
+                    && self.eye.linear_target().is_some();
                 screen_tracing::FScreenTraceHistory::configure(
                     self,
                     [x, y],
                     track,
-                    self.probe_history.is_some(),
+                    screen_projection
+                        .is_some_and(|history| !history.propagate_global_lighting_change),
+                    frame.state_prev_view_info_is_read_only,
                 )
                 .map_err(|e| format!("Configure previous scene: {e}"))?;
             }
@@ -404,19 +436,32 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.reflections
                 .complete_feedback(frame.base_pass)
                 .map_err(|e| format!("Publish completed card requests: {e}"))?;
-            self.reflections.complete();
+            self.reflections
+                .complete(frame.state_prev_view_info_is_read_only);
         }
-        if !reuse && frame.primary_view.is_some() && frame.screen_probes {
+        if !reuse
+            && frame.primary_view.is_some()
+            && frame.screen_probes
+            && !frame.state_prev_view_info_is_read_only
+        {
             let (atlases, _) = self
                 .probes
                 .as_mut()
                 .ok_or("Missing completed probe atlas")?;
             // Reproject the final filtered directions, leaving raw traces available for capture.
             atlases.swap(1, 2);
+            if deferred {
+                self.gather_temporal.complete();
+            }
         }
         if !reuse && deferred {
             self.fog.complete();
             self.screen_history.complete();
+        }
+        if frame.state_prev_view_info_is_read_only {
+            self.previous = retained_view;
+            self.temporal_update |= !reuse;
+            return Ok(result);
         }
         self.previous = frame.primary_view.map(|rect| FPrimaryViewState {
             near_clip,
@@ -967,11 +1012,22 @@ impl FD3D12DynamicRHI {
                                     } else {
                                         0
                                     };
-                                    for pass in 0..4 {
-                                        // Slot one holds the filtered radiance and primitive transforms for the next frame.
-                                        let read = &pair[[0, 2, 1, 2][pass]];
-                                        let write = &pair[[2, 1, 2, 1][pass]];
-                                        let before = if pass == 1 {
+                                    let borrowed =
+                                        frame.is_some_and(|f| f.state_prev_view_info_is_read_only);
+                                    let scratch = if borrowed {
+                                        &self
+                                            .probe_filter_scratch
+                                            .as_ref()
+                                            .ok_or("Missing temporary probe filter target")?
+                                            .0
+                                    } else {
+                                        &pair[2]
+                                    };
+                                    let stages = [&pair[0], scratch, &pair[1], scratch, &pair[1]];
+                                    for (pass, targets) in stages.windows(2).enumerate() {
+                                        let read = targets[0];
+                                        let write = targets[1];
+                                        let before = if pass == 1 || (borrowed && pass == 0) {
                                             D3D12_RESOURCE_STATE_COMMON
                                         } else {
                                             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
@@ -1676,7 +1732,7 @@ impl FD3D12DynamicRHI {
             times.hardware_ray_tracing = hardware;
             times.acceleration_structure_built = building;
             times.screen_trace_history =
-                primary.is_some() && !reuse && screen_probes && self.screen_history.available();
+                primary.is_some() && !reuse && self.screen_history.available();
             times.reflection_history = primary.is_some()
                 && !reuse
                 && self.reflections.active()

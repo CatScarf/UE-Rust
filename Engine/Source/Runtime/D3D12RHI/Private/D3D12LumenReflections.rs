@@ -6,13 +6,17 @@ struct FFeedbackLayout {
     offset: u32,
     capacity: u32,
     page_count: u32,
-    jitter: [u32; 2],
+    tile_word: u32,
+    res_level_bias: f32,
+    output_size: u32,
     frame: u32,
 }
 
 impl FFeedbackLayout {
-    const OUTPUT_SIZE: u32 = 1024;
-    const HASH_SIZE: u32 = 2 * Self::OUTPUT_SIZE;
+    /// Reserve two hash slots per compacted entry.
+    fn hash_size(self) -> u32 {
+        self.output_size * 2
+    }
 
     /// Address the key and count array after the page usage stamps.
     fn hash_start(self) -> u32 {
@@ -21,7 +25,7 @@ impl FFeedbackLayout {
 
     /// Place the compacted table after the hash keys, counts and source indices.
     fn output_start(self) -> u32 {
-        self.hash_start() + 2 * Self::HASH_SIZE
+        self.hash_start() + 2 * self.hash_size()
     }
 
     /// Append feedback to the packed reflection queues without changing the texture planes.
@@ -32,21 +36,34 @@ impl FFeedbackLayout {
     ) -> Result<Self, String> {
         let offset = u32::try_from(layout.bytes / 8)
             .map_err(|e| format!("Feedback allocator address: {e}"))?;
-        let capacity = rhi::FRHISurfaceCacheFeedback::capacity(size)
+        let parameters = cards.feedback_parameters;
+        let capacity = parameters
+            .capacity(size)
             .map_err(|e| format!("Size surface feedback: {e}"))?;
+        if capacity.div_ceil(64) > 65535 {
+            return Err(format!(
+                "Feedback requires more than 65535 compute groups for {capacity} entries"
+            ));
+        }
+        let tile_word = parameters
+            .tile_word(cards.feedback_jitter)
+            .map_err(|e| format!("Pack feedback tile: {e}"))?;
+        let output_size = parameters.unique_elements;
         let page_count = u32::try_from(cards.page_table[1] / 2)
             .map_err(|e| format!("Surface page count: {e}"))?;
         offset
             .checked_add(1)
             .and_then(|at| at.checked_add(capacity))
             .and_then(|at| at.checked_add(page_count))
-            .and_then(|at| at.checked_add(2 * Self::HASH_SIZE + Self::OUTPUT_SIZE))
+            .and_then(|at| at.checked_add(5 * output_size))
             .ok_or("Feedback queue exceeds shader address range")?;
         Ok(Self {
             offset,
             capacity,
             page_count,
-            jitter: cards.feedback_jitter,
+            tile_word,
+            res_level_bias: parameters.res_level_bias,
+            output_size,
             frame: cards.feedback_frame,
         })
     }
@@ -56,7 +73,7 @@ impl FFeedbackLayout {
         if self.capacity == 0 {
             0
         } else {
-            Self::OUTPUT_SIZE as usize * 8
+            self.output_size as usize * 8
         }
     }
 
@@ -80,18 +97,13 @@ impl FFeedbackLayout {
         if self.capacity == 0 {
             0
         } else {
-            (self.output_start() - self.offset + Self::OUTPUT_SIZE) as usize * 8
+            (self.output_start() - self.offset + self.output_size) as usize * 8
         }
     }
 
     /// Bind the allocator, tile sequence and age in the world pass constant range.
     fn bind(self, list: &ID3D12GraphicsCommandList) {
-        let values = [
-            self.offset,
-            self.capacity,
-            self.jitter[0] | (self.jitter[1] << 16),
-            self.frame,
-        ];
+        let values = [self.offset, self.capacity, self.tile_word, self.frame];
         #[allow(unsafe_code)]
         // SAFETY: Four world pass words occupy indices four through seven in the shared constants.
         unsafe {
@@ -201,18 +213,14 @@ impl FFeedbackPipelines {
         layout: FFeedbackLayout,
         dump: &mut dump_gpu::FDump,
     ) {
-        let words = [
-            layout.hash_start(),
-            FFeedbackLayout::HASH_SIZE,
-            FFeedbackLayout::OUTPUT_SIZE,
-        ];
+        let words = [layout.hash_start(), layout.hash_size(), layout.output_size];
         #[allow(unsafe_code)]
         // SAFETY: The world rays have completed and the first three root words now describe the hash table.
         unsafe {
             list.SetComputeRoot32BitConstants(14, 3, words.as_ptr().cast(), 0);
         }
         dump.begin("Scene/Lumen/SurfaceCacheFeedback/Clear", &[]);
-        Self::dispatch(list, &self.clear, FFeedbackLayout::HASH_SIZE);
+        Self::dispatch(list, &self.clear, layout.hash_size());
         dump.end();
         dump.begin(
             "Scene/Lumen/SurfaceCacheFeedback/Build",
@@ -224,7 +232,7 @@ impl FFeedbackPipelines {
             "Scene/Lumen/SurfaceCacheFeedback/Compact",
             &["Lumen.Feedback"],
         );
-        Self::dispatch(list, &self.compact, FFeedbackLayout::HASH_SIZE);
+        Self::dispatch(list, &self.compact, layout.hash_size());
         dump.end();
     }
 }
@@ -243,7 +251,7 @@ pub(super) struct FReflectionPass {
     history: Option<[ID3D12Resource; 2]>,
     previous: [[f32; 4]; 4],
     use_screen_history: bool,
-    history_ready: bool,
+    committed_extent: Option<[u32; 2]>,
     traces: Option<ID3D12Resource>,
     linear: Option<(ID3D12Resource, usize)>,
     parameters: Option<FRHIReflectionParameters>,
@@ -278,7 +286,7 @@ impl FReflectionPass {
             history: None,
             previous: [[0.; 4]; 4],
             use_screen_history: false,
-            history_ready: false,
+            committed_extent: None,
             traces: None,
             linear: None,
             parameters: None,
@@ -357,8 +365,11 @@ impl FReflectionPass {
         let pass = &rhi.reflections;
         let layout = if let Some(cards) = cards
             && cards.page_table[1] > 0
+            && cards.feedback_parameters.enabled
             && pass.feedback_pipelines.is_some()
-            && pass.parameters.is_some_and(|p| p.world_trace_distance > 0.)
+            && pass
+                .parameters
+                .is_some_and(|p| p.world_trace_distance > 0. && p.hardware.surface_cache_feedback)
             && rhi.ray_tracing.as_ref().is_some_and(|rt| rt.active())
         {
             FFeedbackLayout::new(&pass.layout, pass.size, cards)
@@ -499,11 +510,11 @@ impl FReflectionPass {
     ) {
         self.resolved = Some(resolved);
         self.history = Some(history);
-        self.history_ready = false;
+        self.committed_extent = None;
         self.linear = Some((buffer, bytes));
     }
 
-    /// Reject history after camera cuts, scene edits, method switches and resolution changes.
+    /// Share the opaque camera projection even if temporal reflection moments are unavailable.
     pub(super) fn reproject(
         &mut self,
         projection: Option<rhi::FRHIProbeHistory>,
@@ -512,7 +523,6 @@ impl FReflectionPass {
         self.previous = [[0.; 4]; 4];
         if let Some(frame) = projection
             && self.parameters.is_some_and(|p| p.world_trace_distance > 0.)
-            && self.history_ready
         {
             self.previous = frame.rows;
         }
@@ -524,19 +534,33 @@ impl FReflectionPass {
         self.use_screen_history = enabled;
     }
 
-    /// Report whether this dispatch was allowed to reproject earlier samples.
+    /// Require a previous opaque projection and a matching pair of accumulated moments.
     pub(super) fn history_valid(&self) -> bool {
         self.previous[0][3] > 0.
+            && self.committed_extent == Some(self.size)
+            && self.parameters.is_some_and(|p| p.temporal)
     }
 
-    /// Promote only a successfully submitted history surface.
-    pub(super) fn complete(&mut self) {
-        if let Some(pair) = &mut self.history {
+    /// Reuse opaque scene color independently of the temporal denoiser permutation.
+    fn has_screen_input(&self) -> bool {
+        self.use_screen_history && self.previous[0][3] > 0.
+    }
+
+    /// Preserve the last writable history while read-only views use the scratch plane.
+    pub(super) fn complete(&mut self, read_only: bool) {
+        if read_only {
+            return;
+        }
+        self.committed_extent = None;
+        if self
+            .parameters
+            .is_some_and(|p| p.temporal && p.world_trace_distance > 0.)
+            && let Some(pair) = &mut self.history
+        {
             pair.swap(0, 1);
-            self.history_ready = true;
+            self.committed_extent = Some(self.size);
         }
     }
-
     /// Send linear lighting to scratch storage only when reflections will consume it.
     pub(super) fn begin(
         &self,
@@ -662,7 +686,7 @@ impl FReflectionPass {
             list.SetComputeRoot32BitConstants(14, 4, trace_controls.as_ptr().cast(), 0);
             list.SetComputeRoot32BitConstant(14, parameters.denoiser.smooth_bias.to_bits(), 8);
             list.SetPipelineState(&self.pipeline);
-            let lighting = if self.history_valid() && self.use_screen_history {
+            let lighting = if self.has_screen_input() {
                 exposure_input
             } else {
                 radiance.GetGPUVirtualAddress()
@@ -704,14 +728,17 @@ impl FReflectionPass {
                 list.SetComputeRootShaderResourceView(8, exposure_input);
                 if inline.is_some() {
                     let settings = parameters;
+                    let continuation = settings
+                        .hardware
+                        .continuation_constants()
+                        .map_err(|e| format!("Bind reflection hardware traversal: {e}"))?;
+                    list.SetComputeRoot32BitConstants(2, 4, continuation.as_ptr().cast(), 2);
                     let traversal = radiance_cache::FLumenHardwareRayTracingParameters::new(
                         settings.world_trace_distance,
                     )
                     .map_err(|e| format!("Prepare reflection traversal: {e}"))?;
                     traversal.bind(list);
-                    let sample_history = settings.sample_scene_color
-                        && self.history_valid()
-                        && self.use_screen_history;
+                    let sample_history = settings.sample_scene_color && self.has_screen_input();
                     let depth_test = if sample_history {
                         settings.scene_color_relative_depth_thickness.to_bits()
                     } else {
@@ -724,6 +751,7 @@ impl FReflectionPass {
                     );
                     list.SetComputeRoot32BitConstant(14, depth_test, 11);
                     self.feedback.bind(list);
+                    list.SetComputeRoot32BitConstant(2, self.feedback.res_level_bias.to_bits(), 1);
                 }
                 list.SetPipelineState(inline.unwrap_or(&self.world));
                 dump.begin(
@@ -802,19 +830,24 @@ impl FReflectionPass {
             list.SetPipelineState(&self.temporal);
             list.SetComputeRootShaderResourceView(6, resolved.GetGPUVirtualAddress());
             list.SetComputeRootUnorderedAccessView(5, current.GetGPUVirtualAddress());
-            dump.begin(
-                "Scene/Lumen/ReflectionDenoiserTemporal",
-                &[
-                    "ReflectionResolve",
-                    "ReflectionResolveDepth",
-                    "PreviousReflectionTemporal",
-                    "PreviousReflectionMoments",
-                    "PreviousEyeAdaptationBuffer",
-                    "GBufferA",
-                    "GBufferB",
-                    "SceneDepth",
-                ],
-            );
+            let inputs = [
+                "ReflectionResolve",
+                "ReflectionResolveDepth",
+                "PreviousEyeAdaptationBuffer",
+                "GBufferA",
+                "GBufferB",
+                "SceneDepth",
+                "PreviousReflectionTemporal",
+                "PreviousReflectionMoments",
+            ];
+            let reads = if self.history_valid() {
+                &inputs[..]
+            } else {
+                // Keep the sequence index while disabling history reads in the temporal kernel.
+                list.SetComputeRoot32BitConstant(12, 0, 3);
+                &inputs[..6]
+            };
+            dump.begin("Scene/Lumen/ReflectionDenoiserTemporal", reads);
             list.Dispatch(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
             dump.end();
             dump.buffer(

@@ -2166,8 +2166,8 @@ static const float OneOverCachedLightingPreExposure=16.0f;
 #define USE_LUMEN_CARD_DATA_BUFFER 0
 #define SURFACE_CACHE_FEEDBACK 1
 #define SURFACE_CACHE_HIGH_RES_PAGES 1
-static const uint SurfaceCacheFeedbackBufferTileWrapMask = 15;
-static const float SurfaceCacheFeedbackResLevelBias = -0.5f;
+static uint SurfaceCacheFeedbackBufferTileWrapMask = 0;
+static float SurfaceCacheFeedbackResLevelBias = 0;
 static uint SurfaceCacheFeedbackBufferSize = 0;
 static uint SurfaceFeedbackStart = 0;
 static uint2 SurfaceCacheFeedbackBufferTileJitter = 0;

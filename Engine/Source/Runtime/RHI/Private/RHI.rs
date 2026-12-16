@@ -483,15 +483,11 @@ impl PartialEq for FRHISurfaceCacheFeedback {
 }
 
 impl FRHISurfaceCacheFeedback {
-    pub const TILE_SIZE: u32 = 16;
-
-    /// Size one element per scene texture tile with independent ceiling on both axes.
+    /// Size one element per native scene tile after padding the rendering extent.
     pub fn capacity([width, height]: [u32; 2]) -> Result<u32, String> {
-        width
-            .div_ceil(Self::TILE_SIZE)
-            .checked_mul(height.div_ceil(Self::TILE_SIZE))
-            .filter(|&size| size > 0)
-            .ok_or_else(|| format!("Invalid feedback extent {width}x{height}"))
+        FRHISurfaceCacheFeedbackParameters::default()
+            .capacity([width, height])
+            .map_err(|e| format!("Size default feedback: {e}"))
     }
 
     /// Decode a fenced allocation and clamp the append counter to the actual UAV size.
@@ -522,7 +518,7 @@ impl FRHISurfaceCacheFeedback {
         let Some((header, payload)) = words.split_first() else {
             return Err("Missing surface feedback allocator".into());
         };
-        if capacity == 0 || !tail.is_empty() || payload.is_empty() {
+        if capacity == 0 || !tail.is_empty() {
             return Err(format!(
                 "Invalid surface feedback allocation of {} bytes",
                 data.len()
@@ -559,8 +555,69 @@ impl FRHISurfaceCacheFeedback {
     }
 }
 
+/// Describe one surface feedback dispatch without retaining a renderer object.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHISurfaceCacheFeedbackParameters {
+    pub enabled: bool,
+    pub tile_size: u32,
+    pub unique_elements: u32,
+    pub res_level_bias: f32,
+}
+
+impl Default for FRHISurfaceCacheFeedbackParameters {
+    /// Initialize the standard feedback grid for an opaque view.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tile_size: 16,
+            unique_elements: 1024,
+            res_level_bias: -0.5,
+        }
+    }
+}
+
+impl FRHISurfaceCacheFeedbackParameters {
+    /// Validate power-of-two addressing before reserving UAV ranges.
+    pub fn capacity(self, [width, height]: [u32; 2]) -> Result<u32, String> {
+        if !self.tile_size.is_power_of_two()
+            || self.tile_size > 256
+            || !self.unique_elements.is_power_of_two()
+            || self.unique_elements > 16384
+            || !self.res_level_bias.is_finite()
+        {
+            return Err(format!("Invalid surface feedback grid {self:?}"));
+        }
+        let tiles = |extent: u32| {
+            extent
+                .checked_next_multiple_of(8)
+                .map(|padded| padded.div_ceil(self.tile_size))
+        };
+        tiles(width)
+            .zip(tiles(height))
+            .and_then(|(x, y)| x.checked_mul(y))
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("Invalid feedback extent {width}x{height}"))
+    }
+
+    /// Pack both in-tile sample coordinates and the wrap mask into one shader word.
+    pub fn tile_word(self, [x, y]: [u32; 2]) -> Result<u32, String> {
+        if x >= self.tile_size
+            || y >= self.tile_size
+            || self.tile_size > 256
+            || !self.tile_size.is_power_of_two()
+        {
+            return Err(format!(
+                "Feedback sample {x},{y} outside tile {}",
+                self.tile_size
+            ));
+        }
+        Ok(x | (y << 8) | ((self.tile_size - 1) << 16))
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub struct FRHICardCapture {
+    pub feedback_parameters: FRHISurfaceCacheFeedbackParameters,
     pub feedback: FRHISurfaceCacheFeedback,
     pub feedback_jitter: [u32; 2],
     pub feedback_frame: u32,
@@ -991,8 +1048,39 @@ impl FRHIReflectionDenoiserParameters {
     }
 }
 
+/// Keep first-hit surface sampling independent of screen-space ray generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIReflectionHardwareRayTracing {
+    pub bias: f32,
+    pub normal_bias: f32,
+    pub pullback: f32,
+    pub high_res_surface: bool,
+    pub surface_cache_feedback: bool,
+}
+
+impl FRHIReflectionHardwareRayTracing {
+    /// Bind the last four position words without disturbing foliage or feedback page counts.
+    pub fn continuation_constants(self) -> Result<[u32; 4], String> {
+        if ![self.bias, self.normal_bias, self.pullback]
+            .into_iter()
+            .all(f32::is_finite)
+        {
+            return Err(format!(
+                "Non-finite reflection continuation settings {self:?}"
+            ));
+        }
+        Ok([
+            self.bias.to_bits(),
+            self.normal_bias.to_bits(),
+            self.pullback.to_bits(),
+            u32::from(self.high_res_surface),
+        ])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
+    pub hardware: FRHIReflectionHardwareRayTracing,
     pub denoiser: FRHIReflectionDenoiserParameters,
     pub sample_scene_color: bool,
     pub scene_color_relative_depth_thickness: f32,
@@ -1189,6 +1277,7 @@ pub type FBuildSceneGraph = fn(
 
 pub struct FRHIFrame<'a> {
     pub view_frame_index: u32,
+    pub state_prev_view_info_is_read_only: bool,
     pub build_scene_graph: FBuildSceneGraph,
     pub radiance_cache: FRHIRadianceCacheParameters,
     pub blue_noise: Option<&'static FBlueNoiseTexture>,

@@ -356,9 +356,96 @@ impl FLumenSceneLightingSettings {
     }
 }
 
+/// Group feedback sampling and compaction controls in their original configuration domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FLumenSurfaceCacheFeedbackSettings {
+    pub enabled: bool,
+    tile_size: u32,
+    unique_elements: u32,
+    res_level_bias: u32,
+    min_page_hits: u32,
+}
+
+impl Default for FLumenSurfaceCacheFeedbackSettings {
+    /// Use the native feedback lattice and page admission threshold.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            tile_size: 16,
+            unique_elements: 1024,
+            res_level_bias: (-0.5f32).to_bits(),
+            min_page_hits: 16f32.to_bits(),
+        }
+    }
+}
+
+impl FLumenSurfaceCacheFeedbackSettings {
+    /// Return the power-of-two period used by both Morton jitter and page retention.
+    pub fn tile_size(self) -> u32 {
+        self.tile_size.clamp(1, 256).next_power_of_two()
+    }
+
+    /// Size the compacted buffer including its first counter record.
+    pub fn unique_elements(self) -> u32 {
+        self.unique_elements.clamp(1, 16 * 1024).next_power_of_two()
+    }
+
+    /// Expose the signed mip offset used by the surface sampling shader.
+    pub fn res_level_bias(self) -> f32 {
+        f32::from_bits(self.res_level_bias)
+    }
+
+    /// Preserve fractional thresholds when testing the packed page count.
+    pub fn min_page_hits(self) -> f32 {
+        f32::from_bits(self.min_page_hits)
+    }
+
+    /// Read signed settings before clamping negative capacities to their minimum.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let count = |name: &str, fallback: u32| -> Result<u32, String> {
+            let key = format!("r.LumenScene.SurfaceCache.Feedback.{name}");
+            let values = config.values(section, &key);
+            let Some(raw) = values.last() else {
+                return Ok(fallback);
+            };
+            let value = raw
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .parse::<i32>()
+                .map_err(|e| format!("Read [{section}] {key}={raw}: {e}"))?;
+            Ok(value.max(0) as u32)
+        };
+        let scalar = |name: &str, value: u32| {
+            let key = format!("r.LumenScene.SurfaceCache.Feedback.{name}");
+            FQualityLevels::scalar(config, section, &key, value)
+                .map_err(|e| format!("Read feedback control {key}: {e}"))
+        };
+        Ok(Self {
+            enabled: FQualityLevels::number(
+                config,
+                section,
+                "r.LumenScene.SurfaceCache.Feedback",
+                u32::from(self.enabled),
+            )
+            .map_err(|e| format!("Read surface cache feedback switch: {e}"))?
+                != 0,
+            tile_size: count("TileSize", self.tile_size)?,
+            unique_elements: count("UniqueElements", self.unique_elements)?,
+            res_level_bias: scalar("ResLevelBias", self.res_level_bias)?,
+            min_page_hits: scalar("MinPageHits", self.min_page_hits)?,
+        })
+    }
+}
+
 /// Preserve floating-point scalability values as bits for exact view history comparisons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FSurfaceCacheSettings {
+    pub feedback: FLumenSurfaceCacheFeedbackSettings,
+    pub keep_unused_pages: u32,
+    pub capture_invalidation: bool,
+    fixed_debug_resolution: u32,
     pub scene_view: FLumenSceneViewSettings,
     pub lighting: FLumenSceneLightingSettings,
     pub compress: u32,
@@ -388,6 +475,10 @@ impl Default for FSurfaceCacheSettings {
     fn default() -> Self {
         Self {
             scene_view: FLumenSceneViewSettings::default(),
+            feedback: Default::default(),
+            keep_unused_pages: 256,
+            capture_invalidation: true,
+            fixed_debug_resolution: (-1f32).to_bits(),
             lighting: FLumenSceneLightingSettings::default(),
             compress: 1,
             atlas_size: 4096,
@@ -414,6 +505,12 @@ impl Default for FSurfaceCacheSettings {
 }
 
 impl FSurfaceCacheSettings {
+    /// Apply the optional debug resolution before truncation and snapping.
+    pub fn card_resolution(self, projected: f32) -> f32 {
+        let fixed = f32::from_bits(self.fixed_debug_resolution);
+        if fixed > 0. { fixed } else { projected }
+    }
+
     /// Hold both the frame clock and per-page timestamps under either freeze mode.
     pub fn update_frame_frozen(self) -> bool {
         self.freeze || self.freeze_update_frame
@@ -423,6 +520,7 @@ impl FSurfaceCacheSettings {
     pub fn retains_pages(self, next: Self) -> bool {
         !next.recapture_every_frame
             && self.compress == next.compress
+            && self.feedback.res_level_bias == next.feedback.res_level_bias
             && self.atlas_size == next.atlas_size
             && self.allow_card_sharing == next.allow_card_sharing
             && self.allow_downsample_from_self == next.allow_downsample_from_self
@@ -496,6 +594,19 @@ impl FSurfaceCacheSettings {
         Ok(Self {
             fast_camera,
             ortho_min_resolution,
+            feedback: self
+                .feedback
+                .layered(config, section)
+                .map_err(|e| format!("Resolve surface sampling controls: {e}"))?,
+            keep_unused_pages: count("NumFramesToKeepUnusedPages", self.keep_unused_pages)?,
+            capture_invalidation: count(
+                "CardCaptureEnableInvalidation",
+                u32::from(self.capture_invalidation),
+            )? != 0,
+            fixed_debug_resolution: scalar(
+                "CardFixedDebugResolution",
+                self.fixed_debug_resolution,
+            )?,
             lighting: self
                 .lighting
                 .layered(config, section)

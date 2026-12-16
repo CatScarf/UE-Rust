@@ -140,8 +140,20 @@ bool LumenTwoSided(uint primitive)
     return flags!=0xffffffffu && (flags&0x40000000u)!=0;
 }
 
+// Select the geometric policy before traversal of the merged scene instance.
+static const uint LUMEN_KEEP_BACK_FACES=0;
+static const uint LUMEN_CULL_BACK_FACES=1;
+static const uint LUMEN_RETRACE_RECEIVER=2;
+
+// Filter one-sided back faces per section because both windings share a single BLAS.
+bool AcceptLumenMinimalHit(uint triangleIndex,bool frontFace,uint policy)
+{
+    if(frontFace || policy!=LUMEN_CULL_BACK_FACES)return true;
+    return LumenTwoSided(LumenTriangleMap[triangleIndex].x);
+}
+
 // Trace a minimal payload while preserving geometric orientation independently of shading normals.
-FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray)
+FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
 {
     FLumenMinimalRayResult result=(FLumenMinimalRayResult)0;
     result.distance=ray.TMax;
@@ -161,6 +173,8 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray)
             break;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        if(!AcceptLumenMinimalHit(query.CandidatePrimitiveIndex(),query.CandidateTriangleFrontFace(),policy))
+            continue;
         float3 pointOnRay=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
         if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
             query.CandidateTriangleBarycentrics(),pointOnRay,ray.Direction))
@@ -195,7 +209,7 @@ FLumenMinimalRayResult RetraceLumenReceiver(uint first,RayDesc ray,FLumenMinimal
     if(skip>0)
     {
         ray.TMin=skip;
-        return TraceLumenMinimalRay(first,ray);
+        return TraceLumenMinimalRay(first,ray,LUMEN_RETRACE_RECEIVER);
     }
     return hit;
 }
@@ -217,10 +231,10 @@ bool SampleLumenMinimalRayHit(uint first,RayDesc ray,FLumenMinimalRayResult hit,
 
 // Distinguish a geometric miss from a black occluder with no resident lighting sample.
 FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
-                                             float minimumSampleDistance,bool avoidSelf)
+                                             float minimumSampleDistance,uint policy)
 {
-    FLumenMinimalRayResult hit=TraceLumenMinimalRay(first,ray);
-    if(avoidSelf)hit=RetraceLumenReceiver(first,ray,hit);
+    FLumenMinimalRayResult hit=TraceLumenMinimalRay(first,ray,policy);
+    if(policy==LUMEN_RETRACE_RECEIVER)hit=RetraceLumenReceiver(first,ray,hit);
     FRayTracedLightingResult result=(FRayTracedLightingResult)0;
     result.primitive=hit.primitive;
     result.travel=hit.distance;

@@ -43,6 +43,10 @@ r.LumenScene.SurfaceCache.CardCapturesPerFrame=1
 r.LumenScene.SurfaceCache.CardCaptureRefreshFraction=0
 r.LumenScene.SurfaceCache.Compress=2
 r.LumenScene.SurfaceCache.AllowCardDownsampleFromSelf=0
+r.LumenScene.SurfaceCache.Feedback.TileSize=7
+r.LumenScene.SurfaceCache.Feedback.UniqueElements=100
+r.LumenScene.SurfaceCache.Feedback.MinPageHits=12.5
+r.LumenScene.SurfaceCache.Feedback.ResLevelBias=-0.25
 r.LumenScene.Radiosity.ProbeOcclusion=1
 r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
 r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
@@ -66,6 +70,10 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
     assert_eq!(task.captures_per_frame(), 1);
     let settings = quality.surface_cache;
     assert!(!settings.allow_downsample_from_self);
+    assert_eq!(settings.feedback.tile_size(), 8);
+    assert_eq!(settings.feedback.unique_elements(), 128);
+    assert_eq!(settings.feedback.min_page_hits(), 12.5);
+    assert_eq!(settings.feedback.res_level_bias(), -0.25);
     assert_eq!(settings.lighting.filter_kernel(), 2);
     assert_eq!(settings.lighting.fixed_jitter_index, -1);
     assert_eq!(settings.lighting.probe_occlusion_strength(), 0.625);
@@ -428,6 +436,14 @@ fn check_feedback_pages(
     meshes: &[FLumenMeshCards],
 ) -> Result<(), String> {
     let feedback = rhi::FRHISurfaceCacheFeedback::default();
+    let params = rhi::FRHISurfaceCacheFeedbackParameters {
+        tile_size: 8,
+        unique_elements: 128,
+        ..Default::default()
+    };
+    assert_eq!(params.capacity([1307, 706])?, 164 * 89);
+    assert_eq!(params.tile_word([7, 3])?, 0x70307);
+    assert!(params.tile_word([8, 0]).is_err());
     let mut requests = [0u8; 16];
     requests[..4].copy_from_slice(&1u32.to_le_bytes());
     let usage = [7u32, 0, 0, 0, 9, 0].map(u32::to_le_bytes).concat();

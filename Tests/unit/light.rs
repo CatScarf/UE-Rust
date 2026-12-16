@@ -165,7 +165,7 @@ pub fn film() {
     };
     assert!(settings.lumen_gi);
     let Ok(file)=ue_core::config::FConfigFile::parse(
-        b"[SystemSettings]\nr.Lumen.Reflections.DownsampleCheckerboard=1\nr.Lumen.Reflections.MaxRoughnessToTraceClamp=0.25\n[ConsoleVariables]\nr.Lumen.Reflections.ScreenSpaceReconstruction.NumSamples=7\n"
+        b"[SystemSettings]\nr.Lumen.Reflections.DownsampleCheckerboard=1\nr.Lumen.Reflections.MaxRoughnessToTraceClamp=0.25\nr.Lumen.HardwareRayTracing.PullbackBias=4\nr.Lumen.Reflections.HardwareRayTracing.NormalBias=0.25\nr.Lumen.Reflections.HiResSurface=0\n[ConsoleVariables]\nr.Lumen.Reflections.ScreenSpaceReconstruction.NumSamples=7\n"
     ) else { panic!("Valid reflection configuration could not be parsed") };
     let controls = ue_engine::FPostProcessSettings::from_config(&file);
     let Ok(controls) = controls else {
@@ -175,6 +175,11 @@ pub fn film() {
     assert_eq!(controls.lumen_reflections.sample_count(1.5), 11);
     assert_eq!(controls.lumen_reflections.max_roughness(0.4), 0.25);
     assert_eq!(controls.lumen_reflections.foliage_roughness, 0.2);
+    let hw = controls.lumen_reflections;
+    assert_eq!(hw.hardware_pullback, 4.);
+    assert_eq!(hw.hardware_normal_bias, 0.25);
+    assert!(!hw.high_res_surface);
+    assert!(hw.surface_cache_feedback);
     assert_eq!(
         settings.reflection_method,
         ue_engine::EReflectionMethod::ScreenSpace

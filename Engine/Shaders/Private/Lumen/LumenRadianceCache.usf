@@ -62,7 +62,7 @@ void TraceRadianceCache(uint slot,uint ray)
     segment.Direction=direction;
     segment.TMin=minimum;
     segment.TMax=max(minimum,ExposurePercentiles.x);
-    FRayTracedLightingResult lighting=TraceSurfaceCacheRay(first,segment,coneSpread,0,false);
+    FRayTracedLightingResult lighting=TraceSurfaceCacheRay(first,segment,coneSpread,0,LUMEN_KEEP_BACK_FACES);
     distance=lighting.hit?lighting.travel:1e9;
     depth=EncodeProbeDepth(InitProbeDepth(lighting.travel,lighting.hit,lighting.frontFace,lighting.twoSided));
     radiance=lighting.radiance;

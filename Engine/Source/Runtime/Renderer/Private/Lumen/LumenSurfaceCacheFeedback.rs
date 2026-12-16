@@ -2,8 +2,6 @@ use crate::lumen_mesh_cards::{FLumenCard, MAX_RES_LEVEL, MIN_RES_LEVEL};
 use crate::lumen_scene_rendering::FSurfaceCacheRequest;
 use rhi::FRHISurfaceCacheFeedback;
 
-const MIN_PAGE_HITS: u32 = 16;
-
 #[derive(Default)]
 pub struct FLumenSurfaceCacheFeedback {
     pub(crate) readback: FRHISurfaceCacheFeedback,
@@ -20,10 +18,14 @@ impl FLumenSurfaceCacheFeedback {
         self.frame_index
     }
 
-    /// Reverse the tile sequence bits before separating the interleaved X and Y lanes.
-    pub fn tile_jitter(&self) -> [u32; 2] {
-        let bits = FRHISurfaceCacheFeedback::TILE_SIZE.ilog2();
-        let address = self.frame_index.reverse_bits() >> (32 - 2 * bits);
+    /// Select a deterministic feedback texel from the current submission index.
+    pub fn tile_jitter(&self, tile_size: u32) -> [u32; 2] {
+        let bits = tile_size.clamp(1, 256).next_power_of_two().ilog2();
+        let address = self
+            .frame_index
+            .reverse_bits()
+            .checked_shr(32 - 2 * bits)
+            .unwrap_or(0);
         std::array::from_fn(|axis| {
             (0..bits).fold(0, |value, bit| {
                 value | (((address >> (2 * bit + axis as u32)) & 1) << bit)
@@ -97,10 +99,11 @@ impl FLumenSurfaceCacheFeedback {
         &'a self,
         cards: &'a [&'a FLumenCard],
         origins: &'a [[f64; 3]],
+        minimum_hits: f32,
     ) -> impl Iterator<Item = FSurfaceCacheRequest> + 'a {
         self.compacted.iter().filter_map(move |&[address, info]| {
             let hits = info >> 16;
-            if hits <= MIN_PAGE_HITS {
+            if hits as f32 <= minimum_hits {
                 return None;
             }
             let card_index = (address & 0x00ff_ffff) as usize;

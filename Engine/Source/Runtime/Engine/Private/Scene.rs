@@ -23,18 +23,21 @@ struct FReflectionConfig<'a>(&'a ue_core::config::FConfigFile);
 
 impl FReflectionConfig<'_> {
     /// Locate the final assignment within the highest-priority configuration section.
-    fn value(&self, name: &str) -> Option<&str> {
-        let key = format!("r.Lumen.Reflections.{name}");
+    fn lookup(&self, key: &str) -> Option<&str> {
         for section in [
             "ConsoleVariables",
             "SystemSettings",
             "/Script/Engine.RendererSettings",
         ] {
-            if let Some(value) = self.0.values(section, &key).last() {
+            if let Some(value) = self.0.values(section, key).last() {
                 return Some(value.trim());
             }
         }
         None
+    }
+    /// Resolve a reflection option without crossing into another rendering subsystem.
+    fn value(&self, name: &str) -> Option<&str> {
+        self.lookup(&format!("r.Lumen.Reflections.{name}"))
     }
 
     /// Parse signed integer controls before applying their individual render bounds.
@@ -53,14 +56,20 @@ impl FReflectionConfig<'_> {
 
     /// Reject non-finite inputs before constructing shader constants.
     fn scalar(&self, name: &str, default: f32) -> Result<f32, String> {
-        let Some(value) = self.value(name) else {
+        self.scalar_key(&format!("r.Lumen.Reflections.{name}"), default)
+            .map_err(|e| format!("Read reflection scalar {name}: {e}"))
+    }
+
+    /// Read shared traversal controls from their original fully qualified names.
+    fn scalar_key(&self, name: &str, default: f32) -> Result<f32, String> {
+        let Some(value) = self.lookup(name) else {
             return Ok(default);
         };
         let number = value
             .parse::<f32>()
-            .map_err(|e| format!("Invalid r.Lumen.Reflections.{name}={value}: {e}"))?;
+            .map_err(|e| format!("Invalid {name}={value}: {e}"))?;
         if !number.is_finite() {
-            return Err(format!("Non-finite r.Lumen.Reflections.{name}={value}"));
+            return Err(format!("Non-finite {name}={value}"));
         }
         Ok(number)
     }
@@ -76,6 +85,11 @@ pub struct FLumenReflectionSettings {
     pub relative_depth_thickness: f32,
     pub history_depth_thickness: f32,
     pub sample_scene_color: i32,
+    pub hardware_ray_bias: f32,
+    pub hardware_normal_bias: f32,
+    pub hardware_pullback: f32,
+    pub high_res_surface: bool,
+    pub surface_cache_feedback: bool,
     pub sample_scene_depth: f32,
     pub sample_scene_normal: f32,
     pub roughness_override: f32,
@@ -116,6 +130,11 @@ impl Default for FLumenReflectionSettings {
             relative_depth_thickness: 0.005,
             history_depth_thickness: 0.005,
             sample_scene_color: 1,
+            hardware_ray_bias: 0.1,
+            hardware_normal_bias: 0.1,
+            hardware_pullback: 8.,
+            high_res_surface: true,
+            surface_cache_feedback: true,
             sample_scene_depth: 0.01,
             sample_scene_normal: 85.,
             roughness_override: -1.,
@@ -179,6 +198,18 @@ impl FLumenReflectionSettings {
             self.history_depth_thickness,
         )?;
         self.sample_scene_color = c.integer("SampleSceneColorAtHit", self.sample_scene_color)?;
+        self.hardware_ray_bias = c.scalar("HardwareRayTracing.Bias", self.hardware_ray_bias)?;
+        self.hardware_normal_bias =
+            c.scalar("HardwareRayTracing.NormalBias", self.hardware_normal_bias)?;
+        self.hardware_pullback = c
+            .scalar_key(
+                "r.Lumen.HardwareRayTracing.PullbackBias",
+                self.hardware_pullback,
+            )
+            .map_err(|e| format!("Read ray continuation pullback: {e}"))?;
+        self.high_res_surface = c.integer("HiResSurface", self.high_res_surface.into())? != 0;
+        self.surface_cache_feedback =
+            c.integer("SurfaceCacheFeedback", self.surface_cache_feedback.into())? != 0;
         self.sample_scene_depth = c.scalar(
             "SampleSceneColorRelativeDepthThickness",
             self.sample_scene_depth,

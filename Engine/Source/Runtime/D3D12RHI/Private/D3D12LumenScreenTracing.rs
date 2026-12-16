@@ -5,6 +5,8 @@ pub(super) struct FScreenTraceHistory {
     storage: Option<(ID3D12Resource, usize)>,
     extent: [u32; 2],
     valid: bool,
+    committed_extent: Option<[u32; 2]>,
+    read_only: bool,
 }
 
 impl FScreenTraceHistory {
@@ -20,6 +22,8 @@ impl FScreenTraceHistory {
             storage: None,
             extent: [0; 2],
             valid: false,
+            committed_extent: None,
+            read_only: false,
         })
     }
 
@@ -29,11 +33,13 @@ impl FScreenTraceHistory {
         size: [u32; 2],
         enabled: bool,
         reproject: bool,
+        read_only: bool,
     ) -> Result<(), String> {
         let state = &mut rhi.screen_history;
-        state.valid &= enabled && reproject && state.extent == size;
+        state.valid = enabled && reproject && state.committed_extent == Some(size);
+        state.read_only = read_only;
         state.extent = if enabled { size } else { [0; 2] };
-        if !enabled {
+        if !enabled || read_only {
             return Ok(());
         }
         let bytes = size
@@ -55,6 +61,7 @@ impl FScreenTraceHistory {
                 .map_err(|e| format!("Allocate {bytes} bytes of scene history: {e}"))?;
             rhi.screen_history.storage = Some((buffer, bytes));
             rhi.screen_history.valid = false;
+            rhi.screen_history.committed_extent = None;
         }
         Ok(())
     }
@@ -66,7 +73,9 @@ impl FScreenTraceHistory {
 
     /// Make only a completed frame eligible for reprojection.
     pub(super) fn complete(&mut self) {
-        self.valid = self.extent != [0; 2];
+        if !self.read_only {
+            self.committed_extent = (self.extent != [0; 2]).then_some(self.extent);
+        }
     }
 
     /// Import history once before both tracing passes and expose exactly the consumed pixels.
@@ -122,6 +131,21 @@ impl FScreenTraceHistory {
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         if self.extent == [0; 2] {
+            return Ok(());
+        }
+        if self.read_only {
+            if self.valid {
+                let (buffer, _) = self
+                    .storage
+                    .as_ref()
+                    .ok_or("Missing borrowed scene history")?;
+                FD3D12DynamicRHI::transition(
+                    list,
+                    buffer,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                );
+            }
             return Ok(());
         }
         let scene = scene.ok_or("Missing linear screen history source")?;

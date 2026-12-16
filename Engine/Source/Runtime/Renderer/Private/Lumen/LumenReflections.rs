@@ -60,6 +60,13 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
         return None;
     }
     Some(FRHIReflectionParameters {
+        hardware: rhi::FRHIReflectionHardwareRayTracing {
+            bias: c.hardware_ray_bias,
+            normal_bias: c.hardware_normal_bias,
+            pullback: c.hardware_pullback,
+            high_res_surface: c.high_res_surface,
+            surface_cache_feedback: lumen && c.surface_cache_feedback,
+        },
         denoiser: denoiser_parameters(view),
         sample_scene_color: lumen
             && ((c.sample_scene_color != 0 && screen_traces) || c.sample_scene_color == 2),

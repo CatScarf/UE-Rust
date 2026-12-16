@@ -1,8 +1,12 @@
+use chaos::per_cell_gravity::TPerCellGravity;
 use chaos::per_particle_damp_velocity::FPerParticleDampVelocity;
 use chaos::per_particle_euler_step_velocity::FPerParticleEulerStepVelocity;
+use chaos::per_particle_external_forces::FPerParticleExternalForces;
 use chaos::per_particle_gravity::FPerParticleGravity;
 use chaos::per_particle_init_force::FPerParticleInitForce;
+use chaos::per_particle_pbd_ground_constraint::FPerParticlePBDGroundConstraint;
 use chaos::per_particle_pbdeuler_step::FPerParticlePBDEulerStep;
+use chaos::softs_simulation_space::{EChaosSoftsLocalDampingSpace, EChaosSoftsSimulationSpace};
 
 /// Compare two floating point values with an absolute tolerance.
 fn close(left: f64, right: f64, tolerance: f64) -> bool {
@@ -103,11 +107,61 @@ fn damp_velocity_rule() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify cell gravity, external forces, ground constraint and space enums.
+fn cell_forces_and_spaces() -> Result<(), String> {
+    let defaults = TPerCellGravity::default();
+    assert_eq!(defaults.acceleration, [0., -9.8, 0.]);
+    let gravity = TPerCellGravity::new([0., 1., 0.], 2.)
+        .map_err(|error| format!("Build cell gravity: {error}"))?;
+    assert_eq!(gravity.acceleration, [0., 2., 0.]);
+    let mut component = 1.;
+    gravity
+        .apply(1, &mut component, 0.5)
+        .map_err(|error| format!("Apply cell gravity: {error}"))?;
+    assert!(close(component, 2., 1e-12));
+    assert!(gravity.apply(3, &mut component, 0.5).is_err());
+    assert!(TPerCellGravity::new([f64::NAN, 0., 0.], 1.).is_err());
+
+    let external = FPerParticleExternalForces::new();
+    let mut force = [1., 2., 3.];
+    let mut torque = [0.; 3];
+    external.apply(&mut force, [1., 0., 0.], &mut torque, [0., 1., 0.]);
+    assert_eq!(force, [2., 2., 3.]);
+    assert_eq!(torque, [0., 1., 0.]);
+
+    let ground = FPerParticlePBDGroundConstraint::new(0.5)
+        .map_err(|error| format!("Build ground constraint: {error}"))?;
+    let mut position = [-1., 0.2, 3.];
+    ground
+        .apply(&mut position, 1.)
+        .map_err(|error| format!("Apply ground constraint: {error}"))?;
+    assert_eq!(position, [-1., 0.5, 3.]);
+    ground
+        .apply(&mut position, 1.)
+        .map_err(|error| format!("Apply ground constraint again: {error}"))?;
+    assert_eq!(position[1], 0.5);
+    let mut fixed_position = [0., 0., 0.];
+    ground
+        .apply(&mut fixed_position, 0.)
+        .map_err(|error| format!("Apply fixed ground constraint: {error}"))?;
+    assert_eq!(fixed_position[1], 0.);
+    assert!(ground.apply(&mut position, -1.).is_err());
+    assert!(FPerParticlePBDGroundConstraint::new(f64::NAN).is_err());
+
+    assert_eq!(EChaosSoftsSimulationSpace::WorldSpace as u8, 0);
+    assert_eq!(EChaosSoftsSimulationSpace::ComponentSpace as u8, 1);
+    assert_eq!(EChaosSoftsSimulationSpace::ReferenceBoneSpace as u8, 2);
+    assert_eq!(EChaosSoftsLocalDampingSpace::CenterOfMass as u8, 0);
+    assert_eq!(EChaosSoftsLocalDampingSpace::ReferenceBoneSpace as u8, 1);
+    Ok(())
+}
+
 /// Run all per-particle rule checks.
 pub fn run() -> Result<(), String> {
     gravity_rule().map_err(|error| format!("Per-particle gravity: {error}"))?;
     velocity_and_force_rules().map_err(|error| format!("Per-particle velocity rules: {error}"))?;
     pbd_euler_step().map_err(|error| format!("Per-particle PBD Euler step: {error}"))?;
     damp_velocity_rule().map_err(|error| format!("Per-particle damping: {error}"))?;
+    cell_forces_and_spaces().map_err(|error| format!("Cell forces and spaces: {error}"))?;
     Ok(())
 }

@@ -198,8 +198,17 @@ pub mod pbd_suspension_constraint_types;
 pub mod pbd_suspension_constraints;
 #[path = "../../Public/Chaos/PBDVolumeConstraint.rs"]
 pub mod pbd_volume_constraint;
+#[path = "../../Public/Chaos/PerCellGravity.rs"]
+pub mod per_cell_gravity;
 #[path = "../../Public/Chaos/PerParticleDampVelocity.rs"]
 pub mod per_particle_damp_velocity;
+#[path = "../../Public/Chaos/PerParticleExternalForces.rs"]
+pub mod per_particle_external_forces;
+#[path = "../../Public/Chaos/PerParticlePBDGroundConstraint.rs"]
+pub mod per_particle_pbd_ground_constraint;
+#[path = "../../Public/Chaos/SoftsSimulationSpace.rs"]
+pub mod softs_simulation_space;
+
 #[path = "../../Public/Chaos/PerParticleEulerStepVelocity.rs"]
 pub mod per_particle_euler_step_velocity;
 #[path = "../../Public/Chaos/PerParticleGravity.rs"]

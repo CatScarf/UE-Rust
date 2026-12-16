@@ -276,4 +276,9 @@ impl FGatedLoudnessHistogram {
         }
         Some(bs1770::mean_square_to_lufs(gated_sum / gated_count as f64))
     }
+
+    /// Delegate loudness range computation to the base histogram.
+    pub fn compute_loudness_range(&self) -> Option<f32> {
+        self.histogram.compute_loudness_range()
+    }
 }

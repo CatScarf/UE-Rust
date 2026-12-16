@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+crossbeam-queue.workspace = true
 hashbrown.workspace = true
 signal-processing = { path = "../SignalProcessing" }
 smallvec.workspace = true

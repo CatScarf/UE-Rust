@@ -724,6 +724,86 @@ fn bus_subsystem_patches_and_required_submixes() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify live mixer device wiring for loudness subsystem, device notifications, and watchdog.
+fn loudness_subsystem_and_device_notifications() -> Result<(), String> {
+    use audio_mixer::audio_device_notification_subsystem as notify;
+    use audio_mixer::loudness_monitor::FLoudnessSegmentSettings;
+    use audio_mixer::loudness_monitor_subsystem::ULoudnessMonitorSubsystem;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    let device = Rc::new(RefCell::new(FMixerDevice::new(48_000, 2, 480)?));
+    {
+        let mut dev = device.borrow_mut();
+        dev.initialize_hardware();
+        dev.loudness_config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .b_enabled = true;
+        dev.output_watchdog.config_mut().b_enabled = true;
+        let wave = fixture_wave()?;
+        dev.source_manager.play(
+            wave,
+            FPlaybackParameters {
+                looping: Some(true),
+                volume: 0.25,
+                ..Default::default()
+            },
+        )?;
+    }
+
+    let mut sub = ULoudnessMonitorSubsystem::new();
+    sub.engine_subsystem.attach_mixer_device(Rc::clone(&device));
+    assert!(sub.is_measurement_available());
+
+    let seg = sub.begin_segment(FLoudnessSegmentSettings::default());
+    assert!(seg > 0);
+    let mut block = vec![0.0f32; 480 * 2];
+    for i in 0..120 {
+        {
+            let mut dev = device.borrow_mut();
+            assert!(dev.on_process_audio_stream(&mut block));
+        }
+        if (i + 1) % 40 == 0 {
+            assert!(sub.checkpoint_segment(seg).is_some());
+        }
+    }
+    let summary = sub
+        .end_segment(seg)
+        .ok_or_else(|| "Expected loudness summary from live mixer".to_string())?;
+    assert!(summary.measured_sec > 0.7);
+    assert!(summary.integrated_lufs.is_some());
+
+    let mut notif = notify::UAudioDeviceNotificationSubsystem::new();
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let ev_a = Arc::clone(&events);
+    let h1 = notif.add_device_added_listener(move |id| {
+        ev_a.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(format!("Added:{id}"));
+    });
+    let ev_b = Arc::clone(&events);
+    let h2 = notif.add_device_state_changed_listener(move |id, state| {
+        ev_b.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(format!("{id}:{state:?}"));
+    });
+    notif.on_device_added("Dev-1", true);
+    notif.on_device_added("Capture-1", false);
+    notif.on_device_state_changed("Dev-1", notify::EAudioDeviceState::Unplugged, true);
+    notif.on_default_render_device_changed(notify::EAudioDeviceRole::Console, "Dev-2");
+    notif.remove_listener(h1);
+    notif.remove_listener(h2);
+    notif.on_device_removed("Dev-1", true);
+    let logged = events.lock().unwrap_or_else(|p| p.into_inner());
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[0], "Added:Dev-1");
+    assert_eq!(logged[1], "Dev-1:Unplugged");
+    assert_eq!(notif.recorded_events().len(), 4);
+    Ok(())
+}
+
 /// Run the submix, effects, bus and reverb parity checks.
 pub fn run() -> Result<(), String> {
     submix_routing().map_err(|e| format!("Submix routing: {e}"))?;
@@ -735,5 +815,7 @@ pub fn run() -> Result<(), String> {
     render_scheduler_dag_and_cycles().map_err(|e| format!("Render scheduler: {e}"))?;
     bus_subsystem_patches_and_required_submixes()
         .map_err(|e| format!("Bus subsystem & required submixes: {e}"))?;
+    loudness_subsystem_and_device_notifications()
+        .map_err(|e| format!("Loudness subsystem & notifications: {e}"))?;
     Ok(())
 }

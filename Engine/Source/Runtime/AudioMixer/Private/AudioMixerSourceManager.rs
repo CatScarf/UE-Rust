@@ -7,6 +7,8 @@ use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLP
 use signal_processing::multithreaded_patching::{FPatchInput, FPatchOutputStrongPtr};
 #[path = "AudioBusSubsystem.rs"]
 pub mod audio_bus_subsystem;
+#[path = "AudioDeviceNotificationSubsystem.rs"]
+pub mod audio_device_notification_subsystem;
 #[path = "../Classes/Generators/AudioGenerator.rs"]
 pub mod audio_generator;
 #[path = "Quartz/AudioMixerClock.rs"]
@@ -17,8 +19,12 @@ pub mod audio_mixer_clock_handle;
 pub mod audio_mixer_clock_manager;
 #[path = "AudioMixerCVars.rs"]
 pub mod audio_mixer_cvars;
+#[path = "AudioMixerEngineSubsystem.rs"]
+pub mod audio_mixer_engine_subsystem;
 #[path = "AudioMixerGeneratorSource.rs"]
 pub mod audio_mixer_generator_source;
+#[path = "AudioOutputWatchdog.rs"]
+pub mod audio_output_watchdog;
 #[path = "AudioMixerBus.rs"]
 pub mod bus;
 #[path = "AudioMixerChannelMaps.rs"]
@@ -31,6 +37,10 @@ pub mod generator_source;
 pub mod loudness_accumulator;
 #[path = "LoudnessBlockMeter.rs"]
 pub mod loudness_block_meter;
+#[path = "LoudnessMonitor.rs"]
+pub mod loudness_monitor;
+#[path = "LoudnessMonitorSubsystem.rs"]
+pub mod loudness_monitor_subsystem;
 #[path = "AudioMixerDevice.rs"]
 pub mod mixer_device;
 #[path = "Quartz/QuartzClockHandleErrors.rs"]

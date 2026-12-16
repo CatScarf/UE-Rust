@@ -1,11 +1,14 @@
 use crate::FMixerSourceManager;
 use crate::audio_bus_subsystem::UAudioBusSubsystem;
 use crate::audio_mixer_clock_manager::{FPersistentQuartzSubsystemData, FQuartzClockManager};
+use crate::audio_output_watchdog::{FAudioOutputWatchdog, FAudioPlatformDeviceInfo};
 use crate::bus::FAudioBusKey;
 use crate::channel_maps::EMonoChannelUpmixMethod;
+use crate::loudness_monitor::{FLoudnessMonitor, FLoudnessMonitorConfig};
 use crate::submix::{FMixerSubmix, FSoundEffectSubmixPtr};
 use crate::submix_effect_eq::FSubmixEffectSubmixEQ;
 use crate::submix_effect_reverb::FSubmixEffectReverb;
+use signal_processing::audio_channel_utils::EAudioMixerChannel;
 use signal_processing::multithreaded_patching::{FPatchOutput, FPatchOutputStrongPtr};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -113,6 +116,10 @@ pub struct FMixerDevice {
     pub bus_subsystem: UAudioBusSubsystem,
     pub quantized_event_clock_manager: FQuartzClockManager,
     pub quartz_subsystem_data: Arc<Mutex<FPersistentQuartzSubsystemData>>,
+    pub loudness_config: Arc<Mutex<FLoudnessMonitorConfig>>,
+    loudness_monitor: Option<FLoudnessMonitor>,
+    pub output_watchdog: FAudioOutputWatchdog,
+    pub b_is_using_null_device: bool,
     required_submix_ids: [Option<u32>; 4],
     pub b_initialized: bool,
     pub master_fade_volume: f32,
@@ -133,6 +140,13 @@ impl FMixerDevice {
         }
         let source_manager = FMixerSourceManager::new(sample_rate, 32)
             .map_err(|e| format!("Create source manager: {e}"))?;
+        let now = platform_seconds();
+        let initial_device = FAudioPlatformDeviceInfo {
+            device_id: "DefaultOutput".to_string(),
+            sample_rate: sample_rate as i32,
+            num_channels: num_output_channels as i32,
+            b_is_system_default: true,
+        };
         Ok(Self {
             source_manager,
             sample_rate: sample_rate as f32,
@@ -148,11 +162,61 @@ impl FMixerDevice {
                 sample_rate as f32,
             ),
             quartz_subsystem_data: Arc::new(Mutex::new(FPersistentQuartzSubsystemData::default())),
+            loudness_config: Arc::new(Mutex::new(FLoudnessMonitorConfig::default())),
+            loudness_monitor: None,
+            output_watchdog: FAudioOutputWatchdog::new(initial_device, "Software".to_string(), now),
+            b_is_using_null_device: false,
             required_submix_ids: [None; 4],
             b_initialized: false,
             master_fade_volume: 1.0,
             mono_channel_upmix_method: EMonoChannelUpmixMethod::EqualPower,
         })
+    }
+
+    /// Return whether loudness measurement is enabled and available on this device.
+    pub fn is_loudness_measurement_available(&self) -> bool {
+        !self.b_is_using_null_device
+            && self
+                .loudness_config
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .b_enabled
+    }
+
+    /// Return the loudness monitor if already constructed.
+    pub fn get_loudness_monitor(&self) -> Option<&FLoudnessMonitor> {
+        self.loudness_monitor.as_ref()
+    }
+
+    /// Return the loudness monitor mutably if already constructed.
+    pub fn get_loudness_monitor_mut(&mut self) -> Option<&mut FLoudnessMonitor> {
+        self.loudness_monitor.as_mut()
+    }
+
+    /// Lazily construct and return the loudness monitor when measurement is available.
+    pub fn get_or_create_loudness_monitor(&mut self) -> Option<&mut FLoudnessMonitor> {
+        if !self.is_loudness_measurement_available() {
+            return None;
+        }
+        if self.loudness_monitor.is_none() {
+            let channels = default_channel_types(self.num_output_channels);
+            self.loudness_monitor = Some(FLoudnessMonitor::new(
+                &channels,
+                self.sample_rate,
+                Arc::clone(&self.loudness_config),
+            ));
+        }
+        self.loudness_monitor.as_mut()
+    }
+
+    /// Return the device output watchdog.
+    pub fn get_output_watchdog(&self) -> &FAudioOutputWatchdog {
+        &self.output_watchdog
+    }
+
+    /// Return the device output watchdog mutably.
+    pub fn get_output_watchdog_mut(&mut self) -> &mut FAudioOutputWatchdog {
+        &mut self.output_watchdog
     }
 
     /// Initialize UE required Main, BaseDefault, Reverb, and Eq submixes and wire effect control.
@@ -338,9 +402,38 @@ impl FMixerDevice {
                 output[frame * channels + channel] = 0.0;
             }
         }
+        let now = platform_seconds();
+        if let Some(monitor) = &self.loudness_monitor {
+            monitor.on_render_exit(output, channels as i32, self.b_is_using_null_device);
+        }
+        self.output_watchdog
+            .on_render_exit(output, self.get_num_active_sources(), now);
         self.audio_clock += frames as f64 / self.sample_rate.max(1.0) as f64;
-        self.audio_clock_timing.update_time = platform_seconds();
+        self.audio_clock_timing.update_time = now;
         true
+    }
+}
+
+/// Build the default UE channel ordering for `num_channels`.
+fn default_channel_types(num_channels: usize) -> Vec<EAudioMixerChannel> {
+    const ORDER: [EAudioMixerChannel; 8] = [
+        EAudioMixerChannel::FrontLeft,
+        EAudioMixerChannel::FrontRight,
+        EAudioMixerChannel::FrontCenter,
+        EAudioMixerChannel::LowFrequency,
+        EAudioMixerChannel::BackLeft,
+        EAudioMixerChannel::BackRight,
+        EAudioMixerChannel::SideLeft,
+        EAudioMixerChannel::SideRight,
+    ];
+    match num_channels {
+        4 => vec![
+            EAudioMixerChannel::FrontLeft,
+            EAudioMixerChannel::FrontRight,
+            EAudioMixerChannel::BackLeft,
+            EAudioMixerChannel::BackRight,
+        ],
+        n => ORDER.iter().copied().take(n.min(ORDER.len())).collect(),
     }
 }
 

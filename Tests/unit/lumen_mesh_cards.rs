@@ -759,6 +759,7 @@ pub fn run() -> Result<(), String> {
     check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;
     propagate_global_lighting_changes();
     check_clipmap_camera();
+    check_card_span_and_ahs().map_err(|e| format!("Verify card spans and AHS: {e}"))?;
     let [a, b, c, d] = [
         [-20., -20., 0.],
         [20., -20., 0.],
@@ -1454,5 +1455,59 @@ fn check_history_projection() -> Result<(), String> {
         .resample_work_lists(true)
         .map_err(|e| format!("Clear invalidated mip: {e}"))?;
     assert_eq!(&reset[..4], &u32::MAX.to_le_bytes());
+    Ok(())
+}
+
+/// Verify multi-cell surfel spans, card Z margin clamping, and inline AHS traversal bits.
+fn check_card_span_and_ahs() -> Result<(), String> {
+    let settings = rhi::FRHILumenRayTracingSettings {
+        mode: rhi::ERHIAvoidSelfIntersectionsMode::Automatic,
+        max_iterations: 8192,
+        mesh_section_visibility_test: true,
+        force_two_sided_shadows: false,
+        direct_shadow_bias: [1., 1.],
+        skip_distances: [5., 1.],
+        min_sample_distance: 10.,
+        surface_cache_depth_bias: 10.,
+        screen_probe_bias: [0.1, 0.1, 8.],
+    };
+    assert_eq!(settings.traversal_word(false)? >> 30, 1);
+    assert_eq!(settings.traversal_word(true)? >> 30, 2);
+    let params = FClusteringParams {
+        max_lumen_mesh_cards: 12,
+        min_density: 0.2,
+        normal_threshold: 0.25,
+    };
+    let lower = [
+        [-20., -20., 0.],
+        [20., -20., 0.],
+        [20., 20., 0.],
+        [-20., 20., 0.],
+    ];
+    let upper = [
+        [-20., -20., 25.],
+        [20., -20., 25.],
+        [20., 20., 25.],
+        [-20., 20., 25.],
+    ];
+    let faces = [
+        [lower[0], lower[1], lower[2]],
+        [lower[0], lower[2], lower[3]],
+        [upper[0], upper[1], upper[2]],
+        [upper[0], upper[2], upper[3]],
+    ];
+    let data = params.build_mesh_cards(&faces, &[true; 4])?;
+    let z_cards: Vec<_> = data
+        .mesh_cards_build_data
+        .card_build_data
+        .iter()
+        .filter(|card| card.axis_aligned_direction_index >= 4)
+        .collect();
+    assert!(!z_cards.is_empty());
+    for card in z_cards {
+        assert!(card.obb.extent[0] <= 20.001 && card.obb.extent[1] <= 20.001);
+        assert!(card.obb.origin[2] + card.obb.extent[2] <= 35.001);
+        assert!(card.obb.origin[2] - card.obb.extent[2] >= -10.001);
+    }
     Ok(())
 }

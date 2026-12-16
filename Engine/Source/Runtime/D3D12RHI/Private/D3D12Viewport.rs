@@ -901,10 +901,16 @@ impl FD3D12DynamicRHI {
                                             let traversal = frame
                                                 .map(|f| f.radiance_cache.traversal)
                                                 .unwrap_or_default();
-                                            base.light_cards(list, pipeline, traversal, &mut dump)
-                                                .map_err(|e| {
-                                                    format!("Update Lumen direct lighting: {e}")
-                                                })?;
+                                            base.light_cards(
+                                                list,
+                                                pipeline,
+                                                traversal,
+                                                history.is_some(),
+                                                &mut dump,
+                                            )
+                                            .map_err(
+                                                |e| format!("Update Lumen direct lighting: {e}"),
+                                            )?;
                                         }
                                         let capture_pipeline =
                                             self.sky_view_pipeline.as_ref().filter(|_| {

@@ -147,10 +147,12 @@ impl FAxisAlignedDirectionBasis {
         bounds: [Vector; 2],
     ) -> FLumenCardBuildData {
         let [low, high] = self.local_bounds(bounds);
-        let min: Vector =
-            from_fn(|i| ((cluster.min[i] as f32 - [0., 0., 0.5][i]) * self.voxel_size).max(low[i]));
+        let margin = [0., 0., 10.];
+        let min: Vector = from_fn(|i| {
+            ((cluster.min[i] as f32 - [0., 0., 0.5][i]) * self.voxel_size).max(low[i] - margin[i])
+        });
         let max: Vector = from_fn(|i| {
-            ((cluster.max[i] as f32 + [1., 1., 1.5][i]) * self.voxel_size).min(high[i])
+            ((cluster.max[i] as f32 + [1., 1., 1.5][i]) * self.voxel_size).min(high[i] + margin[i])
         });
         let center = from_fn(|i| (max[i] + min[i]) * 0.5);
         let axis = |n: usize| from_fn(|i| f32::from(self.axes[n] == i));
@@ -250,9 +252,9 @@ impl FGenerateCardMeshContext<'_> {
         for cell in samples.chunk_by(|a, b| a.cell_z == b.cell_z) {
             let mut begin = 0;
             while begin + 1 < cell.len() {
-                let limit = samples[begin].min_ray_z;
+                let limit = cell[begin].min_ray_z;
                 let mut end = begin + 1;
-                while end < cell.len() && samples[end].min_ray_z == limit {
+                while end < cell.len() && cell[end].min_ray_z == limit {
                     end += 1;
                 }
                 let span = &samples[offset + begin..offset + end];
@@ -559,7 +561,7 @@ impl FClusteringParams {
         let card_build_data = if self.max_lumen_mesh_cards == 0 || !has_geometry {
             Vec::new()
         } else {
-            FSurfelScene::generate(&context, center, extent).cards(bounds, &context)
+            FSurfelScene::generate(&context, center, extent).cards([min, max], &context)
         };
         Ok(FCardRepresentationData {
             mesh_cards_build_data: FMeshCardsBuildData {

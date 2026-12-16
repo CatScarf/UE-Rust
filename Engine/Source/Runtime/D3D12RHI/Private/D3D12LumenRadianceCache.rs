@@ -55,7 +55,7 @@ pub(super) struct FLumenHardwareRayTracingParameters {
 }
 
 impl FLumenHardwareRayTracingParameters {
-    /// Resolve the desktop inline path without assuming support for inlined any-hit callbacks.
+    /// Resolve the desktop inline path with inlined any-hit self-intersection filtering enabled.
     pub(super) fn new(
         max_distance: f32,
         settings: rhi::FRHILumenRayTracingSettings,
@@ -79,7 +79,7 @@ impl FLumenHardwareRayTracingParameters {
             ));
         }
         let traversal = settings
-            .traversal_word(false)
+            .traversal_word(true)
             .map_err(|e| format!("Encode inline Lumen traversal policy: {e}"))?;
         Ok(Self {
             max_distance,

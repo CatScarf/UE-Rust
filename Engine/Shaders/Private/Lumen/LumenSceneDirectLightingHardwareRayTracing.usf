@@ -20,16 +20,33 @@ bool CardShadowOccluded(FLumenSurfaceCacheData receiver,FCardLightSample light)
                                                receiver.WorldNormal,ExposureLuminance.x);
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     bool forceTwoSided=asuint(ExposureLuminance.y)!=0;
-    uint flags=forceTwoSided?RAY_FLAG_NONE:RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
-    if(asuint(ExposurePercentiles.x)==0)flags|=RAY_FLAG_FORCE_OPAQUE;
+    uint mode=asuint(ExposurePercentiles.y)>>30;
+    uint flags=(mode==0 && !forceTwoSided)?RAY_FLAG_CULL_FRONT_FACING_TRIANGLES:RAY_FLAG_NONE;
+    bool rejectSelf=mode==2 && (asfloat(MeterScene)>0 || asfloat(ExposureHistory)>0);
+    if(rejectSelf)
+        flags|=RAY_FLAG_FORCE_NON_OPAQUE;
+    else if(asuint(ExposurePercentiles.x)==0)
+        flags|=RAY_FLAG_FORCE_OPAQUE;
     query.TraceRayInline(LumenAccelerationStructure,flags,LUMEN_INSTANCE_SHADOW,LumenTranslatedRay(ray));
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint index=LumenFaceIndex(query.CandidateInstanceContributionToHitGroupIndex(),query.CandidateGeometryIndex(),query.CandidatePrimitiveIndex());
         uint2 record=LumenTriangleMap[index];
-        if(LumenMinimalRayAnyHitShader(record.x,true))
-            query.CommitNonOpaqueTriangleHit();
+        if(!LumenMinimalRayAnyHitShader(record.x,true))continue;
+        if(mode==2)
+        {
+            float hitT=query.CandidateTriangleRayT();
+            if((record.x&0x40000000u)!=0)
+            {
+                if(hitT<asfloat(ExposureHistory))continue;
+            }
+            else if(!query.CandidateTriangleFrontFace() && hitT<asfloat(MeterScene))
+            {
+                continue;
+            }
+        }
+        query.CommitNonOpaqueTriangleHit();
     }
     return query.CommittedStatus()==COMMITTED_TRIANGLE_HIT;
 }

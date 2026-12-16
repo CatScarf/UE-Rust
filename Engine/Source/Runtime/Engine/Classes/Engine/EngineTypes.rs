@@ -50,10 +50,21 @@ impl FLightingChannels {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ENaniteFallbackTarget {
+    #[default]
+    Auto,
+    PercentTriangles,
+    RelativeError,
+}
+
 pub struct FMeshNaniteSettings {
     pub enabled: bool,
     pub normal_precision: i32,
     pub position_precision: i32,
+    pub fallback_target: ENaniteFallbackTarget,
+    pub fallback_percent_triangles: f32,
+    pub fallback_relative_error: f32,
 }
 
 impl Default for FMeshNaniteSettings {
@@ -63,6 +74,9 @@ impl Default for FMeshNaniteSettings {
             enabled: false,
             normal_precision: -1,
             position_precision: i32::MIN,
+            fallback_target: ENaniteFallbackTarget::Auto,
+            fallback_percent_triangles: 1.,
+            fallback_relative_error: 1.,
         }
     }
 }
@@ -83,6 +97,50 @@ impl FMeshNaniteSettings {
             .map_err(|e| format!("Decode static mesh Nanite settings: {e}"))
     }
 
+    /// Decode either an EnumProperty FName or a legacy ByteProperty for the fallback target.
+    fn read_fallback_target(
+        data: &[u8],
+        package: &FPackage,
+    ) -> Result<ENaniteFallbackTarget, String> {
+        if data.len() == 1 {
+            return Ok(match data[0] {
+                1 => ENaniteFallbackTarget::PercentTriangles,
+                2 => ENaniteFallbackTarget::RelativeError,
+                _ => ENaniteFallbackTarget::Auto,
+            });
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(data))
+            .map_err(|e| format!("Resolve Nanite fallback target: {e}"))?;
+        Ok(match name.rsplit("::").next().unwrap_or(name.as_str()) {
+            "PercentTriangles" => ENaniteFallbackTarget::PercentTriangles,
+            "RelativeError" => ENaniteFallbackTarget::RelativeError,
+            _ => ENaniteFallbackTarget::Auto,
+        })
+    }
+
+    /// Determine whether Nanite fallback decimation is active for this mesh.
+    pub fn is_fallback_reduced(&self) -> bool {
+        self.enabled
+            && match self.fallback_target {
+                ENaniteFallbackTarget::Auto => true,
+                ENaniteFallbackTarget::PercentTriangles => self.fallback_percent_triangles < 1.,
+                ENaniteFallbackTarget::RelativeError => self.fallback_relative_error > 0.,
+            }
+    }
+
+    /// Resolve triangle ratio and relative error tolerance using UE6 fallback rules.
+    pub fn fallback_parameters(&self) -> (f32, f32) {
+        match self.fallback_target {
+            ENaniteFallbackTarget::Auto => (1., 1.),
+            ENaniteFallbackTarget::PercentTriangles => {
+                (self.fallback_percent_triangles.clamp(0., 1.), 0.)
+            }
+            ENaniteFallbackTarget::RelativeError => (1., self.fallback_relative_error.max(0.)),
+        }
+    }
+
     /// Reuse the asset property stream when loading geometry and materials together.
     pub(crate) fn from_tags(tags: &[FPropertyTag<'_>], package: &FPackage) -> Result<Self, String> {
         let mut settings = Self::default();
@@ -95,6 +153,7 @@ impl FMeshNaniteSettings {
             package.summary.property_version(),
         )
         .map_err(|e| format!("Read Nanite settings: {e}"))?;
+        let mut explicit_target = false;
         for field in fields {
             match field.name.as_str() {
                 "bEnabled" => settings.enabled = field.flags & 16 != 0,
@@ -108,7 +167,32 @@ impl FMeshNaniteSettings {
                         .i32("NormalPrecision")
                         .map_err(|e| format!("Read Nanite normal precision: {e}"))?
                 }
+                "FallbackTarget" => {
+                    explicit_target = true;
+                    settings.fallback_target = Self::read_fallback_target(field.data, package)?;
+                }
+                "FallbackPercentTriangles" => {
+                    settings.fallback_percent_triangles = field
+                        .data
+                        .try_into()
+                        .map(f32::from_le_bytes)
+                        .map_err(|e| format!("Read Nanite fallback percent triangles: {e}"))?
+                }
+                "FallbackRelativeError" => {
+                    settings.fallback_relative_error = field
+                        .data
+                        .try_into()
+                        .map(f32::from_le_bytes)
+                        .map_err(|e| format!("Read Nanite fallback relative error: {e}"))?
+                }
                 _ => {}
+            }
+        }
+        if !explicit_target {
+            if settings.fallback_relative_error != 1. {
+                settings.fallback_target = ENaniteFallbackTarget::RelativeError;
+            } else if settings.fallback_percent_triangles != 1. {
+                settings.fallback_target = ENaniteFallbackTarget::PercentTriangles;
             }
         }
         Ok(settings)

@@ -147,12 +147,10 @@ impl FAxisAlignedDirectionBasis {
         bounds: [Vector; 2],
     ) -> FLumenCardBuildData {
         let [low, high] = self.local_bounds(bounds);
-        let margin = [0., 0., 10.];
-        let min: Vector = from_fn(|i| {
-            ((cluster.min[i] as f32 - [0., 0., 0.5][i]) * self.voxel_size).max(low[i] - margin[i])
-        });
+        let min: Vector =
+            from_fn(|i| ((cluster.min[i] as f32 - [0., 0., 0.5][i]) * self.voxel_size).max(low[i]));
         let max: Vector = from_fn(|i| {
-            ((cluster.max[i] as f32 + [1., 1., 1.5][i]) * self.voxel_size).min(high[i] + margin[i])
+            ((cluster.max[i] as f32 + [1., 1., 1.5][i]) * self.voxel_size).min(high[i])
         });
         let center = from_fn(|i| (max[i] + min[i]) * 0.5);
         let axis = |n: usize| from_fn(|i| f32::from(self.axes[n] == i));
@@ -561,7 +559,7 @@ impl FClusteringParams {
         let card_build_data = if self.max_lumen_mesh_cards == 0 || !has_geometry {
             Vec::new()
         } else {
-            FSurfelScene::generate(&context, center, extent).cards([min, max], &context)
+            FSurfelScene::generate(&context, center, extent).cards(bounds, &context)
         };
         Ok(FCardRepresentationData {
             mesh_cards_build_data: FMeshCardsBuildData {

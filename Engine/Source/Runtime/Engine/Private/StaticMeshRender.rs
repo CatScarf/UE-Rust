@@ -1,3 +1,10 @@
+pub struct FFallbackTriangle {
+    pub face: Triangle,
+    pub normals: Triangle,
+    pub uv0: Option<[[f32; 2]; 3]>,
+    pub instance: Option<usize>,
+}
+
 use super::{FMaterialResource, FStaticMaterial, FStaticMeshInstance, Triangle};
 use std::sync::OnceLock;
 
@@ -218,8 +225,37 @@ impl<'a> FStaticMeshBatch<'a> {
         Some((center, extent))
     }
 
+    /// Expose simplified Nanite fallback geometry when no dynamic displacement is active.
+    fn fallback(self) -> Option<(&'a super::nanite_data::FStaticMeshFallback, Option<usize>)> {
+        (!self.mesh.is_displaced() && self.text_page().is_none())
+            .then_some(self.mesh.fallback.as_deref())
+            .flatten()
+            .map(|fb| (fb, self.section.map(|s| s.polygon_group)))
+    }
+
+    /// Count simplified Nanite fallback triangles assigned to this batch.
+    pub fn fallback_count(self) -> usize {
+        self.fallback()
+            .map_or(0, |(fb, group)| fb.face_count(group))
+    }
+
+    /// Read one transformed fallback triangle with normals, UVs, and card instance owner.
+    pub fn fallback_triangle(self, slot: usize) -> Option<FFallbackTriangle> {
+        let (fb, group) = self.fallback()?;
+        let face = fb.face_index(group, slot);
+        Some(FFallbackTriangle {
+            face: *fb.faces.get(face)?,
+            normals: *fb.normals.get(face)?,
+            uv0: fb.uv0.get(face).copied(),
+            instance: fb.card_instance(face, !self.mesh.card_build.is_empty()),
+        })
+    }
+
     /// Count exactly the hierarchy rows and triangle rows submitted for this material.
     pub fn layout(self) -> (usize, usize) {
+        if let Some((fb, group)) = self.fallback() {
+            return fb.layout(self.mesh.ray_tracing_layout().1, group);
+        }
         let Some(section) = self.section else {
             return self.mesh.ray_tracing_layout();
         };
@@ -233,6 +269,9 @@ impl<'a> FStaticMeshBatch<'a> {
 
     /// Return the source triangle index for each leaf in hardware binding order.
     pub fn ray_tracing_face_order(self) -> &'a [usize] {
+        if let Some((fb, group)) = self.fallback() {
+            return fb.face_order(group);
+        }
         let tree = match self.section {
             Some(section) => section.tree(self.mesh.render_faces()),
             None => self.mesh.render_tree(),
@@ -242,6 +281,14 @@ impl<'a> FStaticMeshBatch<'a> {
 
     /// Share one packed source per material and transform across views.
     pub fn geometry(self) -> &'a render_core::FShaderParameters {
+        if let Some((fb, group)) = self.fallback() {
+            return fb.geometry(
+                self.mesh,
+                self.mesh.ray_tracing_layout().1,
+                !self.mesh.card_build.is_empty(),
+                group,
+            );
+        }
         let Some(section) = self.section else {
             return self.mesh.ray_tracing_geometry();
         };
@@ -330,6 +377,10 @@ impl FStaticMeshInstance {
             .collect();
         self.static_materials = resolved;
         self.sections = sections;
+        if let Some(mut fb) = self.fallback.take() {
+            fb.bind_sections(&self.sections);
+            self.fallback = Some(fb);
+        }
         self.update_shared_material();
         Ok(())
     }

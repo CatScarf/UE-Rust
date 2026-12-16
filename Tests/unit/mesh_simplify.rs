@@ -104,5 +104,53 @@ pub fn run() -> Result<(), String> {
     assert_eq!(last.mesh.vertices.len(), 3);
     assert_eq!(last.mesh.triangles.len(), 1);
     assert!(loss > 0.);
+    verify_fallback_simplification()?;
+    Ok(())
+}
+
+/// Verify UE6 Nanite fallback generation collapses fine waffle pits while retaining macro geometry.
+fn verify_fallback_simplification() -> Result<(), String> {
+    use nanite_builder::nanite_builder;
+
+    let grid = 16usize;
+    let pitch = 10f32;
+    let mut positions = Vec::new();
+    for y in 0..=grid {
+        for x in 0..=grid {
+            let pit = ((4..=5).contains(&x) && (4..=5).contains(&y))
+                || ((10..=11).contains(&x) && (10..=11).contains(&y));
+            let z = if pit { -3.2 } else { 0. };
+            positions.push([x as f32 * pitch, y as f32 * pitch, z]);
+        }
+    }
+    let mut triangles = Vec::new();
+    let mut polygon_groups = Vec::new();
+    for y in 0..grid {
+        for x in 0..grid {
+            let i = y * (grid + 1) + x;
+            let g = usize::from(x >= grid / 2);
+            triangles.push([i, i + 1, i + grid + 2]);
+            polygon_groups.push(g);
+            triangles.push([i, i + grid + 2, i + grid + 1]);
+            polygon_groups.push(g);
+        }
+    }
+    let normals = vec![[[0., 0., 1.]; 3]; triangles.len()];
+    let uv0 = vec![[[0., 0.], [1., 0.], [1., 1.]]; triangles.len()];
+    let input = nanite_builder::FFallbackMeshInput {
+        positions: &positions,
+        triangles: &triangles,
+        normals: &normals,
+        uv0: &uv0,
+        polygon_groups: &polygon_groups,
+    };
+    let reduced = nanite_builder::build_fallback_mesh(&input, 1., 1.)?
+        .ok_or("Expected Auto relative error fallback reduction")?;
+    assert!(reduced.triangles.len() < triangles.len());
+    assert!(reduced.polygon_groups.contains(&0) && reduced.polygon_groups.contains(&1));
+    assert!(
+        nanite_builder::build_fallback_mesh(&input, 1., 0.)?.is_none(),
+        "Disabled reduction should return None"
+    );
     Ok(())
 }

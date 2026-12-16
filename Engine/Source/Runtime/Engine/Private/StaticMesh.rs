@@ -11,6 +11,8 @@ mod instance_data;
 mod material_instance;
 #[path = "Components/StaticMeshComponentMotion.rs"]
 mod motion;
+#[path = "StaticMeshNaniteData.rs"]
+mod nanite_data;
 #[path = "Components/ProceduralMeshComponentMotion.rs"]
 mod procedural_motion;
 #[path = "StaticMeshSceneProxy.rs"]
@@ -26,7 +28,7 @@ mod spline_motion;
 #[path = "Components/TextRenderComponentMotion.rs"]
 mod text_motion;
 pub use material_instance::FMaterialUpdateContext;
-pub use sections::{FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
+pub use sections::{FFallbackTriangle, FMaterialBinding, FStaticMeshBatch, FStaticMeshSection};
 pub use source_data::FStaticMeshLODIndex;
 use std::{array, collections::BTreeMap, fs, path::PathBuf};
 use ue_core::transform::FTransform;
@@ -49,6 +51,7 @@ pub(crate) struct FStaticMeshRenderData {
     pub source_positions: Option<Box<[[f32; 3]]>>,
     pub sections: crate::static_material::FMeshSectionInfoMap,
     pub high_resolution: Option<Box<FMeshDescription>>,
+    pub fallback: Option<Box<FMeshDescription>>,
 }
 
 enum Geometry {
@@ -206,6 +209,11 @@ fn render_model_with_settings(
             grid.apply(&mut mesh.positions);
         }
         nanite_builder::FNormalEncoding::new(nanite.normal_precision).build(&mut mesh.normals);
+        if render.high_resolution.is_none() {
+            render.fallback = nanite_data::build_render_fallback(&mesh, &nanite)
+                .map_err(|e| format!("Build Nanite fallback mesh: {e}"))?
+                .map(Box::new);
+        }
     } else if has_settings {
         let settings = &render.build;
         settings.pack_basis(&mut mesh);
@@ -403,6 +411,7 @@ pub struct FStaticMeshInstance {
     pub size: [f32; 3],
     pub(crate) faces: Vec<Triangle>,
     pub(crate) nanite_ranges: Vec<std::ops::Range<usize>>,
+    pub(crate) fallback: Option<Box<nanite_data::FStaticMeshFallback>>,
     local_normals: Vec<Triangle>,
     local_tangents: Vec<FTangentTriangle>,
     tangents: Vec<FTangentTriangle>,
@@ -584,7 +593,7 @@ impl FStaticMeshInstance {
     }
 
     /// Remove axis lengths from the local vertex factory basis while retaining reflections.
-    fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
+    pub(crate) fn world_normals(source: &[Triangle], pose: FTransform) -> Vec<Triangle> {
         let signs = Self::axis_signs(pose);
         source
             .iter()
@@ -760,6 +769,7 @@ impl FStaticMeshInstance {
             original: None,
             procedural_source: None,
             nanite_ranges: Vec::new(),
+            fallback: None,
             procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
@@ -838,6 +848,7 @@ impl FStaticMeshInstance {
             original: None,
             procedural_source: None,
             nanite_ranges: Vec::new(),
+            fallback: None,
             procedural_revision: 0,
             displaced: None,
             render_id: Self::allocate_render_id(),
@@ -995,6 +1006,8 @@ impl FStaticMeshScene {
             let mut terrain = None;
             let mut spline_sources = BTreeMap::new();
             let mut custom_rows = Vec::new();
+            let mut card_count = 0usize;
+            let mut fallback_cards = Vec::new();
             let labels = world
                 .persistent_level
                 .as_ref()
@@ -1026,7 +1039,7 @@ impl FStaticMeshScene {
                         &resolve,
                     )
                     .map_err(|e| format!("Root {}: {e}", a.label))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, _))) =
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, settings))) =
                         cache.get(&component.mesh)
                     {
                         collision
@@ -1052,23 +1065,36 @@ impl FStaticMeshScene {
                         } else {
                             FTransform::identity()
                         };
+                        let card_active = !mesh.triangles.is_empty()
+                            && !pose.scale.iter().any(|v| v.abs() < 1e-8)
+                            && (settings.build.max_lumen_mesh_cards > 0
+                                || card_queue.has_distance_field());
+                        let card_base = card_active.then(|| {
+                            let base = card_count;
+                            card_count += 1;
+                            base
+                        });
                         merged
-                            .append(
+                            .append_part(
                                 (component.export, &component.root.name),
                                 mesh,
+                                settings.fallback.as_deref(),
                                 slots,
                                 &component.overrides,
                                 &[pose],
                                 &[],
+                                card_base,
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
-                        card_sources.push(FCardSource::new(
-                            component.primitive,
-                            false,
-                            &component.mesh,
-                            start..merged.mesh.triangles.len(),
-                            &[pose],
-                        ));
+                        if card_active {
+                            card_sources.push(FCardSource::new(
+                                component.primitive,
+                                false,
+                                &component.mesh,
+                                start..merged.mesh.triangles.len(),
+                                &[pose],
+                            ));
+                        }
                         if *nanite {
                             nanite_ranges.push(start..merged.mesh.triangles.len());
                         }
@@ -1155,7 +1181,7 @@ impl FStaticMeshScene {
                     }
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
-                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, _))) =
+                    if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, settings))) =
                         cache.get(&path)
                     {
                         let deformed;
@@ -1204,17 +1230,35 @@ impl FStaticMeshScene {
                         } else {
                             &child.instances
                         };
+                        let active_poses = poses
+                            .iter()
+                            .filter(|pose| !pose.scale.iter().any(|v| v.abs() < 1e-8))
+                            .count();
+                        let card_active = !deforming
+                            && active_poses > 0
+                            && !mesh.triangles.is_empty()
+                            && (settings.build.max_lumen_mesh_cards > 0
+                                || card_queue.has_distance_field());
+                        let card_base = card_active.then(|| {
+                            let base = card_count;
+                            card_count += active_poses;
+                            base
+                        });
                         merged
-                            .append(
+                            .append_part(
                                 (child.export, &child.name),
                                 mesh,
+                                (!deforming)
+                                    .then_some(settings.fallback.as_deref())
+                                    .flatten(),
                                 slots,
                                 &bindings,
                                 poses,
                                 &child.custom_data,
+                                card_base,
                             )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
-                        if !deforming {
+                        if card_active {
                             card_sources.push(FCardSource::new(
                                 primitive,
                                 child.instanced,
@@ -1273,12 +1317,17 @@ impl FStaticMeshScene {
                 component_slots = merged.component_slots;
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
+                fallback_cards = merged.fallback_cards;
+                let render_data = FStaticMeshRenderData {
+                    fallback: merged.fallback.map(Box::new),
+                    ..Default::default()
+                };
                 combined = Geometry::Source(
                     Box::new(merged.mesh),
                     merged.slots,
                     Default::default(),
                     false,
-                    Default::default(),
+                    Box::new(render_data),
                 );
                 (a.label.clone(), &combined, merged.overrides)
             } else if let Some(component) = &root {
@@ -1333,6 +1382,16 @@ impl FStaticMeshScene {
                         nanite_ranges.push(0..mesh.triangles.len());
                     }
                     instance.nanite_ranges = nanite_ranges;
+                    if let Some(fb) = settings.fallback.as_deref() {
+                        instance.fallback = Some(Box::new(
+                            nanite_data::FStaticMeshFallback::from_source(
+                                fb,
+                                render,
+                                fallback_cards,
+                            )
+                            .map_err(|e| format!("Transform fallback mesh {}: {e}", a.label))?,
+                        ));
+                    }
                     instance
                         .bind_instance_sections(
                             slots,

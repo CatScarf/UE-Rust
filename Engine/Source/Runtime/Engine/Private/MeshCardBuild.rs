@@ -52,6 +52,7 @@ struct FDistanceFieldSource {
 
 pub(crate) struct FAsyncCardRepresentationTask {
     ray_tracing: crate::mesh::FPositionVertexBuffer,
+    fallback_ray_tracing: Option<crate::mesh::FPositionVertexBuffer>,
     segments: Box<[FRayTracingGeometrySegmentFlags]>,
     bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
     render_box: [[f32; 3]; 2],
@@ -122,6 +123,11 @@ impl FCardSource {
 }
 
 impl FCardRepresentationAsyncQueue {
+    /// Report whether asset loading should prepare mesh distance fields and card metadata.
+    pub(crate) fn has_distance_field(&self) -> bool {
+        self.distance_field.is_some()
+    }
+
     /// Resolve the project settings once for all meshes in a scene.
     pub fn from_content(content: Option<&std::path::Path>) -> Result<Self, String> {
         let Some(root) = content.and_then(std::path::Path::parent) else {
@@ -270,6 +276,47 @@ impl FCardRepresentationAsyncQueue {
         flags.iter().map(|f| f.segment()).collect()
     }
 
+    /// Compute the content hash separating representation tasks by mesh, fallback, and material policy.
+    fn task_cache_key(
+        path: &str,
+        render: &crate::mesh::FStaticMeshRenderData,
+        budget: usize,
+        distance_field: Option<FDistanceFieldBuildSettings>,
+        segments: &[FRayTracingGeometrySegmentFlags],
+        channels: &[&[bool]],
+    ) -> [u8; 32] {
+        let mut key = blake3::Hasher::new();
+        if let Some(bounds) = render.bounds {
+            for v in bounds[0].mesh_data_box().into_iter().flatten() {
+                key.update(&v.to_le_bytes());
+            }
+        }
+        if let Some(field) = distance_field {
+            key.update(&field.resolution_scale.to_le_bytes());
+            key.update(&field.voxel_density.to_le_bytes());
+            key.update(&field.max_per_mesh_resolution.to_le_bytes());
+        }
+        key.update(&budget.to_le_bytes());
+        key.update(&[u8::from(render.fallback.is_some())]);
+        key.update(&channels[0].len().to_le_bytes());
+        key.update(&(path.len() as u64).to_le_bytes());
+        key.update(path.as_bytes());
+        key.update(&segments.len().to_le_bytes());
+        for segment in segments {
+            key.update(&segment.bits().to_le_bytes());
+        }
+        for channel in channels {
+            for word in channel.chunks(64) {
+                let bits = word
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |bits, (i, &flag)| bits | (u64::from(flag) << i));
+                key.update(&bits.to_le_bytes());
+            }
+        }
+        key.finalize().into()
+    }
+
     /// Share the immutable source by path, build settings and effective material sidedness.
     fn task(
         &mut self,
@@ -292,45 +339,30 @@ impl FCardRepresentationAsyncQueue {
             included.push(enabled);
             opaque.push(section.opaque && enabled);
         }
-        let mut key = blake3::Hasher::new();
-        if let Some(bounds) = render.bounds {
-            for v in bounds[0].mesh_data_box().into_iter().flatten() {
-                key.update(&v.to_le_bytes());
-            }
-        }
         let budget = settings.max_lumen_mesh_cards;
         let distance_field = self.distance_field.map(|base| FDistanceFieldBuildSettings {
             resolution_scale: settings.distance_field_resolution_scale,
             ..base
         });
-        if let Some(field) = distance_field {
-            key.update(&field.resolution_scale.to_le_bytes());
-            key.update(&field.voxel_density.to_le_bytes());
-            key.update(&field.max_per_mesh_resolution.to_le_bytes());
-        }
-        key.update(&budget.to_le_bytes());
-        key.update(&flags.len().to_le_bytes());
-        key.update(&(path.len() as u64).to_le_bytes());
-        key.update(path.as_bytes());
-        key.update(&segments.len().to_le_bytes());
-        for segment in &segments {
-            key.update(&segment.bits().to_le_bytes());
-        }
-        for channel in [&flags, &opaque, &included] {
-            for word in channel.chunks(64) {
-                let bits = word
-                    .iter()
-                    .enumerate()
-                    .fold(0u64, |bits, (i, &flag)| bits | (u64::from(flag) << i));
-                key.update(&bits.to_le_bytes());
-            }
-        }
-        let key = key.finalize().into();
+        let key = Self::task_cache_key(
+            path,
+            render,
+            budget,
+            distance_field,
+            &segments,
+            &[&flags, &opaque, &included],
+        );
         if let Some(task) = self.pending.get(&key) {
             return Ok(Arc::clone(task));
         }
         let ray_tracing = crate::mesh::FPositionVertexBuffer::from_mesh_description(base)
             .map_err(|e| format!("Prepare local ray tracing LOD for {path}: {e}"))?;
+        let fallback_ray_tracing = render
+            .fallback
+            .as_deref()
+            .map(crate::mesh::FPositionVertexBuffer::from_mesh_description)
+            .transpose()
+            .map_err(|e| format!("Prepare fallback ray tracing LOD for {path}: {e}"))?;
         let positions = render
             .source_positions
             .as_deref()
@@ -354,6 +386,7 @@ impl FCardRepresentationAsyncQueue {
             });
         let task = Arc::new(FAsyncCardRepresentationTask {
             ray_tracing,
+            fallback_ray_tracing,
             segments: segments.into_boxed_slice(),
             bounds,
             render_box: local.mesh_data_box(),
@@ -568,18 +601,51 @@ impl FStaticMeshInstance {
     }
 
     /// Translate a flattened component triangle back to its source policy.
-    pub(super) fn card_segment_flags(
+    pub(crate) fn card_segment_flags(
         &self,
         instance: usize,
         face: usize,
     ) -> FRayTracingGeometrySegmentFlags {
-        let source = &self.card_build[instance];
-        source
-            .task
-            .segments
-            .get(face - source.range.start)
+        let Some(source) = self.card_build.get(instance) else {
+            return FRayTracingGeometrySegmentFlags::default();
+        };
+        face.checked_sub(source.range.start)
+            .and_then(|local| source.task.segments.get(local))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// Resolve material segment flags for a fallback face using its owning card interval.
+    pub(crate) fn fallback_segment_flags(
+        &self,
+        instance: usize,
+        group: usize,
+    ) -> FRayTracingGeometrySegmentFlags {
+        let Some(source) = self.card_build.get(instance) else {
+            return FRayTracingGeometrySegmentFlags::default();
+        };
+        let primary_face = if self.sections().is_empty() {
+            Some(source.range.start)
+        } else {
+            self.sections()
+                .iter()
+                .find(|s| s.polygon_group == group)
+                .and_then(|section| {
+                    let tris = section.triangles();
+                    let pos = tris.partition_point(|&face| face < source.range.start);
+                    tris.get(pos)
+                        .copied()
+                        .filter(|&face| face < source.range.end)
+                })
+        };
+        primary_face
+            .map(|face| self.card_segment_flags(instance, face))
+            .unwrap_or_default()
+    }
+
+    /// Return the first primary triangle covered by the given card instance.
+    pub fn card_start(&self, instance: usize) -> Option<usize> {
+        self.card_build.get(instance).map(|build| build.range.start)
     }
 
     /// Resolve instance winding and independent card and shadow participation once per source face.
@@ -710,10 +776,26 @@ impl FStaticMeshInstance {
         if self.has_component_motion() || self.card_build.is_empty() {
             return None;
         }
+        let fallback = self.fallback.as_deref().filter(|_| !self.is_displaced());
         Some(
             self.card_build
                 .iter()
-                .map(|build| (build.range.start, &build.task.ray_tracing, build.transform)),
+                .enumerate()
+                .map(move |(index, build)| {
+                    if let Some(fb) = fallback {
+                        (
+                            fb.card_first_face(index),
+                            build
+                                .task
+                                .fallback_ray_tracing
+                                .as_ref()
+                                .unwrap_or(&build.task.ray_tracing),
+                            build.transform,
+                        )
+                    } else {
+                        (build.range.start, &build.task.ray_tracing, build.transform)
+                    }
+                }),
         )
     }
 

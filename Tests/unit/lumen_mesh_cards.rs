@@ -1505,9 +1505,9 @@ fn check_card_span_and_ahs() -> Result<(), String> {
         .collect();
     assert!(!z_cards.is_empty());
     for card in z_cards {
-        assert!(card.obb.extent[0] <= 20.001 && card.obb.extent[1] <= 20.001);
-        assert!(card.obb.origin[2] + card.obb.extent[2] <= 35.001);
-        assert!(card.obb.origin[2] - card.obb.extent[2] >= -10.001);
+        assert!(card.obb.extent[0] <= 21.001 && card.obb.extent[1] <= 21.001);
+        assert!(card.obb.origin[2] + card.obb.extent[2] <= 36.001);
+        assert!(card.obb.origin[2] - card.obb.extent[2] >= -11.001);
     }
     Ok(())
 }

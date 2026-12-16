@@ -618,14 +618,75 @@ pub(super) fn opaque(
             inputs.roughness,
             1. / 255.,
         ];
+        let fallback_len = if !dynamic { batch.fallback_count() } else { 0 };
         vertices
-            .reserve(batch.triangles().len())
+            .reserve(batch.triangles().len() + fallback_len)
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
         let mut card_ranges = Vec::new();
         let mut main_ranges = Vec::new();
         let mut shadow_ranges = Vec::new();
         let two_sided = batch.resource().is_some_and(|surface| surface.two_sided);
         let mut vertex_factory = batch.dynamic_vertices(clock);
+        let mut push_face = |vertices: &mut mesh_draw_commands::FMeshDrawCommandBuilder,
+                             material: &mut super::mesh_pass::FMeshMaterialShader,
+                             face: ue_engine::mesh::Triangle,
+                             raw_normals: Option<ue_engine::mesh::Triangle>,
+                             uv0: Option<[[f32; 2]; 3]>,
+                             frame: Option<ue_engine::mesh::FTangentTriangle>,
+                             colors: Option<[[u8; 4]; 3]>,
+                             extra: Option<[[f32; 4]; 3]>|
+         -> Result<Option<u32>, String> {
+            let Some(flat) = geometric_normal(face) else {
+                return Ok(None);
+            };
+            let normals = raw_normals
+                .unwrap_or([flat; 3])
+                .map(|n| if n == [0.; 3] { flat } else { n });
+            let coords = [0, 1, 2].map(|c| material.coordinates(uv0.map(|u| u[c])));
+            let [Some(c0), Some(c1), Some(c2)] = coords else {
+                return Ok(Some(u32::MAX));
+            };
+            let resolved_coords = [c0, c1, c2];
+            let interpolants = if extra.is_some() {
+                extra
+            } else if let Some(rgba) = colors {
+                Some(rgba.map(|v| v.map(|c| f32::from(c) / 255.)))
+            } else if tangent_space {
+                match frame {
+                    Some(f) => Some(f),
+                    None if deferred => Some(triangle_basis(face, uv0, normals)),
+                    None => return Err("Missing tangent basis".into()),
+                }
+            } else {
+                None
+            };
+            // Varying normals need the material shader's per-pixel normalization after interpolation.
+            if material.pixel_shader.is_none()
+                && matches!(channel, Channel::WorldNormal)
+                && (normals[0] != normals[1] || normals[1] != normals[2])
+            {
+                let Some(shader) = processor
+                    .smooth_normals()
+                    .map_err(|e| format!("Primitive {i} normals: {e}"))?
+                else {
+                    return Err("Missing smooth normal shader".into());
+                };
+                material.pixel_shader = Some(shader);
+            }
+            let first = vertices.len() as u32;
+            for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
+                vertices.push(rhi::FGBufferVertex {
+                    primitive,
+                    coordinates: resolved_coords[corner],
+                    position: std::array::from_fn(|axis| position[axis] - origin[axis]),
+                    normal,
+                    // Translated material passes reuse the property slot for per-corner attributes.
+                    properties: interpolants.map_or(properties, |basis| basis[corner]),
+                    base_color: inputs.base_color,
+                });
+            }
+            Ok(Some(first))
+        };
         for triangle in batch.triangles() {
             let face = if let Some(factory) = vertex_factory.as_mut() {
                 factory
@@ -638,10 +699,51 @@ pub(super) fn opaque(
             } else {
                 shape.render_faces()[triangle]
             };
-            let Some(flat) = geometric_normal(face) else {
+            let uv0 = shape.texture_coordinates().get(triangle).copied();
+            let extra = material
+                .pixel_shader
+                .as_ref()
+                .filter(|s| s.extra_uv[0] != 0)
+                .map(|shader| {
+                    let [a, b] = shader.extra_uv.map(|index| {
+                        if index == 0 {
+                            [[0.; 2]; 3]
+                        } else {
+                            shape
+                                .texture_channel(index)
+                                .get(triangle)
+                                .copied()
+                                .unwrap_or_default()
+                        }
+                    });
+                    std::array::from_fn(|k| [a[k][0], a[k][1], b[k][0], b[k][1]])
+                });
+            let colors = vertex_color.then(|| shape.vertex_colors(triangle));
+            let frame = tangent_space
+                .then(|| shape.tangent_frame(triangle))
+                .flatten();
+            let Some(first) = (match push_face(
+                &mut *vertices,
+                &mut material,
+                face,
+                shape.normals().get(triangle).copied(),
+                uv0,
+                frame,
+                colors,
+                extra,
+            ) {
+                Ok(v) => v,
+                Err(_) => return Ok(None),
+            }) else {
                 continue;
             };
-            let first = vertices.len() as u32;
+            if first == u32::MAX {
+                if primary {
+                    timings.base_pass_fallback =
+                        Some(format!("{} triangle {triangle} missing UV0", shape.package));
+                }
+                return Ok(None);
+            }
             let owner = shape.card_instance(triangle);
             let policy = owner.and_then(|instance| shape.raster_policy(instance, triangle));
             let reverse = policy.is_some_and(|p| p.reverse);
@@ -657,7 +759,8 @@ pub(super) fn opaque(
                 );
                 rhi::FRHIMeshDrawSpan::append(&mut main_ranges, first..first + 3, mode, facing);
             }
-            if let Some(instance) = owner
+            if fallback_len == 0
+                && let Some(instance) = owner
                 && !dynamic
                 && policy.is_some_and(|p| p.capture)
             {
@@ -681,81 +784,47 @@ pub(super) fn opaque(
                     rhi::ECardMaterialFacing::Single,
                 );
             }
-            let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
-            let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
-            let interpolants = if let Some(shader) = material
-                .pixel_shader
-                .as_ref()
-                .filter(|s| s.extra_uv[0] != 0)
-            {
-                let [a, b] = shader.extra_uv.map(|index| {
-                    if index == 0 {
-                        [[0.; 2]; 3]
-                    } else {
-                        shape
-                            .texture_channel(index)
-                            .get(triangle)
-                            .copied()
-                            .unwrap_or_default()
-                    }
-                });
-                Some(std::array::from_fn(|i| {
-                    [a[i][0], a[i][1], b[i][0], b[i][1]]
-                }))
-            } else if vertex_color {
-                Some(
-                    shape
-                        .vertex_colors(triangle)
-                        .map(|rgba| rgba.map(|v| f32::from(v) / 255.)),
-                )
-            } else if tangent_space {
-                match shape.tangent_frame(triangle) {
-                    Some(frame) => Some(frame),
-                    None if deferred => Some(triangle_basis(
-                        face,
-                        shape.texture_coordinates().get(triangle).copied(),
-                        normals,
-                    )),
-                    None => return Ok(None),
-                }
-            } else {
-                None
+        }
+        let fallback_extra = material
+            .pixel_shader
+            .as_ref()
+            .is_some_and(|s| s.extra_uv[0] != 0)
+            .then_some([[0.; 4]; 3]);
+        for slot in 0..fallback_len {
+            let Some(fb) = batch.fallback_triangle(slot) else {
+                continue;
             };
-            // Varying normals need the material shader's per-pixel normalization after interpolation.
-            if material.pixel_shader.is_none()
-                && matches!(channel, Channel::WorldNormal)
-                && (normals[0] != normals[1] || normals[1] != normals[2])
+            let policy = fb.instance.and_then(|instance| {
+                shape
+                    .card_start(instance)
+                    .and_then(|s| shape.raster_policy(instance, s))
+            });
+            if let (Some(instance), Some(policy)) = (fb.instance, policy)
+                && policy.capture
             {
-                let Some(shader) = processor
-                    .smooth_normals()
-                    .map_err(|e| format!("Primitive {i} normals: {e}"))?
-                else {
-                    return Ok(None);
-                };
-                material.pixel_shader = Some(shader);
-            }
-            for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
-                let Some(coordinates) = material.coordinates(
-                    shape
-                        .texture_coordinates()
-                        .get(triangle)
-                        .map(|face| face[corner]),
+                let Ok(Some(first)) = push_face(
+                    &mut *vertices,
+                    &mut material,
+                    fb.face,
+                    Some(fb.normals),
+                    fb.uv0,
+                    None,
+                    vertex_color.then_some([[255; 4]; 3]),
+                    fallback_extra,
                 ) else {
-                    if primary {
-                        timings.base_pass_fallback =
-                            Some(format!("{} triangle {triangle} missing UV0", shape.package));
-                    }
-                    return Ok(None);
+                    continue;
                 };
-                vertices.push(rhi::FGBufferVertex {
-                    primitive,
-                    coordinates,
-                    position: std::array::from_fn(|axis| position[axis] - origin[axis]),
-                    normal,
-                    // Translated material passes reuse the property slot for per-corner attributes.
-                    properties: interpolants.map_or(properties, |basis| basis[corner]),
-                    base_color: inputs.base_color,
-                });
+                if first == u32::MAX {
+                    continue;
+                }
+                let mode = rhi::ERasterizerCullMode::for_mesh(two_sided, policy.reverse);
+                mesh_draw_commands::FMeshDrawCommand::track_card(
+                    &mut card_ranges,
+                    instance,
+                    first,
+                    mode,
+                    policy.negative_determinant,
+                );
             }
         }
         let mut command = vertices.command(start, deferred);

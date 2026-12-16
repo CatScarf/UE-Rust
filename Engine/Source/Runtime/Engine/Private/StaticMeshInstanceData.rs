@@ -154,6 +154,9 @@ pub(super) struct FActorMesh {
     pub component_slots: BTreeMap<(i32, usize), Vec<usize>>,
     pub dynamic_slots: Vec<Option<i32>>,
     pub dynamic_materials: Option<crate::level::FDynamicSlots>,
+    pub fallback: Option<FMeshDescription>,
+    pub fallback_cards: Vec<(std::ops::Range<usize>, Option<usize>)>,
+    pub(crate) primary_cards: Vec<(std::ops::Range<usize>, Option<usize>)>,
 }
 
 impl FActorMesh {
@@ -303,15 +306,109 @@ impl FActorMesh {
         first
     }
 
-    /// Preserve source triangle order while sharing groups across identical instance rows.
+    /// Transform and append one static mesh instance into an arbitrary merged mesh buffer.
+    fn append_mesh_instance(
+        target: &mut FMeshDescription,
+        source: &FMeshDescription,
+        pose: FTransform,
+        first: usize,
+        full_channels: bool,
+    ) {
+        let base = target.positions.len();
+        target.positions.extend(
+            source
+                .positions
+                .iter()
+                .map(|p| pose.position(p.map(f64::from)).map(|v| v as f32)),
+        );
+        target
+            .triangles
+            .extend(source.triangles.iter().map(|face| face.map(|i| base + i)));
+        if source.polygon_groups.is_empty() {
+            target.polygon_groups.resize(target.triangles.len(), first);
+        } else {
+            target
+                .polygon_groups
+                .extend(source.polygon_groups.iter().map(|g| first + *g));
+        }
+        let count = source.triangles.len();
+        let prior = target.triangles.len() - count;
+        Self::channel(
+            &mut target.normals,
+            &FStaticMeshInstance::world_normals(&source.normals, pose),
+            prior,
+            count,
+        );
+        Self::channel(&mut target.uv0, &source.uv0, prior, count);
+        if full_channels {
+            Self::channel(
+                &mut target.tangents,
+                &FStaticMeshInstance::world_tangents(&source.tangents, pose),
+                prior,
+                count,
+            );
+            if !source.colors.is_empty() {
+                target.colors.resize(prior, [[255; 4]; 3]);
+                target.colors.extend_from_slice(&source.colors);
+            } else if !target.colors.is_empty() {
+                target.colors.resize(prior + count, [[255; 4]; 3]);
+            }
+            let streams = &mut target.extra_uvs;
+            streams.resize_with(streams.len().max(source.extra_uvs.len()), Vec::new);
+            for (index, stream) in streams.iter_mut().enumerate() {
+                let values = source.extra_uvs.get(index).map_or(&[][..], Vec::as_slice);
+                Self::channel(stream, values, prior, count);
+            }
+        }
+    }
+
+    /// Initialize fallback storage lazily with all non-Nanite geometry already in the actor.
+    fn ensure_fallback(&mut self, prior_faces: usize) {
+        if self.fallback.is_some() {
+            return;
+        }
+        let src = &self.mesh;
+        self.fallback = Some(FMeshDescription {
+            positions: src.positions.clone(),
+            triangles: src.triangles[..prior_faces].to_vec(),
+            normals: src.normals.get(..prior_faces).unwrap_or_default().to_vec(),
+            uv0: src.uv0.get(..prior_faces).unwrap_or_default().to_vec(),
+            polygon_groups: src.polygon_groups[..prior_faces].to_vec(),
+            materials: src.materials.clone(),
+            colors: Vec::new(),
+            tangents: Vec::new(),
+            extra_uvs: Vec::new(),
+        });
+        self.fallback_cards = self.primary_cards.clone();
+    }
+
+    /// Append component geometry without a separate fallback or card owner mapping.
     pub(super) fn append(
         &mut self,
-        (export, name): (i32, &str),
+        target: (i32, &str),
         source: &FMeshDescription,
         slots: &[FStaticMaterial],
         overrides: &[Option<String>],
         instances: &[FTransform],
         custom: &[f32],
+    ) -> Result<(), String> {
+        self.append_part(
+            target, source, None, slots, overrides, instances, custom, None,
+        )
+    }
+
+    /// Preserve source triangle order while tracking parallel Nanite fallback geometry.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn append_part(
+        &mut self,
+        (export, name): (i32, &str),
+        source: &FMeshDescription,
+        fallback_source: Option<&FMeshDescription>,
+        slots: &[FStaticMaterial],
+        overrides: &[Option<String>],
+        instances: &[FTransform],
+        custom: &[f32],
+        card_base: Option<usize>,
     ) -> Result<(), String> {
         if instances.is_empty() {
             return Err("Empty component instance list".into());
@@ -332,6 +429,10 @@ impl FActorMesh {
             .triangles
             .try_reserve(faces)
             .map_err(|e| format!("Reserve {faces} faces: {e}"))?;
+        if fallback_source.is_some() {
+            self.ensure_fallback(self.mesh.triangles.len());
+        }
+        let mut next_card = 0usize;
         for (index, &pose) in instances.iter().enumerate() {
             if pose.scale.iter().any(|v| v.abs() < 1e-8) {
                 continue;
@@ -341,51 +442,26 @@ impl FActorMesh {
             let first = *groups.entry(key).or_insert_with(|| {
                 self.allocate_groups((export, name), source, slots, overrides, row)
             });
-            let base = self.mesh.positions.len();
-            self.mesh.positions.extend(
-                source
-                    .positions
-                    .iter()
-                    .map(|p| pose.position(p.map(f64::from)).map(|v| v as f32)),
-            );
-            self.mesh
-                .triangles
-                .extend(source.triangles.iter().map(|face| face.map(|i| base + i)));
-            if source.polygon_groups.is_empty() {
-                self.mesh
-                    .polygon_groups
-                    .resize(self.mesh.triangles.len(), first);
-            } else {
-                self.mesh
-                    .polygon_groups
-                    .extend(source.polygon_groups.iter().map(|g| first + *g));
+            let owner = card_base.map(|b| {
+                let id = b + next_card;
+                next_card += 1;
+                id
+            });
+            let tri_start = self.mesh.triangles.len();
+            Self::append_mesh_instance(&mut self.mesh, source, pose, first, true);
+            if owner.is_some() {
+                self.primary_cards
+                    .push((tri_start..self.mesh.triangles.len(), owner));
             }
-            let count = source.triangles.len();
-            let prior = self.mesh.triangles.len() - count;
-            Self::channel(
-                &mut self.mesh.normals,
-                &FStaticMeshInstance::world_normals(&source.normals, pose),
-                prior,
-                count,
-            );
-            Self::channel(
-                &mut self.mesh.tangents,
-                &FStaticMeshInstance::world_tangents(&source.tangents, pose),
-                prior,
-                count,
-            );
-            Self::channel(&mut self.mesh.uv0, &source.uv0, prior, count);
-            if !source.colors.is_empty() {
-                self.mesh.colors.resize(prior, [[255; 4]; 3]);
-                self.mesh.colors.extend_from_slice(&source.colors);
-            } else if !self.mesh.colors.is_empty() {
-                self.mesh.colors.resize(prior + count, [[255; 4]; 3]);
-            }
-            let streams = &mut self.mesh.extra_uvs;
-            streams.resize_with(streams.len().max(source.extra_uvs.len()), Vec::new);
-            for (index, stream) in streams.iter_mut().enumerate() {
-                let values = source.extra_uvs.get(index).map_or(&[][..], Vec::as_slice);
-                Self::channel(stream, values, prior, count);
+            if let Some(fb) = self.fallback.as_mut() {
+                let fb_src = fallback_source.unwrap_or(source);
+                let fb_start = fb.triangles.len();
+                Self::append_mesh_instance(fb, fb_src, pose, first, false);
+                fb.materials = self.mesh.materials.clone();
+                if owner.is_some() {
+                    self.fallback_cards
+                        .push((fb_start..fb.triangles.len(), owner));
+                }
             }
         }
         Ok(())

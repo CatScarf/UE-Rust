@@ -6,6 +6,8 @@ pub mod cluster_dag;
 mod encode;
 #[path = "../GraphPartitioner.rs"]
 pub mod graph_partitioner;
+#[path = "../NaniteBuilder.rs"]
+pub mod nanite_builder;
 pub use encode::FPositionGrid;
 use rayon::prelude::*;
 

@@ -184,6 +184,8 @@ pub mod spcap;
 pub mod spectral_pitch_shifter;
 #[path = "../SpectralPitchShifterInternal.rs"]
 pub mod spectral_pitch_shifter_internal;
+#[path = "SphericalHarmonicCalculator.rs"]
+pub mod spherical_harmonic_calculator;
 #[path = "STFTProcessor.rs"]
 pub mod stft_processor;
 #[path = "TapDelayPitchShifter.rs"]

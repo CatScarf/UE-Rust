@@ -530,6 +530,99 @@ impl niagara::niagara_data_manager::INiagaraSharedData for FTestSharedData {
     }
 }
 
+struct FTestMessage;
+
+impl niagara::niagara_message_store::INiagaraMessageDataBase for FTestMessage {
+    /// Treat all test messages as equal.
+    fn equals(&self, _other: &dyn niagara::niagara_message_store::INiagaraMessageDataBase) -> bool {
+        true
+    }
+}
+
+/// Verify validation rule scope filtering and analytics plugin classification.
+fn validation_and_analytics() -> Result<(), String> {
+    use niagara::niagara_analytics::is_plugin_asset;
+    use niagara::niagara_analytics::record_event;
+    use niagara::niagara_validation_rule::{
+        ENiagaraValidationScope, FNiagaraValidationContext, UNiagaraValidationRule,
+    };
+    let rule = UNiagaraValidationRule::default();
+    assert!(rule.is_enabled());
+    assert!(!rule.should_run("/Engine/BasicShapes/Cube"));
+    assert!(rule.should_run("/Game/Effects/Fire"));
+    let all_content = UNiagaraValidationRule {
+        scope: ENiagaraValidationScope::AllContent,
+        ..UNiagaraValidationRule::default()
+    };
+    assert!(all_content.should_run("/Engine/BasicShapes/Cube"));
+    let disabled = UNiagaraValidationRule {
+        b_is_config_disabled: true,
+        ..UNiagaraValidationRule::default()
+    };
+    assert!(!disabled.should_run("/Game/Effects/Fire"));
+    UNiagaraValidationRule::set_content_scope_enabled(false);
+    assert!(rule.should_run("/Engine/BasicShapes/Cube"));
+    UNiagaraValidationRule::set_content_scope_enabled(true);
+    rule.check_validity(&FNiagaraValidationContext::default());
+    assert!(is_plugin_asset("/Niagara/Emitters/Fire"));
+    assert!(!is_plugin_asset("/Game/Effects/Fire"));
+    record_event("/Niagara/Test", &[]);
+    Ok(())
+}
+
+/// Verify solo-reason formatting and message store dismissal behavior.
+fn solo_reason_and_message_store() -> Result<(), String> {
+    use niagara::niagara_message_store::FNiagaraMessageStore;
+    use niagara::niagara_solo_reason_enum::{ENiagaraSoloReason, lex_to_string};
+    use std::sync::Arc;
+    assert_eq!(lex_to_string(ENiagaraSoloReason::NONE), "None");
+    let reasons = ENiagaraSoloReason::FORCE_SOLO
+        .union(ENiagaraSoloReason::SIM_CACHE)
+        .union(ENiagaraSoloReason::AWAITING_ACTIVATION);
+    assert_eq!(
+        lex_to_string(reasons),
+        "ForceSolo|SimCache|AwaitingActivation"
+    );
+    assert_eq!(lex_to_string(ENiagaraSoloReason(1 << 8)), "Unknown(0x0100)");
+    let mut store = FNiagaraMessageStore::new();
+    store.add_message(1, Arc::new(FTestMessage));
+    store.add_message(1, Arc::new(FTestMessage));
+    assert_eq!(store.get_messages().len(), 1);
+    store.add_message(2, Arc::new(FTestMessage));
+    assert_eq!(store.get_messages().len(), 2);
+    store.dismiss_message(1);
+    assert!(store.is_message_dismissed(1));
+    assert!(store.has_dismissed_messages());
+    store.remove_message(1);
+    assert!(!store.is_message_dismissed(1));
+    store.clear_dismissed_messages();
+    assert_eq!(store.get_messages().len(), 1);
+    Ok(())
+}
+
+/// Verify curve LUT building, optimization, time mapping and GPU caching.
+fn curve_base() -> Result<(), String> {
+    use niagara::niagara_data_interface_curve_base::UNiagaraDataInterfaceCurveBase;
+    let mut curve = UNiagaraDataInterfaceCurveBase::new(1);
+    curve.update_lut(|samples| {
+        (0..samples)
+            .map(|index| index as f32 / (samples - 1).max(1) as f32)
+            .collect()
+    });
+    assert!(!curve.shader_lut.is_empty());
+    assert!(curve.lut_num_samples_minus_one >= 1.0);
+    curve.set_default_lut();
+    assert!(curve.compare_luts(&[0.0]));
+    let normalized = curve.normalize_time(0.25);
+    assert!((curve.unnormalize_time(normalized) - 0.25).abs() < 1.0e-6);
+    curve.shader_lut = vec![1.0, 2.0];
+    let mut buffers = niagara::niagara_system_static_buffers::FNiagaraSystemStaticBuffers::new();
+    let offset = curve.cache_static_buffers(&mut buffers, false, true);
+    assert_eq!(offset, 0);
+    assert_eq!(buffers.get_gpu_float_resource(), &[1.0, 2.0]);
+    Ok(())
+}
+
 /// Verify cooked script bindings are validated against both parameter arrays.
 fn script_runtime_cooked_data() -> Result<(), String> {
     use niagara::niagara_script_runtime_cooked_data::{
@@ -829,5 +922,9 @@ pub fn run() -> Result<(), String> {
     data_channel_variable().map_err(|e| format!("Niagara data channel variable: {e}"))?;
     data_channel_requests().map_err(|e| format!("Niagara data channel requests: {e}"))?;
     script_runtime_cooked_data().map_err(|e| format!("Niagara script runtime cooked data: {e}"))?;
+    curve_base().map_err(|e| format!("Niagara curve base: {e}"))?;
+    solo_reason_and_message_store()
+        .map_err(|e| format!("Niagara solo reason and message store: {e}"))?;
+    validation_and_analytics().map_err(|e| format!("Niagara validation and analytics: {e}"))?;
     Ok(())
 }

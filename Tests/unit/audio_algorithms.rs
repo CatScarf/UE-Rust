@@ -501,6 +501,51 @@ fn constant_q() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify spherical harmonic basis ordering and gain conversions.
+fn spherical_harmonic_calculator() -> Result<(), String> {
+    use signal_processing::spherical_harmonic_calculator::FSphericalHarmonicCalculator;
+    let mut gains = [0.0f32; 4];
+    FSphericalHarmonicCalculator::compute_soundfield_channel_gains(1, 0.0, 0.0, &mut gains);
+    assert!(close(gains[0], 1.0));
+    assert!(close(gains[1], 0.0));
+    assert!(close(gains[2], 0.0));
+    assert!(close(gains[3], -1.732_050_8));
+    FSphericalHarmonicCalculator::compute_soundfield_channel_gains(
+        1,
+        90.0f32.to_radians(),
+        0.0,
+        &mut gains,
+    );
+    assert!(close(gains[1], -1.732_050_8));
+    let mut order2 = [0.0f32; 9];
+    FSphericalHarmonicCalculator::compute_soundfield_channel_gains(2, 0.0, 0.0, &mut order2);
+    assert!(close(order2[6], -1.118_034));
+    assert!(close(order2[8], 1.936_491));
+    let mut ambix = [0.0f32; 4];
+    FSphericalHarmonicCalculator::compute_ambix_channel_gains(
+        1,
+        90.0f32.to_radians(),
+        0.0,
+        &mut ambix,
+    );
+    assert!(close(ambix[1], 1.0));
+    assert!(close(ambix[3], 0.0));
+    assert_eq!(
+        FSphericalHarmonicCalculator::index_to_order_and_degree(4),
+        Some((1, 1))
+    );
+    let mut values = [3.0f32, 4.0];
+    FSphericalHarmonicCalculator::normalize_gains(&mut values);
+    assert!(close(values[0], 0.6));
+    assert!(close(values[1], 0.8));
+    let matrix = FSphericalHarmonicCalculator::generate_first_order_rotation_matrix_given_degrees(
+        0.0, 0.0, 0.0,
+    );
+    assert_eq!(matrix[0][0], 1.0);
+    assert_eq!(matrix[1][1], 1.0);
+    Ok(())
+}
+
 /// Verify SPCAP horizontal panning power and fallback behavior.
 fn spcap_panning() -> Result<(), String> {
     use signal_processing::spcap::FSpcap2D;
@@ -1163,6 +1208,7 @@ pub fn run() -> Result<(), String> {
     wav_format_utils().map_err(|e| format!("WAV format utils: {e}"))?;
     multithreaded_patching().map_err(|e| format!("Multithreaded patching: {e}"))?;
     spcap_panning().map_err(|e| format!("SPCAP panning: {e}"))?;
+    spherical_harmonic_calculator().map_err(|e| format!("Spherical harmonic calculator: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
     directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;

@@ -34,6 +34,22 @@ impl EFirstPersonPrimitiveType {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UPrimitiveComponent {
+    pub overrides: FPrimitiveComponentOverrides,
+    pub cast_shadow: bool,
+    pub cast_dynamic_shadow: bool,
+    pub render_in_main_pass: bool,
+    pub cast_distance_field_indirect_shadow: bool,
+    pub override_distance_field_self_shadow_bias: bool,
+    pub distance_field_self_shadow_bias: f32,
+    pub distance_field_indirect_shadow_min_visibility: f32,
+    pub cached_max_draw_distance: f32,
+    pub cast_static_shadow: bool,
+    pub cast_contact_shadow: bool,
+    pub cast_far_shadow: bool,
+    pub cast_shadow_as_two_sided: bool,
+    pub self_shadow_only: bool,
+    pub cast_inset_shadow: bool,
+    pub shadow_indirect_only: bool,
     pub bounds_scale: f32,
     pub min_draw_distance: f32,
     pub mobility: crate::scene_component::EComponentMobility,
@@ -58,6 +74,22 @@ impl Default for UPrimitiveComponent {
     /// Initialize primitive lighting flags before applying archetype and instance fields.
     fn default() -> Self {
         Self {
+            overrides: Default::default(),
+            cast_shadow: false,
+            cast_dynamic_shadow: true,
+            render_in_main_pass: true,
+            cast_distance_field_indirect_shadow: false,
+            override_distance_field_self_shadow_bias: false,
+            distance_field_self_shadow_bias: 0.,
+            distance_field_indirect_shadow_min_visibility: 0.,
+            cached_max_draw_distance: 0.,
+            cast_static_shadow: true,
+            cast_contact_shadow: true,
+            cast_far_shadow: false,
+            cast_shadow_as_two_sided: false,
+            self_shadow_only: false,
+            cast_inset_shadow: false,
+            shadow_indirect_only: false,
             bounds_scale: 1.,
             min_draw_distance: 0.,
             mobility: crate::scene_component::EComponentMobility::Static,
@@ -80,7 +112,233 @@ impl Default for UPrimitiveComponent {
     }
 }
 
+/// Record explicit fields independently from their values, including explicit native defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FPrimitiveComponentOverrides(u64);
+
+#[derive(Clone, Copy)]
+enum EPrimitiveField {
+    Visible,
+    HiddenInGame,
+    VisibleInRayTracing,
+    EvaluateWorldPositionOffset,
+    EvaluateWorldPositionOffsetInRayTracing,
+    VisibleInReflections,
+    CastHiddenShadow,
+    EmissiveLightSource,
+    AffectDynamicIndirectLighting,
+    AffectIndirectLightingWhileHidden,
+    AffectDistanceFieldLighting,
+    RayTracingFarField,
+    ReverseCulling,
+    CastShadow,
+    CastDynamicShadow,
+    RenderInMainPass,
+    CastStaticShadow,
+    CastContactShadow,
+    CastFarShadow,
+    CastShadowAsTwoSided,
+    SelfShadowOnly,
+    CastInsetShadow,
+    ShadowIndirectOnly,
+    CastDistanceFieldIndirectShadow,
+    OverrideDistanceFieldSelfShadowBias,
+    DistanceFieldSelfShadowBias,
+    DistanceFieldIndirectShadowMinVisibility,
+    CachedMaxDrawDistance,
+    BoundsScale,
+    MinDrawDistance,
+    Mobility,
+    FirstPersonPrimitiveType,
+    LightingChannels,
+}
+
+const _: () = assert!((EPrimitiveField::LightingChannels as u32) < u64::BITS);
+
+impl FPrimitiveComponentOverrides {
+    /// Remember a successfully decoded field from an instance or its closest template.
+    fn insert(&mut self, field: EPrimitiveField) {
+        self.0 |= 1 << field as u32;
+    }
+
+    /// Select the nearest template only if a more specific layer did not supply this field.
+    fn inherit<T: Copy>(&mut self, base: Self, field: EPrimitiveField, target: &mut T, value: T) {
+        let bit = 1 << field as u32;
+        if self.0 & bit == 0 && base.0 & bit != 0 {
+            *target = value;
+            self.0 |= bit;
+        }
+    }
+}
+
 impl UPrimitiveComponent {
+    /// Apply the mesh constructor defaults before reading serialized component overrides.
+    pub fn mesh_defaults() -> Self {
+        Self {
+            cast_shadow: true,
+            ..Self::default()
+        }
+    }
+
+    /// Read a mesh component even when the mesh reference itself is inherited.
+    pub fn from_mesh_fields(
+        package: &FPackage,
+        fields: &[FPropertyTag<'_>],
+    ) -> Result<Self, String> {
+        let mut component = Self::mesh_defaults();
+        component
+            .apply_fields(package, fields)
+            .map_err(|e| format!("Read mesh primitive flags: {e}"))?;
+        Ok(component)
+    }
+
+    /// Merge a generated class template without replacing explicit instance values.
+    pub fn inherit(&mut self, base: &Self) {
+        use EPrimitiveField as Field;
+        macro_rules! inherit {
+            ($key:ident,$member:ident) => {
+                self.overrides
+                    .inherit(base.overrides, Field::$key, &mut self.$member, base.$member)
+            };
+        }
+        inherit!(Visible, visible);
+        inherit!(HiddenInGame, hidden_in_game);
+        inherit!(VisibleInRayTracing, visible_in_ray_tracing);
+        inherit!(EvaluateWorldPositionOffset, evaluate_world_position_offset);
+        inherit!(
+            EvaluateWorldPositionOffsetInRayTracing,
+            evaluate_world_position_offset_in_ray_tracing
+        );
+        inherit!(VisibleInReflections, visible_in_reflections);
+        inherit!(CastHiddenShadow, cast_hidden_shadow);
+        inherit!(EmissiveLightSource, emissive_light_source);
+        inherit!(
+            AffectDynamicIndirectLighting,
+            affect_dynamic_indirect_lighting
+        );
+        inherit!(
+            AffectIndirectLightingWhileHidden,
+            affect_indirect_lighting_while_hidden
+        );
+        inherit!(AffectDistanceFieldLighting, affect_distance_field_lighting);
+        inherit!(RayTracingFarField, ray_tracing_far_field);
+        inherit!(ReverseCulling, reverse_culling);
+        inherit!(CastShadow, cast_shadow);
+        inherit!(CastDynamicShadow, cast_dynamic_shadow);
+        inherit!(RenderInMainPass, render_in_main_pass);
+        inherit!(CastStaticShadow, cast_static_shadow);
+        inherit!(CastContactShadow, cast_contact_shadow);
+        inherit!(CastFarShadow, cast_far_shadow);
+        inherit!(CastShadowAsTwoSided, cast_shadow_as_two_sided);
+        inherit!(SelfShadowOnly, self_shadow_only);
+        inherit!(CastInsetShadow, cast_inset_shadow);
+        inherit!(ShadowIndirectOnly, shadow_indirect_only);
+        inherit!(
+            CastDistanceFieldIndirectShadow,
+            cast_distance_field_indirect_shadow
+        );
+        inherit!(
+            OverrideDistanceFieldSelfShadowBias,
+            override_distance_field_self_shadow_bias
+        );
+        inherit!(DistanceFieldSelfShadowBias, distance_field_self_shadow_bias);
+        inherit!(
+            DistanceFieldIndirectShadowMinVisibility,
+            distance_field_indirect_shadow_min_visibility
+        );
+        inherit!(CachedMaxDrawDistance, cached_max_draw_distance);
+        inherit!(BoundsScale, bounds_scale);
+        inherit!(MinDrawDistance, min_draw_distance);
+        inherit!(Mobility, mobility);
+        inherit!(FirstPersonPrimitiveType, first_person_primitive_type);
+        inherit!(LightingChannels, lighting_channels);
+    }
+
+    /// Resolve the indirect-only setting from its containing Lightmass property.
+    fn read_lightmass(&mut self, package: &FPackage, tag: &FPropertyTag<'_>) -> Result<(), String> {
+        let mut reader = ue_core::archive::FArchive::new(tag.data);
+        let settings = FPropertyTag::fields(&mut reader, &package.names, package.summary.ue5)
+            .map_err(|e| format!("Read LightmassSettings fields: {e}"))?;
+        for property in settings {
+            if property.name == "bShadowIndirectOnly" {
+                self.apply_flag(&property)
+                    .map_err(|e| format!("Decode indirect shadow setting: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Decode a tagged flag and retain whether it was explicitly serialized.
+    pub fn apply_flag(&mut self, tag: &FPropertyTag<'_>) -> Result<(), String> {
+        use EPrimitiveField as Field;
+        let (field, target) = match tag.name.as_str() {
+            "bVisible" => (Field::Visible, &mut self.visible),
+            "bHiddenInGame" => (Field::HiddenInGame, &mut self.hidden_in_game),
+            "bVisibleInRayTracing" => {
+                (Field::VisibleInRayTracing, &mut self.visible_in_ray_tracing)
+            }
+            "bEvaluateWorldPositionOffset" => (
+                Field::EvaluateWorldPositionOffset,
+                &mut self.evaluate_world_position_offset,
+            ),
+            "bEvaluateWorldPositionOffsetInRayTracing" => (
+                Field::EvaluateWorldPositionOffsetInRayTracing,
+                &mut self.evaluate_world_position_offset_in_ray_tracing,
+            ),
+            "bVisibleInReflections" => (
+                Field::VisibleInReflections,
+                &mut self.visible_in_reflections,
+            ),
+            "bCastHiddenShadow" => (Field::CastHiddenShadow, &mut self.cast_hidden_shadow),
+            "bEmissiveLightSource" => (Field::EmissiveLightSource, &mut self.emissive_light_source),
+            "bAffectDynamicIndirectLighting" => (
+                Field::AffectDynamicIndirectLighting,
+                &mut self.affect_dynamic_indirect_lighting,
+            ),
+            "bAffectIndirectLightingWhileHidden" => (
+                Field::AffectIndirectLightingWhileHidden,
+                &mut self.affect_indirect_lighting_while_hidden,
+            ),
+            "bAffectDistanceFieldLighting" => (
+                Field::AffectDistanceFieldLighting,
+                &mut self.affect_distance_field_lighting,
+            ),
+            "bRayTracingFarField" => (Field::RayTracingFarField, &mut self.ray_tracing_far_field),
+            "bReverseCulling" => (Field::ReverseCulling, &mut self.reverse_culling),
+            "CastShadow" => (Field::CastShadow, &mut self.cast_shadow),
+            "bCastDynamicShadow" => (Field::CastDynamicShadow, &mut self.cast_dynamic_shadow),
+            "bRenderInMainPass" => (Field::RenderInMainPass, &mut self.render_in_main_pass),
+            "bCastStaticShadow" => (Field::CastStaticShadow, &mut self.cast_static_shadow),
+            "bCastContactShadow" => (Field::CastContactShadow, &mut self.cast_contact_shadow),
+            "bCastFarShadow" => (Field::CastFarShadow, &mut self.cast_far_shadow),
+            "bCastShadowAsTwoSided" => (
+                Field::CastShadowAsTwoSided,
+                &mut self.cast_shadow_as_two_sided,
+            ),
+            "bSelfShadowOnly" => (Field::SelfShadowOnly, &mut self.self_shadow_only),
+            "bCastInsetShadow" => (Field::CastInsetShadow, &mut self.cast_inset_shadow),
+            "bShadowIndirectOnly" => (Field::ShadowIndirectOnly, &mut self.shadow_indirect_only),
+            "bCastDistanceFieldIndirectShadow" => (
+                Field::CastDistanceFieldIndirectShadow,
+                &mut self.cast_distance_field_indirect_shadow,
+            ),
+            "bOverrideDistanceFieldSelfShadowBias" => (
+                Field::OverrideDistanceFieldSelfShadowBias,
+                &mut self.override_distance_field_self_shadow_bias,
+            ),
+            _ => return Ok(()),
+        };
+        if tag.types.first().map(String::as_str) != Some("BoolProperty") {
+            return Err(format!(
+                "Expected primitive flag {} to be boolean, got {:?}",
+                tag.name, tag.types
+            ));
+        }
+        *target = tag.flags & 16 != 0;
+        self.overrides.insert(field);
+        Ok(())
+    }
+
     /// Read render participation independently of collision and shadow casting.
     pub fn from_fields(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
         let mut primitive = Self::default();
@@ -97,7 +355,7 @@ impl UPrimitiveComponent {
         fields: &[FPropertyTag<'_>],
     ) -> Result<(), String> {
         for tag in fields {
-            let target = match tag.name.as_str() {
+            match tag.name.as_str() {
                 "Mobility" => {
                     self.mobility = crate::scene_component::EComponentMobility::from_property(
                         package,
@@ -105,9 +363,13 @@ impl UPrimitiveComponent {
                         "primitive",
                     )
                     .map_err(|e| format!("Apply primitive mobility: {e}"))?;
-                    continue;
+                    self.overrides.insert(EPrimitiveField::Mobility);
                 }
-                "MinDrawDistance" | "BoundsScale" => {
+                "MinDrawDistance"
+                | "BoundsScale"
+                | "CachedMaxDrawDistance"
+                | "DistanceFieldSelfShadowBias"
+                | "DistanceFieldIndirectShadowMinVisibility" => {
                     let value = f32::from_le_bytes(
                         tag.data
                             .try_into()
@@ -116,51 +378,46 @@ impl UPrimitiveComponent {
                     if !value.is_finite() {
                         return Err(format!("Invalid {} on primitive", tag.name));
                     }
-                    if tag.name == "MinDrawDistance" {
-                        self.min_draw_distance = value;
-                    } else {
-                        self.bounds_scale = value;
-                    }
-                    continue;
+                    use EPrimitiveField as Field;
+                    let (field, target) = match tag.name.as_str() {
+                        "MinDrawDistance" => (Field::MinDrawDistance, &mut self.min_draw_distance),
+                        "CachedMaxDrawDistance" => (
+                            Field::CachedMaxDrawDistance,
+                            &mut self.cached_max_draw_distance,
+                        ),
+                        "DistanceFieldSelfShadowBias" => (
+                            Field::DistanceFieldSelfShadowBias,
+                            &mut self.distance_field_self_shadow_bias,
+                        ),
+                        "DistanceFieldIndirectShadowMinVisibility" => (
+                            Field::DistanceFieldIndirectShadowMinVisibility,
+                            &mut self.distance_field_indirect_shadow_min_visibility,
+                        ),
+                        _ => (Field::BoundsScale, &mut self.bounds_scale),
+                    };
+                    *target = value;
+                    self.overrides.insert(field);
                 }
-                "bVisible" => &mut self.visible,
-                "bHiddenInGame" => &mut self.hidden_in_game,
-                "bVisibleInRayTracing" => &mut self.visible_in_ray_tracing,
-                "bEvaluateWorldPositionOffset" => &mut self.evaluate_world_position_offset,
-                "bEvaluateWorldPositionOffsetInRayTracing" => {
-                    &mut self.evaluate_world_position_offset_in_ray_tracing
-                }
-                "bVisibleInReflections" => &mut self.visible_in_reflections,
-                "bCastHiddenShadow" => &mut self.cast_hidden_shadow,
-                "bEmissiveLightSource" => &mut self.emissive_light_source,
-                "bAffectDynamicIndirectLighting" => &mut self.affect_dynamic_indirect_lighting,
-                "bAffectIndirectLightingWhileHidden" => {
-                    &mut self.affect_indirect_lighting_while_hidden
-                }
-                "bAffectDistanceFieldLighting" => &mut self.affect_distance_field_lighting,
-                "bRayTracingFarField" => &mut self.ray_tracing_far_field,
-                "bReverseCulling" => &mut self.reverse_culling,
+                "LightmassSettings" => self
+                    .read_lightmass(package, tag)
+                    .map_err(|e| format!("Apply mesh lighting settings: {e}"))?,
                 "FirstPersonPrimitiveType" => {
                     self.first_person_primitive_type =
                         EFirstPersonPrimitiveType::read(tag, package)
                             .map_err(|e| format!("Read primitive view role: {e}"))?;
-                    continue;
+                    self.overrides
+                        .insert(EPrimitiveField::FirstPersonPrimitiveType);
                 }
                 "LightingChannels" => {
                     self.lighting_channels
                         .apply(package, tag)
                         .map_err(|e| format!("Decode primitive lighting channels: {e}"))?;
-                    continue;
+                    self.overrides.insert(EPrimitiveField::LightingChannels);
                 }
-                _ => continue,
-            };
-            if tag.types.first().map(String::as_str) != Some("BoolProperty") {
-                return Err(format!(
-                    "Expected primitive flag {} to be boolean, got {:?}",
-                    tag.name, tag.types
-                ));
+                _ => self
+                    .apply_flag(tag)
+                    .map_err(|e| format!("Apply primitive {}: {e}", tag.name))?,
             }
-            *target = tag.flags & 16 != 0;
         }
         Ok(())
     }

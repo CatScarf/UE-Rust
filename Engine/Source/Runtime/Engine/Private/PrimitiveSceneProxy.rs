@@ -2,6 +2,18 @@ use crate::primitive_component::UPrimitiveComponent;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FPrimitiveSceneProxy {
+    pub cast_dynamic_shadow: bool,
+    pub render_in_main_pass: bool,
+    pub max_draw_distance: f32,
+    pub casts_dynamic_indirect_shadow: bool,
+    pub dynamic_indirect_shadow_min_visibility: f32,
+    pub distance_field_self_shadow_bias: Option<f32>,
+    pub cast_static_shadow: bool,
+    pub cast_contact_shadow: bool,
+    pub cast_shadow_as_two_sided: bool,
+    pub cast_far_shadow: bool,
+    pub self_shadow_only: bool,
+    pub cast_inset_shadow: bool,
     pub bounds_scale: f32,
     pub min_draw_distance: f32,
     pub often_moving: bool,
@@ -39,7 +51,36 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
     fn from(source: UPrimitiveComponent) -> Self {
         let world_space = source.first_person_primitive_type
             == crate::primitive_component::EFirstPersonPrimitiveType::WorldSpaceRepresentation;
+        let first_person = source.first_person_primitive_type
+            == crate::primitive_component::EFirstPersonPrimitiveType::FirstPerson;
         Self {
+            cast_dynamic_shadow: source.cast_shadow
+                && source.cast_dynamic_shadow
+                && !source.shadow_indirect_only
+                && !first_person,
+            render_in_main_pass: source.render_in_main_pass,
+            max_draw_distance: if source.cached_max_draw_distance > 0. {
+                source.cached_max_draw_distance
+            } else {
+                f32::MAX
+            },
+            casts_dynamic_indirect_shadow: source.cast_dynamic_shadow
+                && source.cast_shadow
+                && source.cast_distance_field_indirect_shadow
+                && source.mobility != crate::scene_component::EComponentMobility::Static
+                && !first_person,
+            dynamic_indirect_shadow_min_visibility: source
+                .distance_field_indirect_shadow_min_visibility
+                .clamp(0., 1.),
+            distance_field_self_shadow_bias: source
+                .override_distance_field_self_shadow_bias
+                .then_some(source.distance_field_self_shadow_bias.max(0.)),
+            cast_static_shadow: source.cast_shadow && source.cast_static_shadow && !first_person,
+            cast_contact_shadow: source.cast_shadow && source.cast_contact_shadow,
+            cast_shadow_as_two_sided: source.cast_shadow_as_two_sided,
+            cast_far_shadow: source.cast_far_shadow && !first_person,
+            self_shadow_only: source.self_shadow_only,
+            cast_inset_shadow: source.self_shadow_only || source.cast_inset_shadow,
             bounds_scale: source.bounds_scale,
             min_draw_distance: source.min_draw_distance,
             often_moving: source.mobility == crate::scene_component::EComponentMobility::Movable,
@@ -50,7 +91,7 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
             evaluate_world_position_offset_in_ray_tracing: source
                 .evaluate_world_position_offset_in_ray_tracing,
             visible_in_reflections: source.visible_in_reflections,
-            cast_hidden_shadow: source.cast_hidden_shadow && !world_space,
+            cast_hidden_shadow: source.cast_shadow && source.cast_hidden_shadow && !world_space,
             reverse_culling: source.reverse_culling,
             first_person_world_space_representation: world_space,
             emissive_light_source: source.emissive_light_source,
@@ -65,6 +106,15 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
 }
 
 impl FPrimitiveSceneProxy {
+    /// Share scene registration criteria across static and instanced mesh proxies.
+    pub fn needs_distance_field_scene_data(&self, track_all: bool) -> bool {
+        (track_all || self.casts_dynamic_indirect_shadow)
+            && self.affect_distance_field_lighting
+            && (self.draw_in_game
+                || self.cast_hidden_shadow
+                || self.affect_indirect_lighting_while_hidden)
+            && (self.cast_dynamic_shadow || self.affect_dynamic_indirect_lighting)
+    }
     /// Evaluate Lumen scene membership for the selected trace representation.
     pub fn visible_in_lumen_scene(&self, tracing: FLumenPrimitiveTracing) -> bool {
         let mut affects = self.affect_dynamic_indirect_lighting;

@@ -121,7 +121,7 @@ impl FLevelMeshComponent {
         }
         Ok(Some(Self {
             name: item.name.clone(),
-            primitive: crate::primitive_component::UPrimitiveComponent::from_fields(
+            primitive: crate::primitive_component::UPrimitiveComponent::from_mesh_fields(
                 package, &fields,
             )
             .map_err(|e| format!("Read attached mesh lighting on {}: {e}", item.name))?,
@@ -340,6 +340,8 @@ pub(crate) struct FBlueprintTemplates {
         std::collections::BTreeMap<String, Result<crate::text_render::FTextProperties, String>>,
     pub inherited: std::collections::BTreeSet<String>,
     pub components: std::collections::BTreeMap<String, Option<UStaticMeshComponent>>,
+    pub primitives:
+        std::collections::BTreeMap<String, crate::primitive_component::UPrimitiveComponent>,
     pub splines:
         std::collections::BTreeMap<String, crate::spline_mesh_component::USplineMeshComponent>,
     pub construction: std::collections::BTreeMap<String, Vec<String>>,
@@ -415,17 +417,17 @@ fn construction_templates(
 }
 
 impl FBlueprintTemplates {
-    /// Resolve generated node names only when their construction class identifies a unique template.
-    pub(crate) fn mesh_template(&self, name: &str) -> Option<&Option<UStaticMeshComponent>> {
-        if let Some(value) = self.components.get(name) {
-            return Some(value);
+    /// Resolve named templates before falling back to a unique construction node.
+    pub(crate) fn mesh_template_name(&self, name: &str) -> Option<&str> {
+        if let Some((key, _)) = self.components.get_key_value(name) {
+            return Some(key);
         }
         let node = name.strip_prefix("NODE_Add")?;
         let node = if let Some((base, suffix)) = node.rsplit_once('_')
             && suffix.parse::<usize>().is_ok()
         {
-            if let Some(template) = self.components.get(&format!("NODE_Add{base}")) {
-                return Some(template);
+            if let Some((key, _)) = self.components.get_key_value(&format!("NODE_Add{base}")) {
+                return Some(key);
             }
             base
         } else {
@@ -436,7 +438,9 @@ impl FBlueprintTemplates {
         let [template] = self.construction.get(class)?.as_slice() else {
             return None;
         };
-        self.components.get(template)
+        self.components
+            .get_key_value(template)
+            .map(|(key, _)| key.as_str())
     }
 }
 
@@ -448,6 +452,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
     let construction = construction_templates(&bytes, &package)
         .map_err(|e| format!("AddComponent templates: {e}"))?;
     let mut inherited = std::collections::BTreeSet::new();
+    let mut primitives = std::collections::BTreeMap::new();
     let mut splines = std::collections::BTreeMap::new();
     let mut text = std::collections::BTreeMap::new();
     let variables =
@@ -472,7 +477,10 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         }
         if !matches!(
             class,
-            "StaticMeshComponent" | "InstancedStaticMeshComponent" | "SplineMeshComponent"
+            "StaticMeshComponent"
+                | "InstancedStaticMeshComponent"
+                | "HierarchicalInstancedStaticMeshComponent"
+                | "SplineMeshComponent"
         ) {
             continue;
         }
@@ -484,7 +492,15 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
             .name
             .strip_suffix("_GEN_VARIABLE")
             .unwrap_or(&item.name);
+        let primitive = if let Some(mesh) = &component {
+            mesh.primitive
+        } else {
+            crate::primitive_component::UPrimitiveComponent::from_mesh_fields(&package, &fields)
+                .map_err(|e| format!("Read inherited mesh settings on {name}: {e}"))?
+        };
+        primitives.insert(name.to_owned(), primitive);
         if let Some(variable) = variables.get(&((row + 1) as i32)) {
+            primitives.insert(variable.clone(), primitive);
             result.insert(variable.clone(), component.clone());
         }
         if class == "SplineMeshComponent" {
@@ -528,6 +544,7 @@ pub(crate) fn templates(path: &Path) -> Result<FBlueprintTemplates, String> {
         splines,
         construction,
         components: result,
+        primitives,
         text,
         parent,
     })

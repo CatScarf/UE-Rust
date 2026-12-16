@@ -27,6 +27,7 @@ pub(crate) struct FTextProperties {
     pub text: Option<String>,
     visible: Option<bool>,
     cast_shadow: Option<bool>,
+    cast_dynamic_shadow: Option<bool>,
     visible_in_ray_tracing: Option<bool>,
     hidden_in_game: Option<bool>,
     cast_hidden_shadow: Option<bool>,
@@ -100,6 +101,7 @@ impl FTextProperties {
                 }
                 "bVisible" => result.visible = Some(field.flags & 16 != 0),
                 "CastShadow" => result.cast_shadow = Some(field.flags & 16 != 0),
+                "bCastDynamicShadow" => result.cast_dynamic_shadow = Some(field.flags & 16 != 0),
                 "bVisibleInRayTracing" => {
                     result.visible_in_ray_tracing = Some(field.flags & 16 != 0)
                 }
@@ -159,6 +161,7 @@ impl FTextProperties {
         self.material = self.material.take().or_else(|| other.material.clone());
         self.visible = self.visible.or(other.visible);
         self.cast_shadow = self.cast_shadow.or(other.cast_shadow);
+        self.cast_dynamic_shadow = self.cast_dynamic_shadow.or(other.cast_dynamic_shadow);
         self.visible_in_ray_tracing = self.visible_in_ray_tracing.or(other.visible_in_ray_tracing);
         self.hidden_in_game = self.hidden_in_game.or(other.hidden_in_game);
         self.cast_hidden_shadow = self.cast_hidden_shadow.or(other.cast_hidden_shadow);
@@ -410,6 +413,10 @@ impl FTextLayout {
         let defaults = crate::primitive_component::UPrimitiveComponent::default();
         let source = &self.properties;
         crate::primitive_component::UPrimitiveComponent {
+            cast_shadow: source.cast_shadow.unwrap_or(defaults.cast_shadow),
+            cast_dynamic_shadow: source
+                .cast_dynamic_shadow
+                .unwrap_or(defaults.cast_dynamic_shadow),
             visible_in_ray_tracing: source
                 .visible_in_ray_tracing
                 .unwrap_or(defaults.visible_in_ray_tracing),
@@ -437,7 +444,7 @@ impl FTextLayout {
 
     /// Text components inherit the primitive shadow default instead of the mesh default.
     pub(crate) fn casts_shadow(&self) -> bool {
-        self.properties.cast_shadow.unwrap_or(false)
+        self.proxy().cast_dynamic_shadow
     }
 
     /// Measure the whole paragraph even when updating a single font page.

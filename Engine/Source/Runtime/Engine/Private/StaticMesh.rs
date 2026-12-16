@@ -43,6 +43,7 @@ pub enum EMeshView {
 /// Keep derived-data inputs independent of the position grid used for rendering.
 #[derive(Default)]
 pub(crate) struct FStaticMeshRenderData {
+    pub distance_field_self_shadow_bias: f32,
     pub build: crate::engine_types::FMeshBuildSettings,
     pub bounds: Option<[ue_core::box_sphere_bounds::FBoxSphereBounds; 2]>,
     pub source_positions: Option<Box<[[f32; 3]]>>,
@@ -158,7 +159,24 @@ fn render_model_with_settings(
         .build_vertex_buffer(&mut mesh, true)
         .map_err(|e| format!("Build source vertex buffer: {e}"))?
         .unwrap_or_default();
+    let distance_field_self_shadow_bias = source
+        .fields
+        .iter()
+        .find(|tag| tag.name == "DistanceFieldSelfShadowBias")
+        .map(|tag| {
+            tag.data
+                .try_into()
+                .map(f32::from_le_bytes)
+                .map_err(|e| format!("Read mesh distance field self shadow bias: {e}"))
+        })
+        .transpose()
+        .map_err(|e| format!("Read static mesh shadow defaults: {e}"))?
+        .unwrap_or_default();
+    if !distance_field_self_shadow_bias.is_finite() {
+        return Err("Non-finite mesh distance field self shadow bias".into());
+    }
     let mut render = FStaticMeshRenderData {
+        distance_field_self_shadow_bias,
         build,
         ..Default::default()
     };
@@ -1123,14 +1141,18 @@ impl FStaticMeshScene {
                         has_procedural |= merged.mesh.triangles.len() > first;
                         continue;
                     }
-                    let (path, bindings, body, spline) = match templates.resolve(child, &resolve) {
-                        Ok(Some(value)) => value,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            unresolved.push(format!("{}.{}: {error}", a.label, child.name));
-                            continue;
-                        }
-                    };
+                    let (path, bindings, body, spline, primitive) =
+                        match templates.resolve(child, &resolve) {
+                            Ok(Some(value)) => value,
+                            Ok(None) => continue,
+                            Err(error) => {
+                                unresolved.push(format!("{}.{}: {error}", a.label, child.name));
+                                continue;
+                            }
+                        };
+                    if !primitive.visible {
+                        continue;
+                    }
                     Self::cache_geometry(mode, &path, &mut cache, &mut unresolved, &resolve)
                         .map_err(|e| format!("Child {}: {e}", child.name))?;
                     if let Some(Some(Geometry::Source(mesh, slots, setup, nanite, _))) =
@@ -1194,7 +1216,7 @@ impl FStaticMeshScene {
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
                         if !deforming {
                             card_sources.push(FCardSource::new(
-                                child.primitive,
+                                primitive,
                                 child.instanced,
                                 &path,
                                 start..merged.mesh.triangles.len(),
@@ -1405,7 +1427,9 @@ impl FStaticMeshScene {
                         let source = FCardSource::new(
                             root.as_ref()
                                 .map(|component| component.primitive)
-                                .unwrap_or_default(),
+                                .unwrap_or_else(
+                                    crate::primitive_component::UPrimitiveComponent::mesh_defaults,
+                                ),
                             false,
                             &instance.package,
                             0..mesh.triangles.len(),

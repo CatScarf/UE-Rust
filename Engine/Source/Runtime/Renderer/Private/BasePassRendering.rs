@@ -424,7 +424,7 @@ pub(super) fn opaque(
                 material,
                 tangent_space,
                 visible,
-                cast_shadow,
+                cast_shadow && batch.text_ray_shadow().unwrap_or(true),
             ));
         }
     }
@@ -620,6 +620,8 @@ pub(super) fn opaque(
             .reserve(batch.triangles().len())
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
         let mut card_ranges = Vec::new();
+        let mut shadow_ranges = Vec::new();
+        let two_sided = batch.resource().is_some_and(|surface| surface.two_sided);
         let mut vertex_factory = batch.dynamic_vertices(clock);
         for triangle in batch.triangles() {
             let face = if let Some(factory) = vertex_factory.as_mut() {
@@ -636,12 +638,28 @@ pub(super) fn opaque(
             let Some(flat) = geometric_normal(face) else {
                 continue;
             };
-            if !dynamic && let Some(instance) = shape.card_instance(triangle) {
+            let first = vertices.len() as u32;
+            let owner = shape.card_instance(triangle);
+            let policy = owner.and_then(|instance| shape.raster_policy(instance, triangle));
+            let reverse = policy.is_some_and(|p| p.reverse);
+            if let Some(instance) = owner
+                && !dynamic
+                && policy.is_some_and(|p| p.capture)
+            {
+                let mode = rhi::ERasterizerCullMode::for_mesh(two_sided, reverse);
+                let negative_determinant = policy.is_some_and(|p| p.negative_determinant);
                 mesh_draw_commands::FMeshDrawCommand::track_card(
                     &mut card_ranges,
                     instance,
-                    vertices.len() as u32,
+                    first,
+                    mode,
+                    negative_determinant,
                 );
+            }
+            if cast_shadow && policy.is_none_or(|p| p.cast_shadow) {
+                let double = two_sided || policy.is_some_and(|p| p.force_two_sided_shadow);
+                let mode = rhi::ERasterizerCullMode::for_mesh(double, reverse);
+                mesh_draw_commands::FMeshDrawCommand::track_shadow(&mut shadow_ranges, first, mode);
             }
             let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
             let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
@@ -722,6 +740,7 @@ pub(super) fn opaque(
         }
         let mut command = vertices.command(start, deferred);
         command.card_ranges = card_ranges;
+        command.shadow_ranges = shadow_ranges;
         let (first, count) = command.range();
         if count != 0 {
             if translucent_distance.is_some() {

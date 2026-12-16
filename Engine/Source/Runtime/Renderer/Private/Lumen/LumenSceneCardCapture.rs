@@ -187,6 +187,8 @@ impl FCapturePrimitive {
         }
         self.shading_bin |= section.nanite;
         self.draws.push(rhi::FRHICardDraw {
+            cull_mode: span.cull_mode,
+            negative_determinant: span.negative_determinant,
             section: index,
             first: span.first,
             count: span.count,

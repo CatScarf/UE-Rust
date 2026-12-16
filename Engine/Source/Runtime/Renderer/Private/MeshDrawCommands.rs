@@ -30,21 +30,80 @@ impl FDrawBounds {
 
 pub(super) struct FMeshDrawCommand {
     pub(super) card_ranges: Vec<rhi::FRHICardRange>,
+    pub(super) shadow_ranges: Vec<(Range<u32>, rhi::ERasterizerCullMode)>,
     first: u32,
     count: u32,
     bounds: Vec<FDrawBounds>,
 }
 
 impl FMeshDrawCommand {
+    /// Group consecutive shadow casters without welding across missing material sections.
+    pub(super) fn track_shadow(
+        ranges: &mut Vec<(Range<u32>, rhi::ERasterizerCullMode)>,
+        first: u32,
+        mode: rhi::ERasterizerCullMode,
+    ) {
+        if let Some((tail, last)) = ranges.last_mut()
+            && *last == mode
+            && tail.end == first
+        {
+            tail.end += 3;
+        } else {
+            ranges.push((first..first + 3, mode));
+        }
+    }
+
+    /// Intersect the light frustum with the sorted material spans in one forward pass.
+    pub(super) fn visit_shadow_spans(
+        &self,
+        volume: &FConvexVolume,
+        origin: [f32; 3],
+        mut emit: impl FnMut(rhi::ERasterizerCullMode, Range<u32>),
+    ) {
+        if self.shadow_ranges.is_empty() {
+            return;
+        }
+        let mut remaining = self.shadow_ranges.as_slice();
+        for visible in self.visible(volume, origin, true) {
+            while let Some((range, mode)) = remaining.first() {
+                if range.start >= visible.end {
+                    break;
+                }
+                let start = range.start.max(visible.start);
+                let end = range.end.min(visible.end);
+                if start < end {
+                    emit(*mode, start..end);
+                }
+                if range.end > visible.end {
+                    break;
+                }
+                remaining = &remaining[1..];
+            }
+            if remaining.is_empty() {
+                break;
+            }
+        }
+    }
+
     /// Coalesce adjacent triangles of the same source without reordering the shared index buffer.
-    pub(super) fn track_card(ranges: &mut Vec<rhi::FRHICardRange>, instance: usize, first: u32) {
+    pub(super) fn track_card(
+        ranges: &mut Vec<rhi::FRHICardRange>,
+        instance: usize,
+        first: u32,
+        cull_mode: rhi::ERasterizerCullMode,
+        negative_determinant: bool,
+    ) {
         if let Some(last) = ranges.last_mut()
             && last.instance == instance
+            && last.cull_mode == cull_mode
+            && last.negative_determinant == negative_determinant
             && last.first + last.count == first
         {
             last.count += 3;
         } else {
             ranges.push(rhi::FRHICardRange {
+                cull_mode,
+                negative_determinant,
                 instance,
                 first,
                 count: 3,
@@ -166,6 +225,7 @@ impl FMeshDrawCommandBuilder {
             count: indices.len() as u32,
             bounds: Vec::new(),
             card_ranges: Vec::new(),
+            shadow_ranges: Vec::new(),
         };
         if !cull || indices.is_empty() {
             return command;

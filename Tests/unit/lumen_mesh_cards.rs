@@ -142,6 +142,11 @@ r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
 r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
 r.LumenScene.Radiosity.SpatialFilterProbes=1
 r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
+r.DistanceFields.MaxObjectBoundingRadius=64000
+r.DistanceFields.SurfaceBiasExpand=0.375
+r.ViewDistanceScale=0.75
+r.ViewDistanceScale.ApplySecondaryScale=1
+r.ViewDistanceScale.SecondaryScale=2
 r.RayTracing.Geometry.Text=0
 r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius=2000
 r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO=-1
@@ -196,6 +201,15 @@ r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias=-0.25
         .apply_section(&config, "Quality")
         .map_err(|e| format!("Read surface profile: {e}"))?;
     assert!(quality.radiance_cache_force_full_update);
+    let objects = quality
+        .surface_cache
+        .scene_view
+        .global_distance_field
+        .object_settings();
+    assert!(objects.includes_bounds(2, 100000.));
+    assert!(!objects.includes_bounds(1, 64000.));
+    assert_eq!(objects.surface_bias_expand(), 0.375);
+    assert_eq!(objects.view_distance_scale(), 1.5);
     assert_eq!(quality.temporary_atlas_downsample_factor, 8);
     assert_eq!(quality.radiance_cache_downsample_distance(), 3250.);
     assert_eq!(quality.uniform_trace_tile_level(), 0);
@@ -1052,8 +1066,106 @@ fn check_clipmap_camera() {
     );
 }
 
+/// Split mirrored and two-sided draws while keeping gaps and point-light winding intact.
+fn check_shadow_commands() {
+    use rhi::ERasterizerCullMode as Mode;
+    let mut face = rhi::FRHIProjectedShadow {
+        one_pass_point: true,
+        cascade: None,
+        light: 0,
+        origin: [0.; 3],
+        axes: [[0.; 3]; 3],
+        scale: 1.,
+        near: 0.1,
+        transform: [[0.; 4]; 4],
+        rect: [0, 0, 128],
+        draws: Vec::new(),
+    };
+    for (first, reverse, double) in [
+        (0, false, false),
+        (3, false, false),
+        (9, false, false),
+        (12, true, false),
+        (15, true, true),
+    ] {
+        face.append_shadow_span(1, Mode::for_mesh(double, reverse), first..first + 3);
+    }
+    assert_eq!(face.draws.len(), 3);
+    assert_eq!(face.draws[0].spans, [0..6, 9..12]);
+    assert_eq!(face.draws[0].cull_mode, Mode::CounterClockwise);
+    assert_eq!(face.draws[1].cull_mode, Mode::Clockwise);
+    assert_eq!(face.draws[2].cull_mode, Mode::None);
+    face.one_pass_point = false;
+    face.append_shadow_span(2, Mode::for_mesh(false, false), 18..21);
+    assert_eq!(face.draws[3].cull_mode, Mode::Clockwise);
+    let mut draw = rhi::FRHICardDraw {
+        negative_determinant: true,
+        cull_mode: Mode::Clockwise,
+        section: 0,
+        first: 0,
+        count: 3,
+    };
+    assert_eq!(draw.facing().determinant(), 0.);
+    draw.cull_mode = Mode::None;
+    assert_eq!(draw.facing().determinant(), -1.);
+    draw.negative_determinant = false;
+    assert_eq!(draw.facing().determinant(), 1.);
+}
+
+/// Retain explicit native defaults when resolving placed components through two template layers.
+fn check_shadow_inheritance() {
+    check_shadow_commands();
+    use renderer::ray_tracing_instance_mask::FSceneProxyRayTracingMaskInfo;
+    use ue_engine::primitive_component::{EFirstPersonPrimitiveType, UPrimitiveComponent};
+    use ue_engine::primitive_scene_proxy::FPrimitiveSceneProxy;
+    let set = |component: &mut UPrimitiveComponent, name: &str, value: bool| {
+        let tag = core_uobject::property::FPropertyTag {
+            name: name.into(),
+            types: vec!["BoolProperty".into()],
+            flags: if value { 16 } else { 0 },
+            index: 0,
+            data: &[],
+        };
+        assert!(component.apply_flag(&tag).is_ok(), "Decode {name}");
+    };
+    let mut parent = UPrimitiveComponent::mesh_defaults();
+    set(&mut parent, "CastShadow", false);
+    set(&mut parent, "bVisibleInReflections", false);
+    set(&mut parent, "bCastHiddenShadow", true);
+    let mut child = UPrimitiveComponent::mesh_defaults();
+    set(&mut child, "bVisibleInReflections", true);
+    child.inherit(&parent);
+    let proxy = FPrimitiveSceneProxy::from(child);
+    assert!(!proxy.cast_dynamic_shadow && !proxy.cast_static_shadow && !proxy.cast_hidden_shadow);
+    let mask = FSceneProxyRayTracingMaskInfo::from(proxy).query_mask();
+    assert_eq!(mask.section(Default::default(), 1 << 29), 0x31);
+    let mut instance = UPrimitiveComponent::mesh_defaults();
+    set(&mut instance, "CastShadow", true);
+    instance.inherit(&child);
+    let enabled = FPrimitiveSceneProxy::from(instance);
+    assert!(
+        enabled.cast_dynamic_shadow && enabled.cast_static_shadow && enabled.cast_hidden_shadow
+    );
+    let mask = FSceneProxyRayTracingMaskInfo::from(enabled).query_mask();
+    assert_eq!(mask.section(Default::default(), 1 << 29), 0x35);
+    let indirect = FPrimitiveSceneProxy::from(UPrimitiveComponent {
+        shadow_indirect_only: true,
+        ..instance
+    });
+    assert!(indirect.cast_static_shadow && !indirect.cast_dynamic_shadow);
+    assert!(indirect.needs_distance_field_scene_data(true));
+    assert!(!indirect.needs_distance_field_scene_data(false));
+    let first = FPrimitiveSceneProxy::from(UPrimitiveComponent {
+        first_person_primitive_type: EFirstPersonPrimitiveType::FirstPerson,
+        cast_far_shadow: true,
+        ..instance
+    });
+    assert!(!first.cast_static_shadow && !first.cast_dynamic_shadow && !first.cast_far_shadow);
+}
+
 /// Check visibility, emissive group admission and distance versus angular culling.
 fn check_trace_visibility(view: &ue_engine::FSceneView) {
+    check_shadow_inheritance();
     use renderer::ray_tracing_instance_culling::{ECullingMode, FRayTracingCullingParameters};
     use ue_engine::primitive_component::UPrimitiveComponent;
     use ue_engine::primitive_scene_proxy::{FLumenPrimitiveTracing, FPrimitiveSceneProxy};
@@ -1076,6 +1188,7 @@ fn check_trace_visibility(view: &ue_engine::FSceneView) {
     assert!(!hidden.visible_to_shadow && !hidden.visible_to_camera);
     let shadow =
         FSceneProxyRayTracingMaskInfo::from(FPrimitiveSceneProxy::from(UPrimitiveComponent {
+            cast_shadow: true,
             cast_hidden_shadow: true,
             visible_in_reflections: false,
             ..component

@@ -1,5 +1,9 @@
 use render_core::vertex::FVertexFactory;
 
+#[path = "../Public/RHIDefinitions.rs"]
+mod definitions;
+pub use definitions::ERasterizerCullMode;
+
 #[path = "RHICommandList.rs"]
 mod command_list;
 #[path = "RHIResources.rs"]
@@ -173,6 +177,8 @@ pub struct FRHIMaterialShader {
 /// A contiguous source-instance interval inside a shared GBuffer command.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHICardRange {
+    pub negative_determinant: bool,
+    pub cull_mode: ERasterizerCullMode,
     pub instance: usize,
     pub first: u32,
     pub count: u32,
@@ -181,9 +187,44 @@ pub struct FRHICardRange {
 /// An indexed section clipped to one surface cache owner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHICardDraw {
+    pub negative_determinant: bool,
+    pub cull_mode: ERasterizerCullMode,
     pub section: usize,
     pub first: u32,
     pub count: u32,
+}
+
+impl FRHICardDraw {
+    /// Preserve determinant sign even when both windings are rasterized.
+    pub fn facing(&self) -> ECardMaterialFacing {
+        if self.cull_mode != ERasterizerCullMode::None {
+            ECardMaterialFacing::Single
+        } else if self.negative_determinant {
+            ECardMaterialFacing::Mirrored
+        } else {
+            ECardMaterialFacing::Double
+        }
+    }
+}
+
+/// Select the page constants used to orient material normals on a back-facing fragment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ECardMaterialFacing {
+    Single,
+    Double,
+    Mirrored,
+}
+
+impl ECardMaterialFacing {
+    /// Encode the primitive determinant only for the two-sided material permutation.
+    pub fn determinant(self) -> f32 {
+        match self {
+            Self::Single => 0.,
+            Self::Double => 1.,
+            Self::Mirrored => -1.,
+        }
+    }
 }
 
 pub struct FRHIGBufferSection {
@@ -214,6 +255,7 @@ pub struct FRHIIndexedGeometry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHIShadowDraw {
+    pub cull_mode: ERasterizerCullMode,
     pub section: usize,
     pub spans: Vec<std::ops::Range<u32>>,
 }
@@ -233,6 +275,7 @@ pub struct FRHIShadowCascade {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FRHIProjectedShadow {
+    pub one_pass_point: bool,
     pub cascade: Option<FRHIShadowCascade>,
     pub light: usize,
     pub origin: [f32; 3],
@@ -242,6 +285,43 @@ pub struct FRHIProjectedShadow {
     pub transform: [[f32; 4]; 4],
     pub rect: [u32; 3],
     pub draws: Vec<FRHIShadowDraw>,
+}
+
+impl FRHIProjectedShadow {
+    /// Retain original draw order and combine adjacent ranges sharing the same raster state.
+    pub fn append_shadow_span(
+        &mut self,
+        section: usize,
+        mode: ERasterizerCullMode,
+        span: std::ops::Range<u32>,
+    ) {
+        if span.is_empty() {
+            return;
+        }
+        let cull_mode = if self.one_pass_point {
+            mode.inverse()
+        } else {
+            mode
+        };
+        if let Some(last) = self.draws.last_mut()
+            && last.section == section
+            && last.cull_mode == cull_mode
+        {
+            if let Some(tail) = last.spans.last_mut()
+                && tail.end == span.start
+            {
+                tail.end = span.end;
+            } else {
+                last.spans.push(span);
+            }
+        } else {
+            self.draws.push(FRHIShadowDraw {
+                section,
+                cull_mode,
+                spans: std::iter::once(span).collect(),
+            });
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -72,6 +72,16 @@ pub(crate) struct FMeshCardBuild {
     pub transform: FTransform,
 }
 
+/// Per-instance raster decisions shared by the material and depth processors.
+#[derive(Clone, Copy)]
+pub struct FMeshBatchRasterPolicy {
+    pub reverse: bool,
+    pub negative_determinant: bool,
+    pub capture: bool,
+    pub cast_shadow: bool,
+    pub force_two_sided_shadow: bool,
+}
+
 /// Preserve asset coordinates and instance ordering across merged draw sections.
 pub(crate) struct FCardSource {
     proxy: FPrimitiveSceneProxy,
@@ -422,6 +432,10 @@ impl FCardRepresentationAsyncQueue {
             .task(&source.path, mesh, render, flags, segments)
             .map_err(|e| format!("Prepare mesh representation for {}: {e}", source.path))?;
         let mut first = source.range.start;
+        let mut proxy = source.proxy;
+        proxy
+            .distance_field_self_shadow_bias
+            .get_or_insert(render.distance_field_self_shadow_bias.max(0.));
         let mut poses = source.poses.into_iter().peekable();
         while let Some(pose) = poses.next() {
             let range = first..first + count;
@@ -429,7 +443,7 @@ impl FCardRepresentationAsyncQueue {
             let opaque_or_masked = Self::is_opaque_or_masked(instance, &range);
             instance.card_build.push(FMeshCardBuild {
                 component_end: poses.peek().is_none(),
-                proxy: source.proxy,
+                proxy,
                 resource: resource.clone(),
                 opaque_or_masked,
                 task: Arc::clone(&task),
@@ -565,6 +579,28 @@ impl FStaticMeshInstance {
             .get(face - source.range.start)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// Resolve instance winding and independent card and shadow participation once per source face.
+    pub fn raster_policy(
+        &self,
+        instance: usize,
+        triangle: usize,
+    ) -> Option<FMeshBatchRasterPolicy> {
+        let source = self.card_build.get(instance)?;
+        if !source.range.contains(&triangle) {
+            return None;
+        }
+        let proxy = source.proxy;
+        let negative = source.transform.scale.into_iter().product::<f64>() < 0.;
+        Some(FMeshBatchRasterPolicy {
+            reverse: proxy.reverse_culling ^ negative,
+            negative_determinant: negative,
+            capture: proxy.render_in_main_pass && proxy.affect_dynamic_indirect_lighting,
+            cast_shadow: proxy.cast_dynamic_shadow
+                && self.card_segment_flags(instance, triangle).casts_shadow(),
+            force_two_sided_shadow: proxy.cast_shadow_as_two_sided,
+        })
     }
 
     /// Find the component-local instance before ray geometry is reordered by the BVH.

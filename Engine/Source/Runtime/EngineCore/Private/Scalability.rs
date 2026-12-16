@@ -93,6 +93,7 @@ impl FEyeAdaptationSettings {
 /// Clipmap allocation and update controls shared across views at a quality level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FGlobalDistanceFieldSettings {
+    object_settings: FDistanceFieldObjectSettings,
     pub resolution: u32,
     pub mip_factor: u32,
     pub updates_per_frame: u32,
@@ -116,6 +117,7 @@ impl Default for FGlobalDistanceFieldSettings {
     fn default() -> Self {
         Self {
             resolution: 252,
+            object_settings: Default::default(),
             mip_factor: 4,
             updates_per_frame: 2,
             average_objects_per_cell: 512,
@@ -135,7 +137,85 @@ impl Default for FGlobalDistanceFieldSettings {
     }
 }
 
+/// Mesh registration and distance range controls shared by all clipmap levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FDistanceFieldObjectSettings {
+    max_object_bounding_radius: u32,
+    surface_bias_expand: u32,
+    view_distance_scale: u32,
+    apply_secondary_scale: bool,
+    secondary_scale: u32,
+}
+
+impl Default for FDistanceFieldObjectSettings {
+    /// Initialize the mesh SDF and cached scalability console defaults.
+    fn default() -> Self {
+        Self {
+            max_object_bounding_radius: 100000f32.to_bits(),
+            surface_bias_expand: 0.25f32.to_bits(),
+            view_distance_scale: 1f32.to_bits(),
+            apply_secondary_scale: false,
+            secondary_scale: 1f32.to_bits(),
+        }
+    }
+}
+
+impl FDistanceFieldObjectSettings {
+    /// Keep raw values across config layers until the secondary scale has been resolved.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let read = |key: &str, previous| {
+            FQualityLevels::scalar(config, section, key, previous)
+                .map_err(|e| format!("Read mesh distance field setting {key}: {e}"))
+        };
+        Ok(Self {
+            max_object_bounding_radius: read(
+                "r.DistanceFields.MaxObjectBoundingRadius",
+                self.max_object_bounding_radius,
+            )?,
+            surface_bias_expand: read(
+                "r.DistanceFields.SurfaceBiasExpand",
+                self.surface_bias_expand,
+            )?,
+            view_distance_scale: read("r.ViewDistanceScale", self.view_distance_scale)?,
+            apply_secondary_scale: FQualityLevels::number(
+                config,
+                section,
+                "r.ViewDistanceScale.ApplySecondaryScale",
+                u32::from(self.apply_secondary_scale),
+            )
+            .map_err(|e| format!("Read secondary draw range switch: {e}"))?
+                != 0,
+            secondary_scale: read("r.ViewDistanceScale.SecondaryScale", self.secondary_scale)?,
+        })
+    }
+
+    /// Skip the component radius test for groups whose individual instances have separate bounds.
+    pub fn includes_bounds(self, count: usize, radius: f64) -> bool {
+        count > 1
+            || (count == 1 && (radius as f32) < f32::from_bits(self.max_object_bounding_radius))
+    }
+
+    /// Apply the secondary distance factor after clamping each scalar independently.
+    pub fn view_distance_scale(self) -> f32 {
+        let base = f32::from_bits(self.view_distance_scale).max(0.);
+        if self.apply_secondary_scale {
+            base * f32::from_bits(self.secondary_scale).max(0.)
+        } else {
+            base
+        }
+    }
+
+    /// Return the expansion in units of the finest sparse volume voxel.
+    pub fn surface_bias_expand(self) -> f32 {
+        f32::from_bits(self.surface_bias_expand)
+    }
+}
+
 impl FGlobalDistanceFieldSettings {
+    /// Expose mesh object policy separately from page allocation and streaming settings.
+    pub fn object_settings(self) -> FDistanceFieldObjectSettings {
+        self.object_settings
+    }
     /// Return the radius in voxels for detecting outstanding sparse mip transfers.
     pub fn streaming_min_radius(self) -> f32 {
         f32::from_bits(self.streaming_min_radius)
@@ -157,6 +237,10 @@ impl FGlobalDistanceFieldSettings {
         }
         let result = Self {
             trace,
+            object_settings: self
+                .object_settings
+                .layered(config, section)
+                .map_err(|e| format!("Resolve distance field object configuration: {e}"))?,
             streaming_min_radius: FQualityLevels::scalar(
                 config,
                 section,

@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 struct FMaterialPipeline {
     scene_depth: Option<ID3D12Resource>,
     uniforms: Option<FD3D12UniformBuffer>,
-    depth_only: bool,
+    raster_mode: Option<rhi::ERasterizerCullMode>,
     state: ID3D12PipelineState,
     root: ID3D12RootSignature,
     heap: Option<ID3D12DescriptorHeap>,
@@ -41,15 +41,19 @@ struct FDynamicPipeline {
     extra_uv: bool,
     vertex_color: bool,
     tangent_space: bool,
-    depth_only: bool,
+    raster_mode: Option<rhi::ERasterizerCullMode>,
     root: ID3D12RootSignature,
     state: ID3D12PipelineState,
 }
 
 impl FDynamicPipeline {
     /// Separate immutable shader permutations from per-instance CBV and texture tables.
-    fn matches(&self, shader: &rhi::FRHIMaterialShader, depth_only: bool) -> bool {
-        self.depth_only == depth_only
+    fn matches(
+        &self,
+        shader: &rhi::FRHIMaterialShader,
+        raster_mode: Option<rhi::ERasterizerCullMode>,
+    ) -> bool {
+        self.raster_mode == raster_mode
             && self.attachment == shader.attachment
             && self.extra_uv == (shader.extra_uv[0] != 0)
             && self.vertex_color == shader.vertex_color
@@ -66,13 +70,13 @@ struct FSharedResources {
 }
 
 struct FSection {
-    card: Option<FMaterialPipeline>,
+    card: [Option<Box<FMaterialPipeline>>; 3],
     nanite: bool,
     opaque: bool,
     spans: Vec<std::ops::Range<u32>>,
     pipeline: Option<FMaterialPipeline>,
     selection: Option<FMaterialPipeline>,
-    shadow: Option<FMaterialPipeline>,
+    shadow: [Option<Box<FMaterialPipeline>>; 3],
     first: u32,
     count: u32,
     textures: [Option<std::sync::Arc<shader_resource_view::FD3D12ShaderResourceView>>; 2],
@@ -108,7 +112,7 @@ struct FCardPass {
     physical: render_target::FSurfaceCacheAtlas,
     copy: render_target::FCardCopyBindings,
     atlas: render_target::FCardCaptureAtlas,
-    cameras: FD3D12UniformBuffer,
+    cameras: uniform_buffer::FD3D12CardViewBuffer,
     pages: Vec<rhi::FRHICardPage>,
 }
 
@@ -170,7 +174,7 @@ impl FCardPass {
                 return Err(format!("Non-finite transform for card {}", page.card_index));
             }
         }
-        let cameras = FD3D12UniformBuffer::card_views(rhi, &source.pages)
+        let cameras = uniform_buffer::FD3D12CardViewBuffer::card_views(rhi, &source.pages)
             .map_err(|e| format!("Bind capture views: {e}"))?;
         let source_compression = atlas.compression;
         let (physical, clear, new_physical_atlas) = match retained {
@@ -244,10 +248,9 @@ impl FCardPass {
                     "Card draw {draw:?} exceeds section {section_index}"
                 ));
             }
-            let pso = section
-                .card
-                .as_ref()
-                .ok_or_else(|| format!("No card PSO for {section_index}"))?;
+            let pso = section.card[draw.cull_mode as usize]
+                .as_deref()
+                .ok_or_else(|| format!("No {:?} card PSO for {section_index}", draw.cull_mode))?;
             view.bind_section(list, section_index);
             let heap = pso.heap.as_ref().unwrap_or(white);
             #[allow(unsafe_code)]
@@ -265,7 +268,7 @@ impl FCardPass {
                 }
             }
             self.cameras
-                .bind_card(list, index)
+                .bind_card(list, index, draw.facing())
                 .map_err(|e| format!("Bind page camera {index}: {e}"))?;
             if let Some(constants) = &pso.uniforms {
                 constants.bind(list);
@@ -766,12 +769,12 @@ impl FBasePass {
         rhi: &mut FD3D12DynamicRHI,
         code: &Arc<rhi::FRHIMaterialShader>,
         scene_depth: Option<&ID3D12Resource>,
-        depth_only: bool,
+        raster_mode: Option<rhi::ERasterizerCullMode>,
     ) -> Result<FMaterialPipeline, String> {
         let key = std::sync::Arc::downgrade(code);
         if let Some((_, pipeline)) = self.permutations.iter().find(|(owner, pipeline)| {
             owner.ptr_eq(&key)
-                && pipeline.depth_only == depth_only
+                && pipeline.raster_mode == raster_mode
                 && pipeline.scene_depth.as_ref() == scene_depth
         }) {
             return Ok(pipeline.clone());
@@ -797,12 +800,12 @@ impl FBasePass {
         let shared = self
             .dynamic_pipelines
             .iter()
-            .find(|entry| entry.matches(code, depth_only))
+            .find(|entry| entry.matches(code, raster_mode))
             .map(|p| (p.root.clone(), p.state.clone()))
             .or_else(|| {
                 self.permutations.iter().find_map(|(owner, existing)| {
                     let shader = owner.upgrade()?;
-                    (existing.depth_only == depth_only
+                    (existing.raster_mode == raster_mode
                         && shader.attachment == code.attachment
                         && (shader.extra_uv[0] != 0) == (code.extra_uv[0] != 0)
                         && shader.vertex_color == code.vertex_color
@@ -819,7 +822,7 @@ impl FBasePass {
                 heap,
                 root,
                 state,
-                depth_only,
+                raster_mode,
             };
             self.permutations.push((key, pipeline.clone()));
             return Ok(pipeline);
@@ -845,7 +848,15 @@ impl FBasePass {
                     pInputElementDescs: layout.as_ptr(),
                     NumElements: layout.len() as u32,
                 };
-                if depth_only {
+                if let Some(mode) = raster_mode {
+                    desc.RasterizerState.FrontCounterClockwise = TRUE;
+                    desc.RasterizerState.CullMode = match mode {
+                        rhi::ERasterizerCullMode::None => D3D12_CULL_MODE_NONE,
+                        rhi::ERasterizerCullMode::Clockwise => D3D12_CULL_MODE_BACK,
+                        rhi::ERasterizerCullMode::CounterClockwise => D3D12_CULL_MODE_FRONT,
+                    };
+                }
+                if code.attachment == 5 && raster_mode.is_some() {
                     desc.NumRenderTargets = 0;
                     desc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
                 } else if code.attachment == 6 {
@@ -905,7 +916,7 @@ impl FBasePass {
                 extra_uv: code.extra_uv[0] != 0,
                 vertex_color: code.vertex_color,
                 tangent_space: code.tangent_space,
-                depth_only,
+                raster_mode,
                 root: root.clone(),
                 state: state.clone(),
             });
@@ -916,7 +927,7 @@ impl FBasePass {
             heap,
             root,
             state,
-            depth_only,
+            raster_mode,
         };
         self.permutations.push((key, pipeline.clone()));
         Ok(pipeline)
@@ -930,6 +941,30 @@ impl FBasePass {
         depth: &ID3D12Resource,
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
+        let mut card_modes = vec![[false; 3]; pass.sections.len()];
+        for page in &pass.card_capture.pages {
+            for draw in &page.sections {
+                let modes = card_modes.get_mut(draw.section).ok_or_else(|| {
+                    format!(
+                        "Card page {} references missing section {}",
+                        page.page_index, draw.section
+                    )
+                })?;
+                modes[draw.cull_mode as usize] = true;
+            }
+        }
+        let mut requested = vec![[false; 3]; pass.sections.len()];
+        for face in &pass.shadows.projections {
+            for draw in &face.draws {
+                let modes = requested.get_mut(draw.section).ok_or_else(|| {
+                    format!(
+                        "Shadow face {} refers to missing section {}",
+                        face.light, draw.section
+                    )
+                })?;
+                modes[draw.cull_mode as usize] = true;
+            }
+        }
         let mut sparse = matches!(pass.channel, EGBufferChannel::Deferred);
         let mut cursor = 0;
         let mut expected_indices = pass.geometry.indices.len();
@@ -1005,7 +1040,7 @@ impl FBasePass {
                         rhi,
                         code,
                         matches!(expected, 4 | 7).then_some(depth),
-                        false,
+                        None,
                     )
                     .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
@@ -1020,13 +1055,14 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code, None, false)
+                    self.material_pipeline(rhi, code, None, None)
                         .map_err(|e| format!("Selection section {}: {e}", section.first))?,
                 )
             } else {
                 None
             };
-            let shadow = if let Some(code) = &section.shadow_depth {
+            let mut shadow = std::array::from_fn(|_| None);
+            if let Some(code) = &section.shadow_depth {
                 if !matches!(pass.channel, EGBufferChannel::Deferred)
                     || code.attachment != 5
                     || section.translucent_distance.is_some()
@@ -1036,24 +1072,37 @@ impl FBasePass {
                         section.first
                     ));
                 }
-                Some(
-                    self.material_pipeline(rhi, code, None, true)
-                        .map_err(|e| format!("Shadow section {}: {e}", section.first))?,
-                )
-            } else {
-                None
-            };
-            let card = if let Some(code) = &section.card_shader {
+                for mode in rhi::ERasterizerCullMode::ALL {
+                    if requested[index][mode as usize] {
+                        let pipeline = self
+                            .material_pipeline(rhi, code, None, Some(mode))
+                            .map_err(|e| {
+                                format!("Shadow section {} ({mode:?}): {e}", section.first)
+                            })?;
+                        shadow[mode as usize] = Some(Box::new(pipeline));
+                    }
+                }
+            } else if requested[index].iter().any(|enabled| *enabled) {
+                return Err(format!("Missing depth shader for shadow section {index}"));
+            }
+            let mut card = std::array::from_fn(|_| None);
+            if let Some(code) = &section.card_shader {
                 if code.attachment != 6 || section.translucent_distance.is_some() {
                     return Err(format!("Invalid card shader at {}", section.first));
                 }
-                Some(
-                    self.material_pipeline(rhi, code, None, false)
-                        .map_err(|e| format!("Card material {}: {e}", section.first))?,
-                )
-            } else {
-                None
-            };
+                for mode in rhi::ERasterizerCullMode::ALL {
+                    if card_modes[index][mode as usize] {
+                        let pipeline = self
+                            .material_pipeline(rhi, code, None, Some(mode))
+                            .map_err(|e| {
+                                format!("Card section {} ({mode:?}): {e}", section.first)
+                            })?;
+                        card[mode as usize] = Some(Box::new(pipeline));
+                    }
+                }
+            } else if card_modes[index].iter().any(|enabled| *enabled) {
+                return Err(format!("Missing card shader for section {index}"));
+            }
             sections.push(FSection {
                 card,
                 nanite: section.nanite,
@@ -1545,7 +1594,14 @@ impl FBasePass {
                     .sections
                     .get(command.section)
                     .ok_or("Missing caster section")?;
-                let pso = section.shadow.as_ref().ok_or("Missing caster pipeline")?;
+                let pso = section.shadow[command.cull_mode as usize]
+                    .as_deref()
+                    .ok_or_else(|| {
+                        format!(
+                            "Missing {:?} caster pipeline for section {}",
+                            command.cull_mode, command.section
+                        )
+                    })?;
                 let binding = pso.heap.as_ref().unwrap_or(white);
                 #[allow(unsafe_code)]
                 // SAFETY: Each projection retains its root signature, constants and material SRV table.

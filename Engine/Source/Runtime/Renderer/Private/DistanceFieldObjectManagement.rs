@@ -3,6 +3,7 @@ use render_assets::distance_field_volume_data::{FDistanceFieldVolumeData, UNIQUE
 use std::array::from_fn;
 use ue_core::box_sphere_bounds::FBoxSphereBounds;
 use ue_core::transform::FTransform;
+use ue_engine::scalability::FDistanceFieldObjectSettings;
 
 type Vector = [f32; 3];
 type Position = [f64; 3];
@@ -298,6 +299,7 @@ impl FDistanceFieldObjectData {
 
 pub struct FDistanceFieldSceneData {
     scene: gdf::FGlobalDistanceFieldSceneId,
+    object_settings: FDistanceFieldObjectSettings,
     fields: FDistanceFieldSceneExtension,
     primitives: Vec<FDistanceFieldPrimitiveKey>,
     instances: Vec<FDistanceFieldInstanceId>,
@@ -316,6 +318,7 @@ impl FDistanceFieldSceneData {
             scene,
             fields,
             primitives: Vec::new(),
+            object_settings: Default::default(),
             instances: Vec::new(),
             objects: Vec::new(),
             dirty: Default::default(),
@@ -332,54 +335,65 @@ impl FDistanceFieldSceneData {
         ordinal: &mut u32,
         output: &mut Vec<FRegisteredDistanceFieldObject>,
     ) -> Result<(), String> {
-        let sources = mesh.mesh_card_proxies().zip(mesh.mesh_card_bounds());
-        for (index, ((proxy, opaque), (_, transform))) in sources.enumerate() {
-            let instance = FGPUSceneInstanceIndex(*ordinal);
-            *ordinal = ordinal
-                .checked_add(1)
-                .ok_or("Distance field instance overflow")?;
-            if !opaque
-                || !proxy.affect_distance_field_lighting
-                || !(key.cast_shadow || proxy.affect_dynamic_indirect_lighting)
-            {
-                continue;
+        let mut sources = mesh.mesh_card_proxies().zip(mesh.mesh_card_bounds());
+        for (range, bounds) in mesh.ray_tracing_component_bounds() {
+            let admitted = self
+                .object_settings
+                .includes_bounds(range.len(), bounds.sphere_radius);
+            for (index, ((mut proxy, opaque), (_, transform))) in range.zip(sources.by_ref()) {
+                let instance = FGPUSceneInstanceIndex(*ordinal);
+                *ordinal = ordinal
+                    .checked_add(1)
+                    .ok_or("Distance field instance overflow")?;
+                proxy.cast_dynamic_shadow &= key.cast_shadow;
+                if !admitted
+                    || !opaque
+                    || !proxy.needs_distance_field_scene_data(true)
+                    || output.len() >= 1 << 24
+                {
+                    continue;
+                }
+                let Some(asset) = self
+                    .fields
+                    .add_instance(mesh, index)
+                    .map_err(|e| format!("Register {} object {index}: {e}", mesh.package))?
+                else {
+                    continue;
+                };
+                let mut params = FDistanceFieldObjectParameters::new(instance, transform);
+                params.min_draw_distance = proxy.min_draw_distance;
+                params.max_cull_distance = proxy.max_draw_distance;
+                params.view_distance_scale = self.object_settings.view_distance_scale();
+                params.surface_bias_expand = self.object_settings.surface_bias_expand();
+                params.self_shadow_bias = proxy.distance_field_self_shadow_bias.unwrap_or_default();
+                params.flags = FDistanceFieldObjectFlags {
+                    often_moving: proxy.often_moving,
+                    visible: proxy.draw_in_game,
+                    emissive: proxy.emissive_light_source,
+                    affect_indirect_while_hidden: proxy.affect_indirect_lighting_while_hidden,
+                    cast_shadow: proxy.cast_dynamic_shadow,
+                    nanite: mesh.is_nanite_card_instance(index),
+                };
+                let Some(data) = self
+                    .fields
+                    .object_data(asset, params)
+                    .map_err(|e| format!("Bind object {index} of {}: {e}", mesh.package))?
+                else {
+                    self.fields
+                        .remove(asset)
+                        .map_err(|e| format!("Release singular instance: {e}"))?;
+                    continue;
+                };
+                let local =
+                    u32::try_from(index).map_err(|e| format!("Mesh field slot {index}: {e}"))?;
+                output.push(FRegisteredDistanceFieldObject {
+                    id: FDistanceFieldInstanceId {
+                        primitive: key.primitive,
+                        local,
+                    },
+                    data,
+                });
             }
-            let Some(asset) = self
-                .fields
-                .add_instance(mesh, index)
-                .map_err(|e| format!("Register {} object {index}: {e}", mesh.package))?
-            else {
-                continue;
-            };
-            let mut params = FDistanceFieldObjectParameters::new(instance, transform);
-            params.min_draw_distance = proxy.min_draw_distance;
-            params.flags = FDistanceFieldObjectFlags {
-                often_moving: proxy.often_moving,
-                visible: proxy.draw_in_game,
-                emissive: proxy.emissive_light_source,
-                affect_indirect_while_hidden: proxy.affect_indirect_lighting_while_hidden,
-                cast_shadow: key.cast_shadow || proxy.cast_hidden_shadow,
-                nanite: mesh.is_nanite_card_instance(index),
-            };
-            let Some(data) = self
-                .fields
-                .object_data(asset, params)
-                .map_err(|e| format!("Bind object {index} of {}: {e}", mesh.package))?
-            else {
-                self.fields
-                    .remove(asset)
-                    .map_err(|e| format!("Release singular instance: {e}"))?;
-                continue;
-            };
-            let local =
-                u32::try_from(index).map_err(|e| format!("Mesh field slot {index}: {e}"))?;
-            output.push(FRegisteredDistanceFieldObject {
-                id: FDistanceFieldInstanceId {
-                    primitive: key.primitive,
-                    local,
-                },
-                data,
-            });
         }
         Ok(())
     }
@@ -484,16 +498,17 @@ impl FDistanceFieldSceneData {
         input: gdf::FGlobalDistanceFieldUpdate<'_>,
         batches: impl Iterator<Item = (FStaticMeshBatch<'a>, bool)>,
     ) -> Result<(), String> {
-        if storage
-            .as_ref()
-            .is_some_and(|data| data.scene == input.scene)
+        let object_settings = input.settings.global_distance_field.object_settings();
+        let compatible =
+            |data: &Self| data.scene == input.scene && data.object_settings == object_settings;
+        if storage.as_deref().is_some_and(compatible)
             && state.has_updated(input.frame)
             && !input.force_full
             && !input.force_streaming
         {
             return Ok(());
         }
-        let previous = storage.take().filter(|data| data.scene == input.scene);
+        let previous = storage.take().filter(|data| compatible(data));
         let force_full = previous.is_none() || input.force_full;
         let mut data = match previous {
             Some(data) => data,
@@ -504,6 +519,7 @@ impl FDistanceFieldSceneData {
         for changes in &mut data.dirty {
             changes.clear()
         }
+        data.object_settings = object_settings;
         data.gather(batches)
             .map_err(|e| format!("Refresh field objects: {e}"))?;
         let view = FDistanceFieldStreamingView::lumen(input.origin, input.settings);

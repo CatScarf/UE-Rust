@@ -126,6 +126,7 @@ half GetMaterialOpacityMaskClipValue(){return CardMaskThreshold;}
             source,
             &[
                 ("GetMaterialMask", &["FPixelMaterialInputs"]),
+                ("GetFloatFacingSign", &["FIsFrontFace"]),
                 ("GetMaterialSubsurfaceDataRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialSubsurfaceData", &["FPixelMaterialInputs"]),
             ],
@@ -221,7 +222,7 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
     if interface.card_capture {
         source.extend_from_slice(br#"
 struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; };
-struct FCardPassParameters {float CachedLightingPreExposure;};
+struct FCardPassParameters {float CachedLightingPreExposure; float PrimitiveDeterminantSign;};
 cbuffer ViewParameters:register(b0){FMaterialView View; FCardPassParameters LumenCardPass;};
 "#);
     } else {
@@ -417,6 +418,7 @@ impl FMaterialShaderCompiler {
             "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
         ];
         if expressions.contains("LumenCardBasePass(") {
+            args.push("-DFIsFrontFace=bool");
             args.extend(["-DPIXELSHADEROUTPUT_MRT1=1", "-DPIXELSHADEROUTPUT_MRT2=1"]);
             for (model, define) in [
                 ("SUBSURFACE", "-DMATERIAL_SHADINGMODEL_SUBSURFACE=1"),

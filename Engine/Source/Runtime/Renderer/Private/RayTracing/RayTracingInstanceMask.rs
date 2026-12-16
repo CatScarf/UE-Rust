@@ -22,7 +22,7 @@ impl From<FPrimitiveSceneProxy> for FSceneProxyRayTracingMaskInfo {
             };
         Self {
             visible_to_camera: drawn,
-            visible_to_shadow: drawn || proxy.cast_hidden_shadow,
+            visible_to_shadow: proxy.cast_dynamic_shadow && (drawn || proxy.cast_hidden_shadow),
             visible_to_indirect: indirect,
             visible_to_reflections: indirect && proxy.visible_in_reflections,
             first_person_world_space_representation: proxy.first_person_world_space_representation,

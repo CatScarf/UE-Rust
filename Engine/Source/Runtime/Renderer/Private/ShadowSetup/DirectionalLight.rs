@@ -239,6 +239,7 @@ pub(super) fn allocate(
                 amount: light.shadow_amount,
             };
             projections.push(FRHIProjectedShadow {
+                one_pass_point: false,
                 cascade: Some(cascade),
                 light: index,
                 origin: pivot,

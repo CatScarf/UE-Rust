@@ -1,6 +1,6 @@
 use super::{FConvexVolume, mesh_draw_commands::FMeshDrawCommand};
 use crate::light_rendering::FLocalLightSceneProxy;
-use rhi::{FRHIProjectedShadow, FRHIShadowAtlas, FRHIShadowDraw};
+use rhi::{FRHIProjectedShadow, FRHIShadowAtlas};
 
 #[path = "ShadowSetup/DirectionalLight.rs"]
 mod directional;
@@ -125,6 +125,7 @@ pub(super) fn setup(
                 return Err(format!("Non-finite shadow matrix {index} face {face}"));
             }
             atlas.projections.push(FRHIProjectedShadow {
+                one_pass_point: !spot,
                 cascade: None,
                 light: index,
                 origin: light.position,
@@ -177,11 +178,9 @@ pub(super) fn casters(
     timings: &mut crate::FRenderTimings,
 ) {
     for (face, volume) in atlas.projections.iter_mut().zip(volumes) {
-        let spans = command.visible(volume, origin, true);
-        if spans.is_empty() {
-            continue;
-        }
-        timings.shadow_triangles += spans.iter().map(|span| span.len() / 3).sum::<usize>();
-        face.draws.push(FRHIShadowDraw { section, spans });
+        command.visit_shadow_spans(volume, origin, |mode, span| {
+            timings.shadow_triangles += span.len() / 3;
+            face.append_shadow_span(section, mode, span);
+        });
     }
 }

@@ -15,6 +15,7 @@ type FResolvedMesh = (
     Vec<Option<String>>,
     crate::body_instance::FBodyInstance,
     Option<Box<crate::spline_mesh_component::USplineMeshComponent>>,
+    crate::primitive_component::UPrimitiveComponent,
 );
 impl FComponentTemplates {
     /// Apply text component archetypes from the generated class up to its native parent.
@@ -62,6 +63,7 @@ impl FComponentTemplates {
     ) -> Result<Option<FResolvedMesh>, String> {
         let mut inherited = false;
         let mut template = None;
+        let mut primitive = component.primitive;
         let mut spline = component.spline.clone();
         if let Some(class) = &component.blueprint {
             let mut visited = std::collections::BTreeSet::new();
@@ -79,25 +81,26 @@ impl FComponentTemplates {
                 });
                 match templates {
                     Ok(table) => {
-                        if let Some(item) = table.mesh_template(&component.name) {
-                            if item.is_none()
-                                && table.inherited.contains(&component.name)
-                                && let Some(parent) = &table.parent
-                            {
-                                inherited = true;
-                                class = parent.clone();
-                                continue;
+                        if let Some(name) = table.mesh_template_name(&component.name) {
+                            if let Some(base) = table.primitives.get(name) {
+                                primitive.inherit(base);
                             }
-                            if item.is_none() && component.mesh.is_none() {
-                                return Ok(None);
+                            if template.is_none() {
+                                let item = table.components.get(name).ok_or_else(|| {
+                                    format!("Missing mesh template {name} in {class}")
+                                })?;
+                                if item.is_none() && table.inherited.contains(name) {
+                                    inherited = true;
+                                } else if item.is_none() && component.mesh.is_none() {
+                                    return Ok(None);
+                                }
+                                if let Some(s) = spline.as_mut()
+                                    && let Some(base) = table.splines.get(name)
+                                {
+                                    s.inherit(base);
+                                }
+                                template = item.clone();
                             }
-                            if let Some(s) = spline.as_mut()
-                                && let Some(base) = table.splines.get(&component.name)
-                            {
-                                s.inherit(base)
-                            }
-                            template = item.clone();
-                            break;
                         }
                         if let Some(parent) = &table.parent {
                             class = parent.clone();
@@ -105,7 +108,7 @@ impl FComponentTemplates {
                         }
                         break;
                     }
-                    Err(e) if component.mesh.is_none() => {
+                    Err(e) if component.mesh.is_none() && template.is_none() => {
                         return Err(format!("Resolve {}: {e}", component.name));
                     }
                     Err(e) => {
@@ -138,7 +141,7 @@ impl FComponentTemplates {
         if let Some(template) = &template {
             body.inherit(&template.body)
         }
-        Ok(Some((path.clone(), overrides, body, spline)))
+        Ok(Some((path.clone(), overrides, body, spline, primitive)))
     }
 }
 

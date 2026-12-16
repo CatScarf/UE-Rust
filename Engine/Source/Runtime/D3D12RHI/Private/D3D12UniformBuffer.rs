@@ -48,52 +48,90 @@ impl FD3D12UniformBuffer {
     }
 }
 
-impl FD3D12UniformBuffer {
-    /// Pack page cameras into one upload buffer with a 256-byte CBV boundary per page.
+/// Retain one aligned camera record per active combination of page and facing.
+pub(super) struct FD3D12CardViewBuffer {
+    resource: ID3D12Resource,
+    slots: Vec<[Option<FCardViewIndex>; 3]>,
+}
+
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct FCardViewIndex(u32);
+
+/// Match the view and card pass constant buffers without a per-scalar upload loop.
+#[repr(C, align(256))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FCardViewConstants {
+    view: [[f32; 4]; 12],
+    padding: [[f32; 4]; 4],
+}
+
+const _: () = assert!(
+    std::mem::size_of::<FCardViewConstants>()
+        == D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize
+);
+
+impl FD3D12CardViewBuffer {
+    /// Deduplicate cameras within a page while preserving draw order across facing variants.
     pub(super) fn card_views(
         rhi: &FD3D12DynamicRHI,
         pages: &[rhi::FRHICardPage],
     ) -> Result<Self, String> {
-        let stride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT as usize;
-        let size = pages
-            .len()
-            .checked_mul(stride)
-            .ok_or("Card uniform size overflow")?;
-        if size == 0 {
+        if pages.is_empty() {
             return Err("No card views for upload".into());
         }
-        let mut bytes = vec![0u8; size];
-        for (page, slot) in pages.iter().zip(bytes.chunks_exact_mut(stride)) {
-            if std::mem::size_of_val(&page.view) > slot.len() {
-                return Err("Card camera exceeds uniform stride".into());
+        let mut slots = Vec::with_capacity(pages.len());
+        let mut constants = Vec::with_capacity(pages.len());
+        for page in pages {
+            if !page.view.as_flattened().iter().all(|v| v.is_finite()) {
+                return Err(format!("Invalid camera for Lumen page {}", page.page_index));
             }
-            for (value, dst) in page
-                .view
-                .as_flattened()
-                .iter()
-                .zip(slot.as_chunks_mut::<4>().0)
-            {
-                if !value.is_finite() {
-                    return Err(format!("Invalid camera for Lumen page {}", page.page_index));
+            let mut indices = [None; 3];
+            for draw in &page.sections {
+                let facing = draw.facing();
+                let index = &mut indices[facing as usize];
+                if index.is_some() {
+                    continue;
                 }
-                dst.copy_from_slice(&value.to_le_bytes());
+                let entry =
+                    u32::try_from(constants.len()).map_err(|e| format!("Card view index: {e}"))?;
+                *index = Some(FCardViewIndex(entry));
+                let mut view = page.view;
+                view[11][1] = facing.determinant();
+                constants.push(FCardViewConstants {
+                    view,
+                    padding: [[0.; 4]; 4],
+                });
             }
+            slots.push(indices);
         }
+        // A copy-only frame can reproject pages without issuing a geometry draw.
+        if constants.is_empty() {
+            constants.push(bytemuck::Zeroable::zeroed());
+        }
+        let bytes = bytemuck::cast_slice(&constants);
+        let size = bytes.len();
         let resource = rhi
             .buffer(size, D3D12_HEAP_TYPE_UPLOAD)
             .map_err(|e| format!("Allocate page cameras: {e}"))?;
-        FD3D12DynamicRHI::upload_regions(&resource, &[(0, &bytes)])
-            .map_err(|e| format!("Upload page cameras: {e}"))?;
-        Ok(Self { resource })
+        FD3D12DynamicRHI::upload_regions(&resource, &[(0, bytes)])
+            .map_err(|e| format!("Upload card view constants: {e}"))?;
+        Ok(Self { resource, slots })
     }
 
     /// Select the aligned pixel camera for this page in submission order.
     pub(super) fn bind_card(
         &self,
         list: &ID3D12GraphicsCommandList,
-        index: usize,
+        page: usize,
+        facing: rhi::ECardMaterialFacing,
     ) -> Result<(), String> {
-        let offset = (index as u64)
+        let FCardViewIndex(index) = self
+            .slots
+            .get(page)
+            .and_then(|row| row[facing as usize])
+            .ok_or_else(|| format!("Missing {facing:?} camera for card page {page}"))?;
+        let offset = u64::from(index)
             .checked_mul(u64::from(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT))
             .ok_or("Card camera offset overflow")?;
         #[allow(unsafe_code)]

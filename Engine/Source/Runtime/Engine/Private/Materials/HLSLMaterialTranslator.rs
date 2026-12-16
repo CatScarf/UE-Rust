@@ -358,6 +358,13 @@ Out.MRT[2]=Capture.Target2;
                 normal
             };
             if attachment == 6 {
+                let normal = if program.world_space_normal {
+                    normal
+                } else {
+                    format!(
+                        "({normal}) * (LumenCardPass.PrimitiveDeterminantSign == 0 ? 1 : LumenCardPass.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
+                    )
+                };
                 Self::card_outputs(code, program, outputs, &normal)
                     .map_err(|e| format!("Translate Lumen card: {e}"))?;
                 return Ok(Some(result));

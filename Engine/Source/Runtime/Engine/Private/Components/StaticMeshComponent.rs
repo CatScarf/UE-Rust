@@ -97,8 +97,10 @@ impl UStaticMeshComponent {
         let overrides = Self::overrides(bytes, package, props)
             .map_err(|e| format!("Read {root} overrides: {e}"))?;
         Ok(Some(Self {
-            primitive: crate::primitive_component::UPrimitiveComponent::from_fields(package, props)
-                .map_err(|e| format!("Read root mesh lighting on {root}: {e}"))?,
+            primitive: crate::primitive_component::UPrimitiveComponent::from_mesh_fields(
+                package, props,
+            )
+            .map_err(|e| format!("Read root mesh lighting on {root}: {e}"))?,
             root: crate::scene_component::USceneComponent::static_mesh_root(
                 root.to_owned(),
                 package,

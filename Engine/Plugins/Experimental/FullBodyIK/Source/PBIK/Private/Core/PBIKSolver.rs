@@ -2,10 +2,16 @@
 mod body;
 #[path = "PBIKConstraint.rs"]
 mod constraint;
+#[path = "PBIKDebug.rs"]
+pub mod debug;
+#[path = "../PBIK.rs"]
+pub mod pbik_module;
 #[path = "../RigUnit_PBIK.rs"]
 mod unit;
 use body::FRigidBody;
 use constraint::{FJointConstraint, FPinConstraint};
+pub use debug::{FDebugDraw, FDebugLine};
+pub use pbik_module::{FPBIKModule, LOG_PBIK_SOLVER_CATEGORY};
 use ue_core::transform::FTransform;
 pub use unit::FRigUnitPBIK;
 
@@ -43,7 +49,7 @@ struct FEffector {
     alpha: f64,
 }
 
-struct FPBIKSolver {
+pub struct FPBIKSolver {
     bodies: Vec<FRigidBody>,
     pins: Vec<FPinConstraint>,
     joints: Vec<FJointConstraint>,
@@ -203,5 +209,18 @@ impl FPBIKSolver {
         }
         pose.copy_from_slice(&output);
         Ok(())
+    }
+
+    /// Collect component-space debug line segments for solved joints and pin goals.
+    pub fn collect_debug_lines(&self, out_lines: &mut Vec<FDebugLine>) {
+        for joint in &self.joints {
+            let parent_pt = self.bodies[joint.parent].point(joint.start);
+            let child_pt = self.bodies[joint.child].point(joint.end);
+            out_lines.push(FDebugLine::new(parent_pt, child_pt));
+        }
+        for pin in &self.pins {
+            let attach_pt = self.bodies[pin.body].point(pin.offset);
+            out_lines.push(FDebugLine::new(attach_pt, pin.goal));
+        }
     }
 }

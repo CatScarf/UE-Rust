@@ -36,7 +36,7 @@ cargo ubt launch editor
 | | Material Graph & Material Compilation | 5.7% | `MID` overrides, layered materials, WPO & HLSL |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
 | | **Nanite** | 1.1% | `NaniteBuilder` & raster routing; DAG/VisBuffer pending |
-| | **Lumen** | 22.8% | Surface Cache, RDG radiosity, HWRT materials & reflections |
+| | **Lumen** | 24.5% | Surface Cache, RDG radiosity, HWRT, SMDF & settled reflections |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` + `UMG` | 15.2% | FreeType2 + NanoSVG UI (`0.06` MAE) & `UMG` |
 | | `LevelEditor` + `UnrealEd` | 11.9% | Home screen, menus, details, PIE, viewports & Undo |
@@ -48,7 +48,7 @@ cargo ubt launch editor
 | | **Verse** | 0.0% | Not started |
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 6.5% | `LevelSequence`, PIE, cameras, `AI`/`Nav` & UMG HUDs |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 21.4% | 1:1 rigid/cloth/softs, BVH, GJK/EPA, joints & CCD |
-| | Animation / `SkeletalMesh` / `ControlRig` | 9.8% | `RigVM`, `ControlRig`, `PBIK`, `AnimInstance` & `BlendSpace` |
+| | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
 | | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~11.67%** | **328.5k engine LOC (391.2k total)**; M1.1–1.2 done, M1.3 active |
+| **Total** | **UE-Rust Overall** | **~13.47%** | **379.0k engine LOC (444.5k total)**; M1.1–1.2 done, M1.3 active |

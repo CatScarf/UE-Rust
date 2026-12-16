@@ -1,3 +1,5 @@
+#[path = "audio_ue6_soundfile_parity.rs"]
+mod audio_ue6_soundfile_parity;
 use audio_mixer::audio_render_scheduler_tester::FAudioRenderSchedulerTester;
 use audio_mixer::loudness_accumulator::{FGatedLoudnessHistogram, FLoudnessSlidingWindow, bs1770};
 use audio_mixer::loudness_block_meter::FLoudnessBlockMeter;
@@ -9,6 +11,7 @@ pub fn run() -> Result<(), String> {
     loudness_sliding_window_parity()?;
     loudness_block_meter_sine_parity()?;
     render_scheduler_dag_parity()?;
+    audio_ue6_soundfile_parity::run()?;
     Ok(())
 }
 

@@ -1,3 +1,22 @@
+#[path = "rig_vm_core_types.rs"]
+mod rig_vm_core_types;
+#[path = "rig_vm_dispatches_and_strings.rs"]
+mod rig_vm_dispatches_and_strings;
+#[path = "rig_vm_draw_trace_debug.rs"]
+mod rig_vm_draw_trace_debug;
+#[path = "rig_vm_exec_anim_sim.rs"]
+mod rig_vm_exec_anim_sim;
+#[path = "rig_vm_host_and_assets.rs"]
+mod rig_vm_host_and_assets;
+#[path = "rig_vm_memory_and_debug.rs"]
+mod rig_vm_memory_and_debug;
+#[path = "rig_vm_registry_and_templates.rs"]
+mod rig_vm_registry_and_templates;
+#[path = "rig_vm_type_and_property_utils.rs"]
+mod rig_vm_type_and_property_utils;
+#[path = "rig_vm_ue6_math_parity.rs"]
+mod rig_vm_ue6_math_parity;
+
 use rig_vm::{EUnary, FRigVMInstruction as Op, FRigVMOperand as Arg};
 
 struct Counter([i32; 4]);
@@ -98,5 +117,14 @@ pub fn run() -> Result<(), String> {
         13
     );
     assert_eq!(host.0, [3, 3, 1, 3]);
+    rig_vm_core_types::run()?;
+    rig_vm_type_and_property_utils::run()?;
+    rig_vm_registry_and_templates::run()?;
+    rig_vm_memory_and_debug::run()?;
+    rig_vm_host_and_assets::run()?;
+    rig_vm_draw_trace_debug::run()?;
+    rig_vm_dispatches_and_strings::run()?;
+    rig_vm_exec_anim_sim::run()?;
+    rig_vm_ue6_math_parity::run()?;
     Ok(())
 }

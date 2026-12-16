@@ -49,6 +49,6 @@ cargo ubt launch editor
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 6.5% | `LevelSequence`, PIE, cameras, `AI`/`Nav` & UMG HUDs |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 21.4% | 1:1 rigid/cloth/softs, BVH, GJK/EPA, joints & CCD |
 | | Animation / `SkeletalMesh` / `ControlRig` | 9.8% | `RigVM`, `ControlRig`, `PBIK`, `AnimInstance` & `BlendSpace` |
-| | Niagara & Cascade (VFX) | 41.8% | 1:1 `VectorVM` + optimizer, Niagara DIs/SimCache & Cascade |
+| | Niagara & Cascade (VFX) | 49.2% | 1:1 `VectorVM`, Niagara runtime/stateless/DIs & Cascade |
 | | Audio / MetaSounds | 49.5% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~9.77%** | **274.9k engine LOC (324.3k total)**; M1.1–1.2 done, M1.3 active |
+| **Total** | **UE-Rust Overall** | **~10.06%** | **283.2k engine LOC (333.9k total)**; M1.1–1.2 done, M1.3 active |

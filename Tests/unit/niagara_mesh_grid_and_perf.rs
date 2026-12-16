@@ -1,3 +1,6 @@
+#[path = "niagara_render_params_and_stateless.rs"]
+mod niagara_render_params_and_stateless;
+
 use niagara::niagara_data_channel::ETickingGroup;
 use niagara::niagara_dynamic_mesh::{FNiagaraDynamicMeshSection, UNiagaraDataInterfaceDynamicMesh};
 use niagara::niagara_perf_baseline::{
@@ -207,5 +210,6 @@ pub fn run() -> Result<(), String> {
     test_rasterization_grid3d_di()?;
     test_socket_reader_di()?;
     test_perf_baseline_and_physics_asset()?;
+    niagara_render_params_and_stateless::run()?;
     Ok(())
 }

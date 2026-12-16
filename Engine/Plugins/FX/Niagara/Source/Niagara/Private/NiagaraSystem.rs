@@ -47,6 +47,10 @@ pub mod niagara_data_channel_publish_request;
 pub mod niagara_data_channel_variable;
 #[path = "../Classes/NiagaraDataInterfaceCurveBase.rs"]
 pub mod niagara_data_interface_curve_base;
+#[path = "../Classes/NiagaraDataInterfaceVector2DCurve.rs"]
+pub mod niagara_data_interface_vector2d_curve;
+#[path = "../Classes/NiagaraDataInterfaceVectorCurve.rs"]
+pub mod niagara_data_interface_vector_curve;
 #[path = "NiagaraDataManager.rs"]
 pub mod niagara_data_manager;
 #[path = "../Public/NiagaraDefines.rs"]

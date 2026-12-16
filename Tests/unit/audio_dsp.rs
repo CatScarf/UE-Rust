@@ -924,6 +924,128 @@ fn uniform_partition_convolution() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify spectrum band extraction indexes and power metric.
+fn spectrum_band_extractor() -> Result<(), String> {
+    use signal_processing::spectrum_analyzer;
+    use signal_processing::spectrum_analyzer::ISpectrumBandExtractor;
+    let settings = spectrum_analyzer::FSpectrumBandExtractorSettings {
+        metric: spectrum_analyzer::ESpectrumMetric::Power,
+        b_do_normalize: false,
+        b_do_auto_range: false,
+        ..spectrum_analyzer::FSpectrumBandExtractorSettings::default()
+    };
+    let mut extractor = spectrum_analyzer::FSpectrumBandExtractor::new(settings);
+    spectrum_analyzer::ISpectrumBandExtractor::set_spectrum_settings(
+        &mut extractor,
+        spectrum_analyzer::FSpectrumBandExtractorSpectrumSettings {
+            sample_rate: 48000.0,
+            fft_size: 8,
+            fft_scaling: EFFTScaling::None,
+            window_type: EWindowType::None,
+        },
+    );
+    extractor.add_band(spectrum_analyzer::FBandSettings {
+        band_type: spectrum_analyzer::EBandType::NearestNeighbor,
+        center_frequency: 0.0,
+        q_factor: 10.0,
+    });
+    extractor.add_band(spectrum_analyzer::FBandSettings {
+        band_type: spectrum_analyzer::EBandType::Lerp,
+        center_frequency: 6000.0,
+        q_factor: 10.0,
+    });
+    extractor.add_band(spectrum_analyzer::FBandSettings {
+        band_type: spectrum_analyzer::EBandType::Quadratic,
+        center_frequency: 6000.0,
+        q_factor: 10.0,
+    });
+    assert_eq!(
+        spectrum_analyzer::ISpectrumBandExtractor::get_num_bands(&extractor),
+        3
+    );
+    let complex = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut values = Vec::new();
+    spectrum_analyzer::ISpectrumBandExtractor::extract_bands(
+        &mut extractor,
+        &complex,
+        0.0,
+        &mut values,
+    );
+    assert_eq!(values.len(), 3);
+    close(values[0], 1.0, 1.0e-5);
+    assert!(values.iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
+/// Verify spectrum analyzer push, FFT analysis, magnitude and phase queries.
+fn spectrum_analyzer() -> Result<(), String> {
+    use signal_processing::spectrum_analyzer::{
+        EPeakInterpolationMethod, FSpectrumAnalyzer, FSpectrumAnalyzerSettings,
+    };
+    let settings = FSpectrumAnalyzerSettings {
+        window_type: EWindowType::None,
+        fft_size: 8,
+        hop_size: 1.0,
+    };
+    let mut analyzer =
+        FSpectrumAnalyzer::with_fft(settings, 48000.0, Some(Box::new(FTestDft { size: 8 })));
+    assert!(analyzer.is_initialized());
+    assert_eq!(analyzer.get_settings().fft_size, 8);
+    let input = [1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!(analyzer.push_audio(&input, 8));
+    assert!(analyzer.perform_analysis_if_possible(false));
+    assert!(
+        analyzer
+            .get_magnitude_for_frequency(0.0, EPeakInterpolationMethod::NearestNeighbor)
+            .is_finite()
+    );
+    assert!(
+        analyzer
+            .get_phase_for_frequency(0.0, EPeakInterpolationMethod::NearestNeighbor)
+            .is_finite()
+    );
+    assert!(
+        analyzer
+            .get_normalized_magnitude_for_frequency(12000.0, EPeakInterpolationMethod::Linear)
+            .is_finite()
+    );
+    analyzer.lock_output_buffer();
+    assert!(
+        analyzer
+            .get_magnitude_for_frequency(6000.0, EPeakInterpolationMethod::NearestNeighbor)
+            .is_finite()
+    );
+    analyzer.unlock_output_buffer();
+    Ok(())
+}
+
+/// Verify reference echo canceller framing, latency and bounded output.
+fn reference_echo_canceller() -> Result<(), String> {
+    use signal_processing::reference_echo_canceller::{FReferenceEchoCanceller, FSettings};
+    let settings = FSettings {
+        log2_fft_size: 8,
+        hop_size: 64,
+        ..FSettings::default()
+    };
+    let mut canceller =
+        FReferenceEchoCanceller::with_fft(settings, Some(Box::new(FTestDft { size: 256 })));
+    assert_eq!(canceller.get_latency_samples(), 255);
+    assert!(canceller.is_delay_locked());
+    assert_eq!(canceller.get_locked_delay_ms(), 0.0);
+    assert_eq!(canceller.get_delay_confidence(), 0.0);
+    let mic: Vec<f32> = (0..512).map(|index| (index as f32 * 0.01).sin()).collect();
+    let reference: Vec<f32> = (0..512).map(|index| (index as f32 * 0.02).cos()).collect();
+    let mut output = vec![0.0f32; 512];
+    canceller.process_audio(&mic, &reference, &mut output);
+    assert!(output.iter().all(|value| value.is_finite()));
+    canceller.set_reference_delay_ms(5.0);
+    assert!((canceller.get_locked_delay_ms() - 5.0).abs() < 1.0e-6);
+    canceller.reset();
+    canceller.process_audio(&vec![0.0f32; 256], &vec![0.0f32; 256], &mut output[..256]);
+    assert!(output[..256].iter().all(|value| value.is_finite()));
+    Ok(())
+}
+
 /// Verify LKFS analysis produces finite channel and overall results.
 fn lkfs_analyzer() -> Result<(), String> {
     use signal_processing::lkfs_analyzer::{
@@ -1575,6 +1697,9 @@ pub fn run() -> Result<(), String> {
     loudness_analyzer().map_err(|error| format!("Loudness analyzer: {error}"))?;
     spectral_pitch_shifter().map_err(|error| format!("Spectral pitch shifter: {error}"))?;
     lkfs_analyzer().map_err(|error| format!("LKFS analyzer: {error}"))?;
+    reference_echo_canceller().map_err(|error| format!("Reference echo canceller: {error}"))?;
+    spectrum_analyzer().map_err(|error| format!("Spectrum analyzer: {error}"))?;
+    spectrum_band_extractor().map_err(|error| format!("Spectrum band extractor: {error}"))?;
     uniform_partition_convolution()
         .map_err(|error| format!("Uniform partition convolution: {error}"))?;
     wav_encoder().map_err(|error| format!("WAV encoder: {error}"))?;

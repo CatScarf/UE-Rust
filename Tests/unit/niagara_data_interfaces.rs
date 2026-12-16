@@ -539,6 +539,91 @@ impl niagara::niagara_message_store::INiagaraMessageDataBase for FTestMessage {
     }
 }
 
+/// Verify vector and vector-2D curve LUT construction and sampling.
+fn vector_curves() -> Result<(), String> {
+    use niagara::niagara_data_interface_vector_curve::{
+        FCurveKey, FRichCurve, UNiagaraDataInterfaceVectorCurve,
+    };
+    use niagara::niagara_data_interface_vector2d_curve::UNiagaraDataInterfaceVector2DCurve;
+    let mut curve = UNiagaraDataInterfaceVectorCurve::new();
+    curve.x_curve = FRichCurve {
+        keys: vec![
+            FCurveKey {
+                time: 0.0,
+                value: 0.0,
+            },
+            FCurveKey {
+                time: 1.0,
+                value: 1.0,
+            },
+        ],
+    };
+    curve.y_curve = FRichCurve {
+        keys: vec![
+            FCurveKey {
+                time: 0.0,
+                value: 0.0,
+            },
+            FCurveKey {
+                time: 1.0,
+                value: 2.0,
+            },
+        ],
+    };
+    curve.z_curve = FRichCurve {
+        keys: vec![
+            FCurveKey {
+                time: 0.0,
+                value: 1.0,
+            },
+            FCurveKey {
+                time: 1.0,
+                value: 1.0,
+            },
+        ],
+    };
+    curve.update_time_ranges();
+    assert_eq!(curve.build_lut(2), vec![0.0, 0.0, 1.0, 1.0, 2.0, 1.0]);
+    curve.base.shader_lut = curve.build_lut(2);
+    curve.base.lut_num_samples_minus_one = 1.0;
+    let sampled = curve.sample_curve_internal(0.5).unwrap_or([0.0; 3]);
+    assert!((sampled[0] - 0.5).abs() < 1.0e-5);
+    assert!((sampled[1] - 1.0).abs() < 1.0e-5);
+    assert!((sampled[2] - 1.0).abs() < 1.0e-5);
+    let mut curve2d = UNiagaraDataInterfaceVector2DCurve::new();
+    curve2d.x_curve = FRichCurve {
+        keys: vec![
+            FCurveKey {
+                time: 0.0,
+                value: 1.0,
+            },
+            FCurveKey {
+                time: 1.0,
+                value: 3.0,
+            },
+        ],
+    };
+    curve2d.y_curve = FRichCurve {
+        keys: vec![
+            FCurveKey {
+                time: 0.0,
+                value: 2.0,
+            },
+            FCurveKey {
+                time: 1.0,
+                value: 4.0,
+            },
+        ],
+    };
+    curve2d.update_time_ranges();
+    assert_eq!(curve2d.build_lut(2), vec![1.0, 2.0, 3.0, 4.0]);
+    curve2d.base.shader_lut = curve2d.build_lut(2);
+    curve2d.base.lut_num_samples_minus_one = 1.0;
+    let sampled2d = curve2d.sample_curve_internal(0.5).unwrap_or([0.0; 2]);
+    assert!((sampled2d[0] - 2.0).abs() < 1.0e-5);
+    Ok(())
+}
+
 /// Verify stateless noise LUT row layout and global singleton.
 fn stateless_noise_lut() -> Result<(), String> {
     use niagara::niagara_stateless_noise_lut::FNoiseLUT;
@@ -948,5 +1033,6 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Niagara solo reason and message store: {e}"))?;
     validation_and_analytics().map_err(|e| format!("Niagara validation and analytics: {e}"))?;
     stateless_noise_lut().map_err(|e| format!("Niagara stateless noise LUT: {e}"))?;
+    vector_curves().map_err(|e| format!("Niagara vector curves: {e}"))?;
     Ok(())
 }

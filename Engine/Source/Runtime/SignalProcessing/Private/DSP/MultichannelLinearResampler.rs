@@ -158,6 +158,8 @@ pub mod perlin_noise;
 pub mod phaser;
 #[path = "ReferenceDelayEstimator.rs"]
 pub mod reference_delay_estimator;
+#[path = "ReferenceEchoCanceller.rs"]
+pub mod reference_echo_canceller;
 #[path = "Reverb.rs"]
 pub mod reverb;
 #[path = "ReverbFast.rs"]
@@ -184,6 +186,8 @@ pub mod spcap;
 pub mod spectral_pitch_shifter;
 #[path = "../SpectralPitchShifterInternal.rs"]
 pub mod spectral_pitch_shifter_internal;
+#[path = "../SpectrumAnalyzer.rs"]
+pub mod spectrum_analyzer;
 #[path = "SphericalHarmonicCalculator.rs"]
 pub mod spherical_harmonic_calculator;
 #[path = "STFTProcessor.rs"]

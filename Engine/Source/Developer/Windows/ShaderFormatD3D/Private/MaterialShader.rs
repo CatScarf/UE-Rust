@@ -126,7 +126,6 @@ half GetMaterialOpacityMaskClipValue(){return CardMaskThreshold;}
             source,
             &[
                 ("GetMaterialMask", &["FPixelMaterialInputs"]),
-                ("GetFloatFacingSign", &["FIsFrontFace"]),
                 ("GetMaterialSubsurfaceDataRaw", &["FPixelMaterialInputs"]),
                 ("GetMaterialSubsurfaceData", &["FPixelMaterialInputs"]),
             ],
@@ -227,7 +226,7 @@ cbuffer ViewParameters:register(b0){FMaterialView View; FCardPassParameters Lume
 "#);
     } else {
         source.extend_from_slice(br#"
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; };
 cbuffer ViewParameters : register(b0) { FMaterialView View; };
 "#);
     }
@@ -273,6 +272,12 @@ FMaterialView ResolveView(){return View;}
     let template = read("MaterialTemplate").map_err(|e| format!("Material template: {e}"))?;
     let accessors = FShaderDefinitions::parse(&template)
         .map_err(|e| format!("Parse material accessors: {e}"))?;
+    source.push(b'\n');
+    source.extend_from_slice(
+        accessors
+            .conditional("GetFloatFacingSign", &["FIsFrontFace"])
+            .map_err(|e| format!("Link material facing sign: {e}"))?,
+    );
     source.push(b'\n');
     source.extend_from_slice(
         accessors
@@ -416,9 +421,9 @@ impl FMaterialShaderCompiler {
             "-DOPTIONAL_OutDepthConservative=",
             "-DINPUT_POSITION_QUALIFIERS=",
             "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
+            "-DFIsFrontFace=bool",
         ];
         if expressions.contains("LumenCardBasePass(") {
-            args.push("-DFIsFrontFace=bool");
             args.extend(["-DPIXELSHADEROUTPUT_MRT1=1", "-DPIXELSHADEROUTPUT_MRT2=1"]);
             for (model, define) in [
                 ("SUBSURFACE", "-DMATERIAL_SHADINGMODEL_SUBSURFACE=1"),

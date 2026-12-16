@@ -34,6 +34,7 @@ float3 UnpackReceiverNormal(uint packed)
 struct FProbeReceiver
 {
     float3 position;
+    float3 translatedPosition;
     float3 normal;
     float depth;
     uint primitive;
@@ -53,7 +54,8 @@ FProbeReceiver LoadProbeReceiver(float2 primary)
     float2 pixel=ViewMin+at.xy+0.5;
     float2 offset=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
     float3 axis=Scene[3].xyz+offset.x*Scene[1].xyz+offset.y*Scene[2].xyz;
-    receiver.position=Scene[0].xyz+receiver.depth*axis;
+    receiver.translatedPosition=receiver.depth*axis;
+    receiver.position=Scene[0].xyz+receiver.translatedPosition;
     receiver.normal=normalize(packed.xyz*2-1);
     if(dot(axis,receiver.normal)>0)receiver.normal=-receiver.normal;
     receiver.primitive=(uint)packed.w;
@@ -87,6 +89,13 @@ float2 UniformProbeCenter(uint2 tile)
     return min(tile*ProbeSpacing+jitter,PrimaryExtent-1)+0.5;
 }
 
+// Recover the nearest jittered uniform sample for adaptive receivers and border pixels.
+uint2 GetScreenTileCoord(uint2 screenPosition,uint2 size,uint frame)
+{
+    int2 offset=int2(screenPosition)-int2(ProbeTileJitter(frame))+int(ProbeSpacing/2);
+    return min(uint2(max(offset,0))/ProbeSpacing,size-1);
+}
+
 // Expand the interpolation footprint by one texel on each edge.
 uint2 ProbeCorners(uint2 size,float2 pixel,out float2 blend)
 {
@@ -116,7 +125,7 @@ float UniformSupport(uint2 size,float2 pixel,FProbeReceiver receiver)
         FProbeReceiver neighbor=LoadProbeReceiver(UniformProbeCenter(tile));
         if(neighbor.primitive==0 || neighbor.depth<=0)continue;
         float2 w=lerp(1-f,f,float2(offset));
-        support+=ProbePlaneWeights(neighbor.position-receiver.position,receiver.normal,
+        support+=ProbePlaneWeights(neighbor.translatedPosition-receiver.translatedPosition,receiver.normal,
             receiver.depth,w.x*w.y).x;
     }
     return support;
@@ -159,7 +168,7 @@ bool CoveredByEarlierProbes(uint2 size,uint2 coord,uint ordinal)
             mask&=mask-1;
             float2 tent=saturate(1-abs(float2(neighbor)-float2(coord))/ProbeSpacing);
             FProbeReceiver other=LoadProbeReceiver(neighbor+0.5);
-            float weight=ProbePlaneWeights(other.position-receiver.position,
+            float weight=ProbePlaneWeights(other.translatedPosition-receiver.translatedPosition,
                 receiver.normal,receiver.depth,tent.x*tent.y).x;
             best=max(weight,best);
             if(support+best>=MinimumProbeInterpolationWeight)return true;
@@ -208,6 +217,7 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry,out float2 primary)
     FProbeReceiver receiver=(FProbeReceiver)0;
     if(uniformProbe || entry.y!=0)receiver=LoadProbeReceiver(primary);
     ProbePosition=receiver.position;
+    ProbeTranslatedPosition=receiver.translatedPosition;
     ProbeReceiverDepth=receiver.depth;
     ProbeReceiverNormal=receiver.primitive!=0?PackReceiverNormal(receiver.normal):0;
     ProbeNormal=receiver.primitive!=0?UnpackReceiverNormal(ProbeReceiverNormal):0;
@@ -216,7 +226,7 @@ uint2 PlaceScreenProbe(uint2 size,uint probe,uint2 entry,out float2 primary)
     ProbeShadingModel=receiver.shadingModel;
     ProbePrimaryPosition=primary;
     ReceiverId=receiver.primitive;
-    return tile;
+    return GetScreenTileCoord(uint2(primary),size,LumenViewFrameIndex());
 }
 
 // Cache marking only needs the receiver payload.

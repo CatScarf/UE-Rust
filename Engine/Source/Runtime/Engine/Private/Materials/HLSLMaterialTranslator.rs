@@ -350,7 +350,10 @@ Out.MRT[2]=Capture.Target2;
                 || "DecodeNormal(Parameters.Normal.xyz)".to_owned(),
                 |r| format!("r{r}"),
             );
-            let normal = if result.tangent_space {
+            let normal = if result.tangent_space
+                && program.normal_output.is_some()
+                && !program.world_space_normal
+            {
                 format!(
                     "mul({normal}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))"
                 )
@@ -369,6 +372,13 @@ Out.MRT[2]=Capture.Target2;
                     .map_err(|e| format!("Translate Lumen card: {e}"))?;
                 return Ok(Some(result));
             }
+            let normal = if program.world_space_normal {
+                normal
+            } else {
+                format!(
+                    "({normal}) * (ResolvedView.PrimitiveDeterminantSign == 0 ? 1 : ResolvedView.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
+                )
+            };
             code.push_str(&Self::encode_normal(&normal));
             if attachment == 3 {
                 code.push_str("Out.MRT[5]=float4(round(Parameters.Normal.w),0,0,0);\n");

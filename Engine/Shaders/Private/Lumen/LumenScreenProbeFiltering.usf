@@ -8,7 +8,7 @@ float3 ProbeCenter(uint id)
 struct FProbeNeighbor
 {
     uint id;
-    float3 delta;
+    float3 position;
     float weight;
 };
 
@@ -17,17 +17,26 @@ groupshared uint NeighborCount;
 groupshared uint RelaxHitAngle;
 groupshared int2 ReceiverTile;
 groupshared float ReceiverDepth;
+groupshared float3 FilterReceiverPosition;
 
 // Find the uniform tile beneath either an adaptive or a uniform receiver.
 void PrepareFilter(uint2 size,uint probe,uint index)
 {
-    float3 relative=ProbeCenter(probe)-Scene[0].xyz;
+    FilterReceiverPosition=ProbeCenter(probe);
+    float3 relative=FilterReceiverPosition-Scene[0].xyz;
     ReceiverDepth=dot(relative,Scene[3].xyz);
     float2 offset=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 pixel=float2(Scene[1].w,Scene[2].w)+offset*(Scene[5].xy/max(1e-5,ReceiverDepth));
     float2 primary=(pixel-ViewMin)*PrimaryExtent/ViewExtent;
+#ifdef DEFERRED_SCREEN_PROBES
+    uint2 screenPosition=uint2(clamp(floor(primary),0,float2(PrimaryExtent-1)));
+    if(probe<size.x*size.y)
+        screenPosition=uint2(UniformProbeCenter(uint2(probe%size.x,probe/size.x)));
+    ReceiverTile=int2(GetScreenTileCoord(screenPosition,size,SceneInput[index+4].y));
+#else
     ReceiverTile=int2(floor(primary/ProbeSpacing));
     if(probe<size.x*size.y)ReceiverTile=int2(probe%size.x,probe/size.x);
+#endif
     uint2 stability=SceneInput[index+6];
     ProbeSampling=stability.y;
     bool moving=(stability.x>>4)/255.0>0.01;
@@ -50,12 +59,12 @@ int2 NeighborOffset(uint lane)
 }
 
 // Reuse depth and position comparisons across all rays in the thread group.
-float CandidateWeight(uint probe,float3 origin,out float3 delta)
+float CandidateWeight(uint probe,out float3 position)
 {
-    delta=ProbeCenter(probe)-origin;
-    float difference=dot(delta,Scene[3].xyz);
-    if(ReceiverDepth<=0 || ReceiverDepth+difference<=0)return 0;
-    float relative=difference/ReceiverDepth;
+    position=ProbeCenter(probe);
+    float depth=dot(position-Scene[0].xyz,Scene[3].xyz);
+    if(ReceiverDepth<=0 || depth<0)return 0;
+    float relative=abs(depth-ReceiverDepth)/ReceiverDepth;
 #ifdef DEFERRED_SCREEN_PROBES
     return exp2(-XY01.z*(relative*relative));
 #else
@@ -64,7 +73,7 @@ float CandidateWeight(uint probe,float3 origin,out float3 delta)
 }
 
 // Sample the uniform cross without substituting receivers across a depth edge.
-void SelectNeighbor(uint2 size,uint probe,uint lane)
+void SelectNeighbor(uint2 size,uint lane)
 {
     int2 tile=ReceiverTile+NeighborOffset(lane);
     FProbeNeighbor item=(FProbeNeighbor)0;
@@ -72,19 +81,18 @@ void SelectNeighbor(uint2 size,uint probe,uint lane)
     {
 
         uint other=tile.y*size.x+tile.x;
-        float3 origin=ProbeCenter(probe);
         item.id=other;
-        item.weight=CandidateWeight(other,origin,item.delta);
+        item.weight=CandidateWeight(other,item.position);
 
     }
     Nearby[lane]=item;
 }
 
 // Reproject neighbor hits to the receiver while preserving the nearer occluder.
-float HitWeight(float3 delta,float3 direction,float distance)
+float HitWeight(float3 position,float3 direction,float distance)
 {
     if(RelaxHitAngle!=0)return 1;
-    float3 displacement=delta+distance*direction;
+    float3 displacement=(position+distance*direction)-FilterReceiverPosition;
     float cosine=dot(displacement,direction)/length(displacement);
 #if UE_EXTERNAL_BRDF
     float angle=acosFast(cosine);
@@ -121,7 +129,7 @@ float4 FilterRay(uint2 size,uint probe,uint lane,float3 direction)
         float4 other=asfloat(uint4(SceneInput[base],SceneInput[base+1]));
         if(other.w<0)continue;
         float neighbor=FilterDistance(other.w);
-        float angle=HitWeight(item.delta,direction,distance>=0?min(distance,neighbor):neighbor);
+        float angle=HitWeight(item.position,direction,distance>=0?min(distance,neighbor):neighbor);
         sum+=float4(other.rgb,1)*(angle*item.weight);
     }
     // The hit mask stays immutable across passes even if a neighbor provided radiance.
@@ -288,7 +296,7 @@ void SpatialFilterCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     }
     if(lane==0)PrepareFilter(size,probe,index);
     GroupMemoryBarrierWithGroupSync();
-    if(lane<NeighborCount)SelectNeighbor(size,probe,lane);
+    if(lane<NeighborCount)SelectNeighbor(size,lane);
     GroupMemoryBarrierWithGroupSync();
     bool integrate=(IntegrateProbes&1)!=0;
     uint rays=ProbeDirectionWidth()*ProbeDirectionWidth();

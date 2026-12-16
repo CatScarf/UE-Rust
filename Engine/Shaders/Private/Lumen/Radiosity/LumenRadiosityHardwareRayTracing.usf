@@ -12,7 +12,8 @@ float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone
 {
     uint first=RadiosityPrimitiveStart();
     RayDesc ray;
-    ray.Origin=receiver.WorldPosition+receiver.WorldNormal*ExposureLogRange.y;
+    float3 translatedPosition=receiver.WorldPosition-Scene[0].xyz;
+    ray.Origin=translatedPosition+receiver.WorldNormal*ExposureLogRange.y;
     ray.Direction=direction;
     ray.TMin=ExposureLogRange.x;
     ray.TMax=asfloat(ProbeSpacing);
@@ -20,7 +21,7 @@ float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone
     distanceToHit=ray.TMax;
     if(!result.hit)return CacheSkyRadiance(direction,HemisphereProbeResolution);
     float3 hit=ray.Origin+ray.Direction*result.travel;
-    distanceToHit=length(receiver.WorldPosition-hit);
+    distanceToHit=length(translatedPosition-hit);
     return result.radiance;
 }
 

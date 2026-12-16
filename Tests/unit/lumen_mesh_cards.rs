@@ -87,6 +87,9 @@ fn check_hit_group_bindings() -> Result<(), String> {
         FHitGroupRootConstants::from_section(2, EBlendMode::Translucent, false, false, true)
             .map_err(|e| format!("Bind moving glass: {e}"))?;
     assert_eq!(glass.user_data(), 0x8800_0002);
+    let glow = FHitGroupRootConstants::from_section(3, EBlendMode::Additive, false, true, false)
+        .map_err(|e| format!("Bind additive surface: {e}"))?;
+    assert_eq!(glow.user_data(), 0x8000_0003);
     assert!(
         FHitGroupRootConstants::from_section(1 << 27, EBlendMode::Opaque, false, true, false)
             .is_err()
@@ -478,6 +481,34 @@ fn check_indexed_instances() -> Result<(), String> {
         [12, 13]
     );
     assert_eq!(offsets, [3., -7.]);
+    let translated: Vec<_> = scene
+        .instances()
+        .map(|(_, instance)| {
+            let matrix = instance.local_to_translated_world([-4., 13., -1.]);
+            for (axis, row) in matrix.iter().enumerate() {
+                assert_eq!(&row[..3], &instance.transform[axis].map(|v| v as f32)[..3]);
+            }
+            matrix[0][3]
+        })
+        .collect();
+    assert_eq!(translated, [-1., -11.]);
+    let mut distant = scene
+        .instances()
+        .next()
+        .ok_or("Missing instance for precision check")?
+        .1;
+    distant.transform[0][3] = 268435456.125;
+    assert_eq!(
+        distant.local_to_translated_world([-268435456., 0., 0.])[0][3],
+        0.125
+    );
+    assert_eq!(
+        scene
+            .instances()
+            .map(|(_, m)| m.transform[0][3])
+            .collect::<Vec<_>>(),
+        offsets
+    );
     let lut = scene
         .shader_table()
         .map_err(|e| format!("Collect shared mesh hits: {e}"))?;
@@ -1066,8 +1097,41 @@ fn check_clipmap_camera() {
     );
 }
 
+/// Intersect disjoint visibility blocks without merging opposite two-sided determinants.
+fn check_mesh_draw_spans() {
+    use rhi::{
+        ECardMaterialFacing as Facing, ERasterizerCullMode as Mode, FRHIMeshDrawSpan as Span,
+    };
+    let mut spans = Vec::new();
+    for (start, end, mode, facing) in [
+        (0, 6, Mode::Clockwise, Facing::Single),
+        (6, 12, Mode::Clockwise, Facing::Single),
+        (12, 18, Mode::None, Facing::Double),
+        (18, 24, Mode::None, Facing::Mirrored),
+        (27, 33, Mode::CounterClockwise, Facing::Single),
+    ] {
+        Span::append(&mut spans, start..end, mode, facing);
+    }
+    assert_eq!(spans.len(), 4);
+    let mut visible = Vec::new();
+    Span::intersect(&spans, [0..3, 6..15, 15..30], |span, indices| {
+        Span::append(&mut visible, indices, span.cull_mode, span.facing);
+    });
+    assert_eq!(
+        visible
+            .iter()
+            .map(|s| s.indices.clone())
+            .collect::<Vec<_>>(),
+        [0..3, 6..12, 12..18, 18..24, 27..30]
+    );
+    assert_eq!(visible[2].facing.determinant(), 1.);
+    assert_eq!(visible[3].facing.determinant(), -1.);
+    assert_eq!(visible[4].cull_mode, Mode::CounterClockwise);
+}
+
 /// Split mirrored and two-sided draws while keeping gaps and point-light winding intact.
 fn check_shadow_commands() {
+    check_mesh_draw_spans();
     use rhi::ERasterizerCullMode as Mode;
     let mut face = rhi::FRHIProjectedShadow {
         one_pass_point: true,

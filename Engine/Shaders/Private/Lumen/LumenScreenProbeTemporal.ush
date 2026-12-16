@@ -229,7 +229,8 @@ void ReprojectScreenProbe(uint2 size,float2 primary,float depth)
         uint index=probe*ProbeHeaderSize;
         if(PreviousProbeAtlas[index+3].y==0)continue;
         float3 position=asfloat(uint3(PreviousProbeAtlas[index],PreviousProbeAtlas[index+1].x));
-        float relative=abs(dot(position,ProbeNormal)-dot(ProbePosition,ProbeNormal))/depth;
+        float3 translated=position-Scene[0].xyz;
+        float relative=abs(dot(translated,ProbeNormal)-dot(ProbeTranslatedPosition,ProbeNormal))/depth;
         if(exp2(-10000*relative*relative)<=0.1)continue;
         HistoryNeighbors[j]=probe;
         // The probe age occupies six bits even when the view frame index wraps.
@@ -240,8 +241,8 @@ void ReprojectScreenProbe(uint2 size,float2 primary,float depth)
     }
 }
 
-// Read the integrated atlas in scene units before applying the new view's pre-exposure.
-float4 HistoryIncidentLighting(uint2 size,uint cell)
+// Convert each retained incident radiance tap from scene space before accumulation.
+float4 HistoryIncidentLighting(uint2 size,uint cell,float exposure)
 {
     float4 sum=0;
     [unroll]for(uint i=0;i<4;i++)
@@ -250,7 +251,7 @@ float4 HistoryIncidentLighting(uint2 size,uint cell)
         if(probe==InvalidHistoryProbe)continue;
         uint base=ProbeRadianceBase(size,probe,ProbeDirectionWidth());
         uint2 bits=PreviousProbeAtlas[base+cell];
-        sum+=float4(f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y&65535)),1);
+        sum+=float4(f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y&65535))*exposure,1);
     }
     return sum;
 }
@@ -302,7 +303,7 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive,uint rayInfo)
     if(hitPrimitive==0)return;
     float receiverSpeed=ScreenProbeSpeed(ProbePrimitiveSpeed(size,first,ReceiverId));
     float surfaceSpeed=ProbePrimitiveSpeed(size,first,hitPrimitive);
-    float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
+    float depth=dot(ProbeTranslatedPosition,Scene[3].xyz);
     float difference=abs(receiverSpeed-surfaceSpeed)/max(depth,100.);
     if(difference>ExposureDelta)
     {

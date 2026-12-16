@@ -4,7 +4,7 @@ use std::sync::Weak;
 
 struct FGeometryKey {
     revision: Weak<()>,
-    transforms: Option<Box<[[[f32; 4]; 3]]>>,
+    transforms: Option<Box<[[[f64; 4]; 3]]>>,
     dynamic: Option<std::sync::Arc<[rhi::FRayTracingTriangle]>>,
     scene_base: rhi::FRayTracingSceneInstanceId,
     user_data: u32,
@@ -72,6 +72,9 @@ struct FScene {
     top: Resource,
     instances: Resource,
     instance_bytes: u32,
+    world_instances: Box<[FInstanceBuild]>,
+    pre_view_translation: [f32; 3],
+    top_scratch_bytes: u64,
     triangles: Resource,
     pending: Option<FBuild>,
 }
@@ -80,7 +83,7 @@ struct FBuild {
     instance_count: u32,
     builds: Vec<FGeometryBuild>,
     instances: Resource,
-    staging: Resource,
+    staging: Option<Resource>,
     scratch: Resource,
 }
 
@@ -227,10 +230,9 @@ struct FGeometryRange {
 }
 
 struct FInstanceBuild {
-    transform: [[f32; 4]; 3],
+    instance: rhi::FRayTracingInstance,
     result_offset: u64,
     first_segment: u32,
-    scene_id: rhi::FRayTracingSceneInstanceId,
     mask: u8,
     flags: D3D12_RAYTRACING_INSTANCE_FLAGS,
 }
@@ -298,8 +300,7 @@ impl FInstanceBuild {
                 first_segment,
                 mask,
                 flags,
-                transform: instance.transform,
-                scene_id: instance.id,
+                instance,
                 result_offset: 0,
             },
             geometries,
@@ -403,17 +404,23 @@ impl FGeometryBatch {
     }
 
     /// Keep the scene index independent of the two shader slots reserved per material.
-    fn descriptors(&self, bottom: &Resource) -> Result<Vec<FRayTracingInstanceDescriptor>, String> {
+    fn descriptors(
+        instances: &[FInstanceBuild],
+        bottom: &Resource,
+        pre_view_translation: [f32; 3],
+    ) -> Result<Vec<FRayTracingInstanceDescriptor>, String> {
         let base = address(bottom);
-        self.instances
+        instances
             .iter()
             .map(|build| {
-                let instance_id = build.scene_id.raw();
+                let instance_id = build.instance.id.raw();
                 let acceleration_structure = base
                     .checked_add(build.result_offset)
                     .ok_or("Invalid BLAS address")?;
                 Ok(FRayTracingInstanceDescriptor {
-                    transform: build.transform,
+                    transform: build
+                        .instance
+                        .local_to_translated_world(pre_view_translation),
                     instance_id_and_mask: instance_id | (u32::from(build.mask) << 24),
                     contribution_and_flags: (build.first_segment * 2)
                         | ((build.flags.0 as u32) << 24),
@@ -503,6 +510,7 @@ impl FScene {
         rhi: &FD3D12DynamicRHI,
         device: &ID3D12Device5,
         sources: &[rhi::FRHIRayTracingGeometry<'_>],
+        pre_view_translation: [f32; 3],
     ) -> Result<Option<Self>, String> {
         let data = rhi::FRayTracingSceneBuildParams::collect(sources)
             .map_err(|e| format!("Collect DXR leaves: {e}"))?;
@@ -524,9 +532,9 @@ impl FScene {
         let state = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
         let bottom = storage(rhi, batch.result_bytes, state)
             .map_err(|e| format!("Allocate BLAS pool: {e}"))?;
-        let descriptors = batch
-            .descriptors(&bottom)
-            .map_err(|e| format!("Encode TLAS: {e}"))?;
+        let descriptors =
+            FGeometryBatch::descriptors(&batch.instances, &bottom, pre_view_translation)
+                .map_err(|e| format!("Encode TLAS: {e}"))?;
         let instances = upload(rhi, bytemuck::cast_slice(&descriptors))
             .map_err(|e| format!("Upload instances: {e}"))?;
         let top_info = prebuild(
@@ -548,7 +556,7 @@ impl FScene {
         let pending = Some(FBuild {
             instance_count: descriptors.len() as u32,
             instances: instances.clone(),
-            staging,
+            staging: Some(staging),
             scratch,
             builds: batch.builds,
         });
@@ -573,8 +581,47 @@ impl FScene {
             triangles,
             instances,
             instance_bytes,
+            world_instances: batch.instances.into_boxed_slice(),
+            top_scratch_bytes: top_info.ScratchDataSizeInBytes,
+            pre_view_translation,
             pending,
         }))
+    }
+
+    /// Rebuild the top level from absolute transforms without touching retained vertex and BLAS pools.
+    fn translate_view(
+        &mut self,
+        rhi: &FD3D12DynamicRHI,
+        pre_view_translation: [f32; 3],
+    ) -> Result<bool, String> {
+        if self.pre_view_translation == pre_view_translation {
+            return Ok(self.pending.is_some());
+        }
+        let descriptors =
+            FGeometryBatch::descriptors(&self.world_instances, &self.bottom, pre_view_translation)
+                .map_err(|e| format!("Translate DXR instance descriptors: {e}"))?;
+        let instances = upload(rhi, bytemuck::cast_slice(&descriptors))
+            .map_err(|e| format!("Upload translated instance buffer: {e}"))?;
+        if let Some(build) = &mut self.pending {
+            build.instances = instances.clone();
+        } else {
+            let scratch = storage(
+                rhi,
+                self.top_scratch_bytes,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )
+            .map_err(|e| format!("Allocate translated TLAS scratch: {e}"))?;
+            self.pending = Some(FBuild {
+                instance_count: descriptors.len() as u32,
+                instances: instances.clone(),
+                staging: None,
+                scratch,
+                builds: Vec::new(),
+            });
+        }
+        self.instances = instances;
+        self.pre_view_translation = pre_view_translation;
+        Ok(true)
     }
 
     /// Bind the hierarchy and face lookup in the last two slots of the deferred descriptor table.
@@ -613,23 +660,25 @@ impl FScene {
             .cast()
             .map_err(|e| format!("DXR command interface: {e}"))?;
 
-        FD3D12DynamicRHI::transition(
-            list,
-            &self.triangles,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-        );
-        #[allow(unsafe_code)]
-        // SAFETY: Staging holds exactly one entry per triangle. Both resources survive the frame fence.
-        unsafe {
-            list.CopyBufferRegion(&self.triangles, 0, &build.staging, 0, self.count as u64 * 8);
+        if let Some(staging) = &build.staging {
+            FD3D12DynamicRHI::transition(
+                list,
+                &self.triangles,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+            #[allow(unsafe_code)]
+            // SAFETY: Staging holds exactly one entry per triangle. Both resources survive the frame fence.
+            unsafe {
+                list.CopyBufferRegion(&self.triangles, 0, staging, 0, self.count as u64 * 8);
+            }
+            FD3D12DynamicRHI::transition(
+                list,
+                &self.triangles,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
         }
-        FD3D12DynamicRHI::transition(
-            list,
-            &self.triangles,
-            D3D12_RESOURCE_STATE_COPY_DEST,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
         build.record(list, &commands, &self.bottom, &self.top);
         Ok(())
     }
@@ -740,7 +789,7 @@ impl FRayTracingPipeline {
         }))
     }
 
-    /// Reuse the acceleration structures across camera motion and material-only edits.
+    /// Rebuild only the top level when the primary origin changes without geometry edits.
     pub(super) fn prepare(
         &mut self,
         rhi: &FD3D12DynamicRHI,
@@ -768,20 +817,28 @@ impl FRayTracingPipeline {
                         == std::sync::Arc::ptr_eq(&b[0].instance_masks, &b[1].instance_masks)
                 })
         });
-        if !reuse {
+        let translation = frame.layout.ray_tracing_pre_view_translation;
+        let changed = if !reuse {
             self.scene = None;
-            self.scene = FScene::new(rhi, &self.device, sources)
+            self.scene = FScene::new(rhi, &self.device, sources, translation)
                 .map_err(|e| format!("Create static ray tracing scene: {e}"))?;
             if self.scene.is_none() {
                 return Ok(was);
             }
-        }
+            true
+        } else {
+            self.scene
+                .as_mut()
+                .ok_or("Missing retained DXR scene")?
+                .translate_view(rhi, translation)
+                .map_err(|e| format!("Update translated world space: {e}"))?
+        };
         let (slot, stride) = textures.ray_views();
         self.scene
             .as_ref()
             .ok_or("Missing inline scene")?
             .bind(&rhi.device, slot, stride);
-        Ok(!reuse)
+        Ok(changed)
     }
 
     /// Capture the retained instance stream and segment lookup even after the build fence.

@@ -19,9 +19,9 @@ float DiffuseTransferTerm(float3 normal,uint term)
 }
 
 // Share the exact screen footprint between BRDF projection and visibility classification.
-bool ProbeFootprintReceiver(float3 centerPosition,uint lane,out uint2 primary,out FProbeReceiver receiver)
+bool ProbeFootprintReceiver(float3 relative,uint lane,out uint2 primary,out FProbeReceiver receiver)
 {
-    float3 relative=centerPosition-Scene[0].xyz;
+
     float depth=dot(relative,Scene[3].xyz);
     float2 plane=float2(dot(relative,Scene[1].xyz),-dot(relative,Scene[2].xyz));
     float2 center=float2(Scene[1].w,Scene[2].w)-ViewMin+plane*(Scene[5].xy/max(depth,1e-5));
@@ -32,7 +32,7 @@ bool ProbeFootprintReceiver(float3 centerPosition,uint lane,out uint2 primary,ou
     float2 samplePixel=pixel*PrimaryExtent/ViewExtent;
     primary=min(uint2(samplePixel),PrimaryExtent-1);
     receiver=LoadProbeReceiver(samplePixel);
-    float error=dot(centerPosition-receiver.position,receiver.normal)/max(depth,1e-5);
+    float error=dot(relative-receiver.translatedPosition,receiver.normal)/max(depth,1e-5);
     return depth>0 && receiver.primitive!=0 && (middle || exp2(-10000*error*error)>0.01);
 }
 
@@ -55,7 +55,7 @@ void GatherReceiverSH(uint lane)
     GroupMemoryBarrierWithGroupSync();
     uint2 primary;
     FProbeReceiver receiver;
-    if(ProbeFootprintReceiver(ProbePosition,lane,primary,receiver))RecordReceiverTransfer(receiver);
+    if(ProbeFootprintReceiver(ProbeTranslatedPosition,lane,primary,receiver))RecordReceiverTransfer(receiver);
     GroupMemoryBarrierWithGroupSync();
     uint count=ReceiverCount;
     uint padded=1u<<(firstbithigh(max(count,2u)-1)+1);
@@ -90,7 +90,7 @@ void ClassifyProbeDisocclusion(uint index,uint lane,float3 position)
     GroupMemoryBarrierWithGroupSync();
     uint2 primary;
     FProbeReceiver receiver;
-    if(ProbeFootprintReceiver(position,lane,primary,receiver))
+    if(ProbeFootprintReceiver(position-Scene[0].xyz,lane,primary,receiver))
     {
         InterlockedAdd(ReceiverCount,1);
         uint maxFrames=IntegrateProbes>>24;

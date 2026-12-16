@@ -197,13 +197,10 @@ pub struct FRHICardDraw {
 impl FRHICardDraw {
     /// Preserve determinant sign even when both windings are rasterized.
     pub fn facing(&self) -> ECardMaterialFacing {
-        if self.cull_mode != ERasterizerCullMode::None {
-            ECardMaterialFacing::Single
-        } else if self.negative_determinant {
-            ECardMaterialFacing::Mirrored
-        } else {
-            ECardMaterialFacing::Double
-        }
+        ECardMaterialFacing::for_mesh(
+            self.cull_mode == ERasterizerCullMode::None,
+            self.negative_determinant,
+        )
     }
 }
 
@@ -217,12 +214,85 @@ pub enum ECardMaterialFacing {
 }
 
 impl ECardMaterialFacing {
+    /// Encode the two-sided sign independently from winding-based culling.
+    pub fn for_mesh(two_sided: bool, negative_determinant: bool) -> Self {
+        if !two_sided {
+            Self::Single
+        } else if negative_determinant {
+            Self::Mirrored
+        } else {
+            Self::Double
+        }
+    }
+
     /// Encode the primitive determinant only for the two-sided material permutation.
     pub fn determinant(self) -> f32 {
         match self {
             Self::Single => 0.,
             Self::Double => 1.,
             Self::Mirrored => -1.,
+        }
+    }
+}
+
+/// A visible triangle interval with uniform material winding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FRHIMeshDrawSpan {
+    pub indices: std::ops::Range<u32>,
+    pub cull_mode: ERasterizerCullMode,
+    pub facing: ECardMaterialFacing,
+}
+
+impl FRHIMeshDrawSpan {
+    /// Join adjacent triangles only when the same rasterizer state applies to both.
+    pub fn append(
+        spans: &mut Vec<Self>,
+        indices: std::ops::Range<u32>,
+        cull_mode: ERasterizerCullMode,
+        facing: ECardMaterialFacing,
+    ) {
+        if indices.is_empty() {
+            return;
+        }
+        if let Some(tail) = spans.last_mut()
+            && tail.cull_mode == cull_mode
+            && tail.facing == facing
+            && tail.indices.end == indices.start
+        {
+            tail.indices.end = indices.end;
+        } else {
+            spans.push(Self {
+                indices,
+                cull_mode,
+                facing,
+            });
+        }
+    }
+
+    /// Walk sorted visibility and material intervals without reordering transparent surfaces.
+    pub fn intersect(
+        mut sections: &[Self],
+        visible: impl IntoIterator<Item = std::ops::Range<u32>>,
+        mut emit: impl FnMut(&Self, std::ops::Range<u32>),
+    ) {
+        for region in visible {
+            while let Some((span, rest)) = sections.split_first() {
+                if span.indices.start >= region.end {
+                    break;
+                }
+                let begin = span.indices.start.max(region.start);
+                let end = span.indices.end.min(region.end);
+                if begin < end {
+                    emit(span, begin..end);
+                }
+                if span.indices.end > region.end {
+                    break;
+                }
+                sections = rest;
+            }
+            if sections.is_empty() {
+                return;
+            }
         }
     }
 }
@@ -235,7 +305,7 @@ pub struct FRHIGBufferSection {
     pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub translucent_distance: Option<f32>,
-    pub spans: Vec<std::ops::Range<u32>>,
+    pub spans: Vec<FRHIMeshDrawSpan>,
     pub pixel_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub first: u32,
     pub count: u32,

@@ -44,6 +44,7 @@ fn scene(roughness: f32) -> Result<UWorld, String> {
             },
             two_sided: false,
             sky_terms: 0,
+            cast_ray_traced_shadows: true,
             program: (!metal).then(|| {
                 std::sync::Arc::new(FMaterialProgram {
                     instructions: vec![[0., 2., 0., 0.]],

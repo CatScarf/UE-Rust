@@ -19,6 +19,7 @@ pub fn run() -> Result<(), String> {
             inputs,
             two_sided: false,
             sky_terms: 0,
+            cast_ray_traced_shadows: true,
             program: None,
         }),
     };

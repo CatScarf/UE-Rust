@@ -44,6 +44,7 @@ impl FHitGroupRootConstants {
         if material > Self::MATERIAL_MASK {
             return Err(format!("Lumen shader slot {material} exceeds 27 bits"));
         }
+        let cast_shadow = cast_shadow && !matches!(blend, EBlendMode::Additive);
         let masked = matches!(blend, EBlendMode::Masked { .. });
         let translucent = !matches!(blend, EBlendMode::Opaque | EBlendMode::Masked { .. });
         Ok(Self(

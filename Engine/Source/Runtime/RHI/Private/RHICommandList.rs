@@ -16,7 +16,7 @@ pub struct FRayTracingGeometryInstance<'a> {
     pub positions: &'a [[f32; 3]],
     pub indices: &'a [u32],
     pub first_face: usize,
-    pub transform: [[f32; 4]; 3],
+    pub transform: [[f64; 4]; 3],
 }
 
 /// Map acceleration structure primitives to the original packed material leaves.
@@ -51,6 +51,8 @@ pub struct FRHISceneLayout<'a> {
     pub primitive_labels: Vec<(&'a str, &'a str)>,
     pub external_images: Vec<FRHIExternalImage>,
     pub ray_geometry: Vec<FRHIRayTracingGeometry<'a>>,
+    /// Translation shared by the primary TLAS and its inline ray queries.
+    pub ray_tracing_pre_view_translation: [f32; 3],
     parts: Vec<FRHIScenePart<'a>>,
     header_bytes: usize,
     bytes: usize,

@@ -50,6 +50,7 @@ fn scene() -> Result<UWorld, String> {
                 Ok(material_input::FMaterialResource {
                     two_sided: false,
                     sky_terms: 0,
+                    cast_ray_traced_shadows: true,
                     program: None,
                     inputs: material_input::FMaterialInputs {
                         base_color,
@@ -114,6 +115,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
                 Ok(material_input::FMaterialResource {
                     two_sided: false,
                     sky_terms: 0,
+                    cast_ray_traced_shadows: true,
                     program: None,
                     inputs: material_input::FMaterialInputs {
                         base_color: [0., 0., 1.],
@@ -206,6 +208,7 @@ pub fn run(renderer: &mut renderer::FSceneRenderer, camera: &FSceneView) -> Resu
                 Ok(material_input::FMaterialResource {
                     two_sided: false,
                     sky_terms: 0,
+                    cast_ray_traced_shadows: true,
                     program: None,
                     inputs: material_input::FMaterialInputs {
                         base_color: [1., 1., 0.],

@@ -22,7 +22,7 @@ bool CardShadowOccluded(FLumenSurfaceCacheData receiver,FCardLightSample light)
     bool forceTwoSided=asuint(ExposureLuminance.y)!=0;
     uint flags=forceTwoSided?RAY_FLAG_NONE:RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
     if(asuint(ExposurePercentiles.x)==0)flags|=RAY_FLAG_FORCE_OPAQUE;
-    query.TraceRayInline(LumenAccelerationStructure,flags,LUMEN_INSTANCE_SHADOW,ray);
+    query.TraceRayInline(LumenAccelerationStructure,flags,LUMEN_INSTANCE_SHADOW,LumenTranslatedRay(ray));
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;

@@ -19,6 +19,7 @@ float2 ProbeSampleCenter(uint packed)
     return float2(packed&255,(packed>>8)&255)/255;
 }
 groupshared float3 ProbePosition;
+groupshared float3 ProbeTranslatedPosition;
 groupshared float3 ProbeNormal;
 
 #include "LumenHardwareRayTracingCommon.ush"
@@ -456,7 +457,7 @@ FRayTracedLightingResult TraceHardwareScreenProbe(uint first,uint descriptor,flo
     FRayCone cone=PropagateRayCone((FRayCone)0,spread,0.0f);
     RayDesc ray;
     ray.Direction=direction;
-    ray.Origin=ProbePosition+ExposureLogRange.y*ScreenProbeBiasNormal(direction);
+    ray.Origin=ProbeTranslatedPosition+ExposureLogRange.y*ScreenProbeBiasNormal(direction);
     float rayBias=ProbeShadingModel==7u?max(PreviousUp.w,ExposureLogRange.x):ExposureLogRange.x;
     ray.TMin=max(screenDistance,rayBias);
     ray.TMax=max(limit,rayBias);
@@ -473,7 +474,7 @@ float3 CompleteProbeLighting(float3 color,float3 direction,float travel,bool hit
     uint fog=header+1+uint(Scene[header].z);
     if((HeightFogVisibility(fog)&16u)==0)return color;
     float exposure=LightingPreExposure();
-    float3 origin=ProbePosition-Scene[0].xyz;
+    float3 origin=ProbeTranslatedPosition;
     if(hit)origin+=ExposureLogRange.y*ScreenProbeBiasNormal(direction);
     return GetFogOnLuminance(fog,exposure,color*exposure,origin,direction,travel,hit)/exposure;
 }
@@ -500,7 +501,7 @@ float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
         float side=float(ProbeTraceResolution(descriptor));
         float cone=acosFast(1.0f-rcp(side*side));
         FRadianceCacheSample distant=SampleRadianceCacheInterpolated(
-            coverage,ProbePosition-Scene[0].xyz,direction,cone,0.5f);
+            coverage,ProbeTranslatedPosition,direction,cone,0.5f);
         sky=distant.Radiance;
         distanceToHit=distant.TraceHitDistance;
     }
@@ -566,7 +567,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     GenerateProbeRays(size,probe,lane);
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
     FRadianceCacheCoverage coverage=GetRadianceCacheCoverage(
-        ProbePosition-Scene[0].xyz,float3(0,0,0),0.0f);
+        ProbeTranslatedPosition,float3(0,0,0),0.0f);
 #else
     FCacheCoverage grid=CacheCoverage(ProbePosition,false);
     bool covered=ReceiverId!=0 && HasProbeCoverage(grid);

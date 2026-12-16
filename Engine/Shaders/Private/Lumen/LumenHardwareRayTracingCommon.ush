@@ -95,6 +95,13 @@ bool LumenMinimalRayAnyHitShader(uint userData,bool shadowRay)
     return !translucent && (!shadowRay || shadow);
 }
 
+// Move only the traversal origin into the primary view's acceleration structure.
+RayDesc LumenTranslatedRay(RayDesc ray)
+{
+    ray.Origin-=Scene[0].xyz;
+    return ray;
+}
+
 // Stop at the first opaque or alpha-tested blocker on a secondary light path.
 bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight light)
 {
@@ -111,7 +118,7 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
         ray.Direction=segment/ray.TMax;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_SHADOW,ray);
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_SHADOW,LumenTranslatedRay(ray));
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
@@ -139,7 +146,7 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     ray.TMin=minimum;
     ray.TMax=limit;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_INDIRECT,ray);
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_INDIRECT,LumenTranslatedRay(ray));
     while(query.Proceed())
     {
         if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -313,13 +320,14 @@ bool SampleLumenMinimalRayHit(RayDesc ray,FLumenMinimalRayResult hit,
     if(!hit.frontFace && !hit.twoSided)return false;
     if(hit.distance<minimumSampleDistance)return true;
     if(hit.sceneInstance==0x00ffffffu)return false;
-    float3 position=ray.Origin+ray.Direction*hit.distance;
+    float3 translatedPosition=ray.Origin+ray.Direction*hit.distance;
+    float3 position=translatedPosition+Scene[0].xyz;
     float3 normal=LumenPayloadNormal(hit);
     float footprint=tan(cone)*hit.distance;
     return ReadCardRadiance(hit.sceneInstance,position,normal,footprint,depthBias,radiance);
 }
 
-// Distinguish a geometric miss from a black occluder with no resident lighting sample.
+// Receive a view-relative segment and reconstruct absolute coordinates only for card lookup.
 FRayTracedLightingResult TraceSurfaceCacheRay(uint first,RayDesc ray,float cone,
                                              float minimumSampleDistance,float depthBias,uint policy)
 {

@@ -1048,6 +1048,9 @@ impl FSceneRenderer {
         pool.upload(layout)
             .map_err(|e| format!("View textures: {e}"))?;
         let inline = start == 0 && view.post_process.lumen_hardware_ray_tracing;
+        if inline {
+            layout.ray_tracing_pre_view_translation = view.origin.map(|axis| -axis);
+        }
 
         let mut previous_masks = None;
         for (primitive, (_, _, batch, cast_shadow)) in draws.into_iter().enumerate() {
@@ -1070,7 +1073,7 @@ impl FSceneRenderer {
                         primitive,
                         blend,
                         surface.is_some_and(|m| m.two_sided),
-                        cast_shadow,
+                        cast_shadow && surface.is_none_or(|m| m.cast_ray_traced_shadows),
                         section.is_transient(),
                     )
                     .map_err(|e| format!("Bind ray tracing section {primitive}: {e}"))?;

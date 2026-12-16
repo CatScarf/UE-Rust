@@ -30,27 +30,37 @@ impl FDrawBounds {
 
 pub(super) struct FMeshDrawCommand {
     pub(super) card_ranges: Vec<rhi::FRHICardRange>,
-    pub(super) shadow_ranges: Vec<(Range<u32>, rhi::ERasterizerCullMode)>,
+    pub(super) main_ranges: Vec<rhi::FRHIMeshDrawSpan>,
+    pub(super) shadow_ranges: Vec<rhi::FRHIMeshDrawSpan>,
     first: u32,
     count: u32,
     bounds: Vec<FDrawBounds>,
 }
 
 impl FMeshDrawCommand {
-    /// Group consecutive shadow casters without welding across missing material sections.
-    pub(super) fn track_shadow(
-        ranges: &mut Vec<(Range<u32>, rhi::ERasterizerCullMode)>,
-        first: u32,
-        mode: rhi::ERasterizerCullMode,
-    ) {
-        if let Some((tail, last)) = ranges.last_mut()
-            && *last == mode
-            && tail.end == first
-        {
-            tail.end += 3;
-        } else {
-            ranges.push((first..first + 3, mode));
+    /// Preserve component visibility and reversed transforms across cached view submissions.
+    pub(super) fn main_spans(
+        &self,
+        volume: &FConvexVolume,
+        origin: [f32; 3],
+        visible: bool,
+    ) -> Vec<rhi::FRHIMeshDrawSpan> {
+        let mut result = Vec::new();
+        if visible && !self.main_ranges.is_empty() {
+            rhi::FRHIMeshDrawSpan::intersect(
+                &self.main_ranges,
+                self.visible(volume, origin, true),
+                |span, indices| {
+                    rhi::FRHIMeshDrawSpan::append(
+                        &mut result,
+                        indices,
+                        span.cull_mode,
+                        span.facing,
+                    );
+                },
+            );
         }
+        result
     }
 
     /// Intersect the light frustum with the sorted material spans in one forward pass.
@@ -60,28 +70,12 @@ impl FMeshDrawCommand {
         origin: [f32; 3],
         mut emit: impl FnMut(rhi::ERasterizerCullMode, Range<u32>),
     ) {
-        if self.shadow_ranges.is_empty() {
-            return;
-        }
-        let mut remaining = self.shadow_ranges.as_slice();
-        for visible in self.visible(volume, origin, true) {
-            while let Some((range, mode)) = remaining.first() {
-                if range.start >= visible.end {
-                    break;
-                }
-                let start = range.start.max(visible.start);
-                let end = range.end.min(visible.end);
-                if start < end {
-                    emit(*mode, start..end);
-                }
-                if range.end > visible.end {
-                    break;
-                }
-                remaining = &remaining[1..];
-            }
-            if remaining.is_empty() {
-                break;
-            }
+        if !self.shadow_ranges.is_empty() {
+            rhi::FRHIMeshDrawSpan::intersect(
+                &self.shadow_ranges,
+                self.visible(volume, origin, true),
+                |span, range| emit(span.cull_mode, range),
+            );
         }
     }
 
@@ -225,6 +219,7 @@ impl FMeshDrawCommandBuilder {
             count: indices.len() as u32,
             bounds: Vec::new(),
             card_ranges: Vec::new(),
+            main_ranges: Vec::new(),
             shadow_ranges: Vec::new(),
         };
         if !cull || indices.is_empty() {

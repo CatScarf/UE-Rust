@@ -19,6 +19,7 @@ struct FDrawKey {
     inputs: [u32; 6],
     extra_uv: [u8; 2],
     vertex_color: bool,
+    two_sided: bool,
     tangent: bool,
     uv: bool,
     triangles: usize,
@@ -412,6 +413,7 @@ pub(super) fn opaque(
                         .as_ref()
                         .is_some_and(|shader| shader.vertex_color),
                     tangent: tangent_space,
+                    two_sided: batch.resource().is_some_and(|s| s.two_sided),
                     uv: material.uses_uv(),
                     triangles: batch.triangles().len(),
                 });
@@ -589,7 +591,7 @@ pub(super) fn opaque(
                     shadow_depth,
                     selection_depth,
                     translucent_distance,
-                    spans: command.visible(&volume, stream.origin, visible),
+                    spans: command.main_spans(&volume, stream.origin, visible),
                     first,
                     count,
                     pixel_shader: material.pixel_shader,
@@ -620,6 +622,7 @@ pub(super) fn opaque(
             .reserve(batch.triangles().len())
             .map_err(|e| format!("Reserve GBuffer primitive {i}: {e}"))?;
         let mut card_ranges = Vec::new();
+        let mut main_ranges = Vec::new();
         let mut shadow_ranges = Vec::new();
         let two_sided = batch.resource().is_some_and(|surface| surface.two_sided);
         let mut vertex_factory = batch.dynamic_vertices(clock);
@@ -642,6 +645,18 @@ pub(super) fn opaque(
             let owner = shape.card_instance(triangle);
             let policy = owner.and_then(|instance| shape.raster_policy(instance, triangle));
             let reverse = policy.is_some_and(|p| p.reverse);
+            if policy.is_none_or(|p| p.main_pass) {
+                let mode = if policy.is_some() {
+                    rhi::ERasterizerCullMode::for_mesh(two_sided, reverse)
+                } else {
+                    rhi::ERasterizerCullMode::None
+                };
+                let facing = rhi::ECardMaterialFacing::for_mesh(
+                    two_sided,
+                    policy.is_some_and(|p| p.negative_determinant),
+                );
+                rhi::FRHIMeshDrawSpan::append(&mut main_ranges, first..first + 3, mode, facing);
+            }
             if let Some(instance) = owner
                 && !dynamic
                 && policy.is_some_and(|p| p.capture)
@@ -659,7 +674,12 @@ pub(super) fn opaque(
             if cast_shadow && policy.is_none_or(|p| p.cast_shadow) {
                 let double = two_sided || policy.is_some_and(|p| p.force_two_sided_shadow);
                 let mode = rhi::ERasterizerCullMode::for_mesh(double, reverse);
-                mesh_draw_commands::FMeshDrawCommand::track_shadow(&mut shadow_ranges, first, mode);
+                rhi::FRHIMeshDrawSpan::append(
+                    &mut shadow_ranges,
+                    first..first + 3,
+                    mode,
+                    rhi::ECardMaterialFacing::Single,
+                );
             }
             let normals = shape.normals().get(triangle).copied().unwrap_or([flat; 3]);
             let normals = normals.map(|normal| if normal == [0.; 3] { flat } else { normal });
@@ -740,6 +760,7 @@ pub(super) fn opaque(
         }
         let mut command = vertices.command(start, deferred);
         command.card_ranges = card_ranges;
+        command.main_ranges = main_ranges;
         command.shadow_ranges = shadow_ranges;
         let (first, count) = command.range();
         if count != 0 {
@@ -766,7 +787,7 @@ pub(super) fn opaque(
                 translucent_distance,
                 first,
                 count,
-                spans: command.visible(&volume, origin, visible),
+                spans: command.main_spans(&volume, origin, visible),
                 textures: material.textures,
                 pixel_shader: material.pixel_shader,
             });
@@ -822,7 +843,7 @@ pub(super) fn opaque(
         timings.raster_triangles += section
             .spans
             .iter()
-            .map(|range| range.len() / 3)
+            .map(|span| span.indices.len() / 3)
             .sum::<usize>();
     }
     let mut geometry = if let Some(stream) = cached {

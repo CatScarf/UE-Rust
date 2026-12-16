@@ -514,6 +514,7 @@ impl FMaterialInputs {
 #[derive(Clone)]
 pub struct FMaterialResource {
     pub two_sided: bool,
+    pub cast_ray_traced_shadows: bool,
     pub sky_terms: u8,
     pub inputs: FMaterialInputs,
     pub program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
@@ -583,6 +584,7 @@ impl FMaterialResource {
         bytes: &[u8],
         package: &FPackage,
         instances: &[UMaterialInstance],
+        cast_ray_traced_shadows: bool,
     ) -> Result<Self, String> {
         let mut fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Missing sky inputs: {e}"))?;
@@ -612,6 +614,7 @@ impl FMaterialResource {
             inputs,
             two_sided: false,
             sky_terms,
+            cast_ray_traced_shadows,
             program: None,
         })
     }
@@ -625,6 +628,14 @@ impl FMaterialResource {
     ) -> Result<Self, String> {
         Self::build_instance(bytes, package, instances, resolve, &[])
             .map_err(|e| format!("Build surface: {e}"))
+    }
+
+    /// Resolve the base material's ray shadow flag inherited by all material instances.
+    pub(crate) fn casts_ray_traced_shadows(props: &[FPropertyTag<'_>]) -> bool {
+        props
+            .iter()
+            .find(|tag| tag.name == "bCastRayTracedShadows")
+            .is_none_or(|tag| tag.flags & 16 != 0)
     }
 
     /// Apply constant instance overrides before constructing render and tracing resources.
@@ -653,11 +664,12 @@ impl FMaterialResource {
             .ok_or("Missing material export")?;
         let props = FPropertyTag::read(bytes, package, asset)
             .map_err(|e| format!("Material flags failed: {e}"))?;
+        let cast_ray_traced_shadows = Self::casts_ray_traced_shadows(&props);
         if props
             .iter()
             .any(|p| p.name == "bIsSky" && p.flags & 16 != 0)
         {
-            return Self::sky(bytes, package, instances)
+            return Self::sky(bytes, package, instances, cast_ray_traced_shadows)
                 .map_err(|e| format!("Sky material failed: {e}"));
         }
         let two_sided = Self::is_two_sided(&props, instances);
@@ -670,6 +682,7 @@ impl FMaterialResource {
             Ok(inputs) => Ok(Self {
                 inputs,
                 two_sided,
+                cast_ray_traced_shadows,
                 sky_terms: 0,
                 program: None,
             }),
@@ -692,6 +705,7 @@ impl FMaterialResource {
                 Ok(Self {
                     inputs,
                     two_sided,
+                    cast_ray_traced_shadows,
                     sky_terms: 0,
                     program: Some(std::sync::Arc::new(program)),
                 })
@@ -797,15 +811,17 @@ impl FMaterialGraph {
                     .ok_or("Missing MID base material")?;
                 let flags = FPropertyTag::read(bytes, package, asset)
                     .map_err(|e| format!("Read MID base flags: {e}"))?;
-                let two_sided = FMaterialResource::is_two_sided(&flags, instances);
+                let two_sided = FMaterialResource::is_two_sided(&flags, &chain);
+                let cast_ray_traced_shadows = FMaterialResource::casts_ray_traced_shadows(&flags);
                 crate::material_compiler::FMaterialCompiler::compile_dynamic(
                     bytes, package, &chain, resolve, custom,
                 )
-                .map(|program| (program, two_sided))
+                .map(|program| (program, two_sided, cast_ray_traced_shadows))
             },
         )
         .map_err(|e| format!("MID parent {root}: {e}"))?;
-        let (program, two_sided) = program.map_err(|e| format!("MID program {root}: {e}"))?;
+        let (program, two_sided, cast_ray_traced_shadows) =
+            program.map_err(|e| format!("MID program {root}: {e}"))?;
         let inputs = FMaterialInputs {
             base_color: [0.; 3],
             roughness: program.roughness,
@@ -814,6 +830,7 @@ impl FMaterialGraph {
         };
         Ok(FMaterialResource {
             two_sided,
+            cast_ray_traced_shadows,
             sky_terms: 0,
             inputs,
             program: Some(std::sync::Arc::new(program)),

@@ -277,7 +277,7 @@ FRayCone ReflectionRayCone(float depth,float spread)
 RayDesc ReflectionContinuation(FReflectionRay source,float3 direction,float screenDistance)
 {
     RayDesc ray;
-    ray.Origin=source.origin;
+    ray.Origin=source.translatedReceiver;
     ray.Direction=direction;
     float rayBias=XY01.z;
     float normalBias=XY01.w;
@@ -307,12 +307,12 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
     float3 radiance=result.radiance;
     if(result.hit && DeferredPassMode!=0 && result.primitive!=0)
     {
-        float3 translated=(ray.Origin-Scene[0].xyz)+ray.Direction*distanceToHit;
+        float3 translated=ray.Origin+ray.Direction*distanceToHit;
         reusedSceneColor=SampleSceneColorAtHit(translated,result.geometryWorldNormal,pixel,asfloat(DeferredPassMode),radiance);
     }
     if(!hit && PreviousRight.w>0)
     {
-        hit=ReflectionDistantScreenTrace(ray.Origin-Scene[0].xyz,ray.Direction,pixel,radiance);
+        hit=ReflectionDistantScreenTrace(ray.Origin,ray.Direction,pixel,radiance);
         reusedSceneColor=hit;
     }
     if(!hit)radiance=ReflectionSkyMiss(header,ray.Direction);

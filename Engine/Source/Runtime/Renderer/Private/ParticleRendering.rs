@@ -117,7 +117,11 @@ impl FMeshParticleCollector<'_> {
             count,
             pixel_shader: Some(pixel_shader),
             textures: shader.textures,
-            spans: std::iter::once(first..first + count).collect(),
+            spans: vec![rhi::FRHIMeshDrawSpan {
+                indices: first..first + count,
+                cull_mode: rhi::ERasterizerCullMode::None,
+                facing: rhi::ECardMaterialFacing::Single,
+            }],
         });
         Ok(())
     }

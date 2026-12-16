@@ -661,6 +661,9 @@ version = "0.1.0"
 dependencies = [
  "bumpalo",
  "core-uobject",
+ "crossbeam-queue",
+ "hashbrown",
+ "parking_lot",
  "rhi",
  "slotmap",
  "smallvec",

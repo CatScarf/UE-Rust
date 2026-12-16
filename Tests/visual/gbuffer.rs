@@ -49,6 +49,7 @@ fn scene_with_basis(
         shape.surface = Some(Ok(material_input::FMaterialResource {
             two_sided: false,
             sky_terms: 0,
+            cast_ray_traced_shadows: true,
             program: None,
             inputs: material_input::FMaterialInputs {
                 base_color: color,

@@ -77,6 +77,7 @@ pub(crate) struct FMeshCardBuild {
 pub struct FMeshBatchRasterPolicy {
     pub reverse: bool,
     pub negative_determinant: bool,
+    pub main_pass: bool,
     pub capture: bool,
     pub cast_shadow: bool,
     pub force_two_sided_shadow: bool,
@@ -596,6 +597,7 @@ impl FStaticMeshInstance {
         Some(FMeshBatchRasterPolicy {
             reverse: proxy.reverse_culling ^ negative,
             negative_determinant: negative,
+            main_pass: proxy.render_in_main_pass,
             capture: proxy.render_in_main_pass && proxy.affect_dynamic_indirect_lighting,
             cast_shadow: proxy.cast_dynamic_shadow
                 && self.card_segment_flags(instance, triangle).casts_shadow(),

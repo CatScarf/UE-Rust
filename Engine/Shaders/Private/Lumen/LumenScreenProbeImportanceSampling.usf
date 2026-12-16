@@ -42,26 +42,53 @@ uint GatherDestination(uint descriptor)
 float TraceProbability(uint index)
 {
     float3 direction=ProbeDirection(index,0.5.xx);
+#if UE_EXTERNAL_BRDF
+    FThreeBandSHVector transfer;
+    transfer.V0=float4(ReceiverSH[0],ReceiverSH[1],ReceiverSH[2],ReceiverSH[3]);
+    transfer.V1=float4(ReceiverSH[4],ReceiverSH[5],ReceiverSH[6],ReceiverSH[7]);
+    transfer.V2=ReceiverSH[8];
+    return max(0.0f,DotSH3(transfer,SHBasisFunction3(direction)));
+#else
     float pdf=0;
     [unroll]for(uint term=0;term<9;term++)pdf+=ReceiverSH[term]*ProbeBasis(direction,term);
     return max(0,pdf);
+#endif
 }
 
-// Combine reprojected directional energy with radiance cache coverage at disocclusions.
+// Fill missing history using the same parallax-corrected probe footprint as trace misses.
+float3 ProbeLightingFallback(float3 direction,float3 lighting,float transparency,uint count)
+{
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    FRadianceCacheCoverage coverage=GetRadianceCacheCoverage(ProbeTranslatedPosition,direction,0.0f);
+    if(ReceiverId!=0 && coverage.bValid)
+    {
+        float angle=acosFast(1.0f-rcp(float(count)));
+        FRadianceCacheSample incoming=SampleRadianceCacheInterpolated(
+            coverage,ProbeTranslatedPosition,direction,angle,0.5f);
+        return lighting+incoming.Radiance*transparency;
+    }
+#else
+    FCacheCoverage grid=CacheCoverage(ProbePosition,false);
+    float4 incoming;
+    if(ReceiverId!=0 && SampleRadianceCache(grid,ProbePosition,direction,incoming))
+        return lighting+incoming.rgb*transparency;
+#endif
+    return 1.0f;
+}
+
+// Measure incoming lighting in the current history exposure before normalizing the PDF.
 void LightingDistribution(uint2 size,uint lane,uint count)
 {
-    FCacheCoverage grid=CacheCoverage(ProbePosition,false);
+    float exposure=LightingPreExposure();
     [loop]for(uint i=lane;i<count;i+=64)
     {
-        float4 history=HistoryIncidentLighting(size,i);
-        float3 lighting=history.rgb/max(history.w,1.);
-        if(history.w<4)
+        float4 history=HistoryIncidentLighting(size,i,exposure);
+        float3 lighting=history.rgb/max(history.w,1.0f);
+        float transparency=1.0f-saturate(history.w*0.25f);
+        if(transparency>0)
         {
-            float4 incoming;
             float3 direction=ProbeDirection(i,ProbeSampleCenter(ProbeSampling));
-            if(ReceiverId!=0 && SampleRadianceCache(grid,ProbePosition,direction,incoming))
-                lighting+=incoming.rgb*(1-history.w*0.25);
-            else lighting=1;
+            lighting=ProbeLightingFallback(direction,lighting,transparency,count);
         }
         float energy=dot(lighting,float3(0.2126,0.7152,0.0722));
         HistoryEnergy[i]=energy;
@@ -142,7 +169,7 @@ void GenerateProbeRays(uint2 size,uint probe,uint lane)
     {
         uint base=DirectionAddress(size,probe,0)+count;
         // The transfer coefficients leave a second word per lane for receiver attachments.
-        float3 translated=ReceiverId!=0?ProbePosition-Scene[0].xyz:0;
+        float3 translated=ReceiverId!=0?ProbeTranslatedPosition:0;
         uint payload=lane<3?asuint(translated[min(lane,2u)]):0;
         if(lane==3)payload=asuint(ProbeReceiverDepth);
         if(lane==4)payload=ProbeReceiverNormal;

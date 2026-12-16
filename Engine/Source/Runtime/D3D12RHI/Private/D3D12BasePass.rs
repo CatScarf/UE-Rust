@@ -21,7 +21,7 @@ pub(super) struct FBasePass {
     card_copy: Option<render_target::FCardCopyPipeline>,
     pub(super) editor: editor_primitives::FEditorPrimitives,
     root: ID3D12RootSignature,
-    geometry: [ID3D12PipelineState; 3],
+    geometry: [[ID3D12PipelineState; 3]; 3],
     vertex_code: Vec<u8>,
     dynamic_pipelines: Vec<FDynamicPipeline>,
     permutations: Vec<(Weak<rhi::FRHIMaterialShader>, FMaterialPipeline)>,
@@ -69,11 +69,19 @@ struct FSharedResources {
     quad: FSimpleElementBuffers,
 }
 
+/// An indexed draw carries a state change only at a winding boundary.
+struct FIndexedDraw {
+    indices: std::ops::Range<u32>,
+    transition: Option<ID3D12PipelineState>,
+    facing: rhi::ECardMaterialFacing,
+}
+
 struct FSection {
     card: [Option<Box<FMaterialPipeline>>; 3],
     nanite: bool,
     opaque: bool,
-    spans: Vec<std::ops::Range<u32>>,
+    spans: Vec<FIndexedDraw>,
+    first_mode: rhi::ERasterizerCullMode,
     pipeline: Option<FMaterialPipeline>,
     selection: Option<FMaterialPipeline>,
     shadow: [Option<Box<FMaterialPipeline>>; 3],
@@ -83,14 +91,38 @@ struct FSection {
 }
 
 impl FSection {
-    /// Only merge draws whose entire index ranges survived culling.
-    fn complete(&self) -> bool {
-        matches!(self.spans.as_slice(),[range] if range.start==self.first&&range.len()==self.count as usize)
+    /// Track determinant changes even when mirrored surfaces use the same two-sided PSO.
+    fn facing(&self) -> rhi::ECardMaterialFacing {
+        self.spans
+            .first()
+            .map_or(rhi::ECardMaterialFacing::Single, |span| span.facing)
     }
 
-    /// Submit validated visible ranges under the same material state.
-    fn draw(&self, list: &ID3D12GraphicsCommandList) {
-        for range in &self.spans {
+    /// Only merge draws whose entire index ranges survived culling.
+    fn complete(&self) -> bool {
+        matches!(self.spans.as_slice(),[span] if span.indices.start==self.first&&span.indices.len()==self.count as usize)
+    }
+
+    /// Keep selection depth independent of the main material's rasterizer state.
+    fn draw(&self, list: &ID3D12GraphicsCommandList, selection: bool) {
+        let mut facing = self.facing();
+        for span in &self.spans {
+            if !selection && span.facing != facing {
+                facing = span.facing;
+                #[allow(unsafe_code)]
+                // SAFETY: The material view signature reserves word 25 for the primitive sign.
+                unsafe {
+                    list.SetGraphicsRoot32BitConstant(2, facing.determinant().to_bits(), 25);
+                }
+            }
+            if !selection && let Some(state) = &span.transition {
+                #[allow(unsafe_code)]
+                // SAFETY: These permutations use the same shader, resource layout and render targets.
+                unsafe {
+                    list.SetPipelineState(state);
+                }
+            }
+            let range = &span.indices;
             #[allow(unsafe_code)]
             // SAFETY: Preparation checked each triangle range against the bound index view.
             unsafe {
@@ -457,7 +489,7 @@ impl FBasePass {
             .map_err(|e| format!("GBuffer signature: {e}"))?;
         let geometry_root = FSimpleElementBuffers::sampled_signature(device, true, true)
             .map_err(|e| format!("GBuffer wrap sampler: {e}"))?;
-        let make = |index: usize, format: DXGI_FORMAT| {
+        let make = |index: usize, format: DXGI_FORMAT, mode: Option<rhi::ERasterizerCullMode>| {
             let mut layout = FSimpleElementBuffers::layout();
             if index < 3 {
                 layout[1].AlignedByteOffset = 0;
@@ -476,6 +508,9 @@ impl FBasePass {
                         pInputElementDescs: layout.as_ptr(),
                         NumElements: layout.len() as u32,
                     };
+                    if let Some(mode) = mode {
+                        Self::set_cull_mode(desc, mode);
+                    }
                     desc.RTVFormats[0] = format;
                     if index < 3 {
                         desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
@@ -486,13 +521,20 @@ impl FBasePass {
                 },
             )
         };
-        let [a, b, c, scalar] = [0, 1, 2, 3].map(|i| make(i, FSceneTextures::FORMATS[i]));
+        let variants = |index: usize| -> Result<_, String> {
+            let [both, cw, ccw] = rhi::ERasterizerCullMode::ALL.map(|mode| {
+                make(index, FSceneTextures::FORMATS[index], Some(mode))
+                    .map_err(|e| format!("GBuffer target {index} {mode:?}: {e}"))
+            });
+            Ok([both?, cw?, ccw?])
+        };
         let geometry = [
-            a.map_err(|e| format!("GBufferA PSO: {e}"))?,
-            b.map_err(|e| format!("GBufferB PSO: {e}"))?,
-            c.map_err(|e| format!("GBufferC PSO: {e}"))?,
+            variants(0).map_err(|e| format!("GBufferA PSO: {e}"))?,
+            variants(1).map_err(|e| format!("GBufferB PSO: {e}"))?,
+            variants(2).map_err(|e| format!("GBufferC PSO: {e}"))?,
         ];
-        let resolve = make(4, DXGI_FORMAT_R16G16B16A16_FLOAT)
+        let scalar = make(3, FSceneTextures::FORMATS[3], None);
+        let resolve = make(4, DXGI_FORMAT_R16G16B16A16_FLOAT, None)
             .map_err(|e| format!("GBuffer resolve PSO: {e}"))?;
         let scalar = scalar.map_err(|e| format!("GBuffer scalar PSO: {e}"))?;
         Ok(Self {
@@ -763,6 +805,19 @@ impl FBasePass {
         })
     }
 
+    /// Convert projected winding into the native counterclockwise front-face convention.
+    fn set_cull_mode(
+        desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC,
+        mode: rhi::ERasterizerCullMode,
+    ) {
+        desc.RasterizerState.FrontCounterClockwise = TRUE;
+        desc.RasterizerState.CullMode = match mode {
+            rhi::ERasterizerCullMode::None => D3D12_CULL_MODE_NONE,
+            rhi::ERasterizerCullMode::Clockwise => D3D12_CULL_MODE_BACK,
+            rhi::ERasterizerCullMode::CounterClockwise => D3D12_CULL_MODE_FRONT,
+        };
+    }
+
     /// Route translated positions, UVs and encoded normals through the native SimpleElement vertex stage.
     fn material_pipeline(
         &mut self,
@@ -849,12 +904,7 @@ impl FBasePass {
                     NumElements: layout.len() as u32,
                 };
                 if let Some(mode) = raster_mode {
-                    desc.RasterizerState.FrontCounterClockwise = TRUE;
-                    desc.RasterizerState.CullMode = match mode {
-                        rhi::ERasterizerCullMode::None => D3D12_CULL_MODE_NONE,
-                        rhi::ERasterizerCullMode::Clockwise => D3D12_CULL_MODE_BACK,
-                        rhi::ERasterizerCullMode::CounterClockwise => D3D12_CULL_MODE_FRONT,
-                    };
+                    Self::set_cull_mode(desc, mode);
                 }
                 if code.attachment == 5 && raster_mode.is_some() {
                     desc.NumRenderTargets = 0;
@@ -933,6 +983,58 @@ impl FBasePass {
         Ok(pipeline)
     }
 
+    /// Precompute PSO transitions for interleaved mirrored and ordinary instances.
+    fn prepare_spans(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        section: &rhi::FRHIGBufferSection,
+        primary: Option<&FMaterialPipeline>,
+        attachment: usize,
+    ) -> Result<Vec<FIndexedDraw>, String> {
+        let mut states: [Option<ID3D12PipelineState>; 3] = std::array::from_fn(|_| None);
+        let mut result = Vec::with_capacity(section.spans.len());
+        let mut active = section.spans.first().map(|span| span.cull_mode);
+        for span in &section.spans {
+            let mode = span.cull_mode;
+            let transition = if active == Some(mode) {
+                None
+            } else {
+                let state = &mut states[mode as usize];
+                if state.is_none() {
+                    let variant =
+                        if let (Some(code), Some(primary)) = (&section.pixel_shader, primary) {
+                            if primary.raster_mode == Some(mode) {
+                                primary.state.clone()
+                            } else {
+                                self.material_pipeline(
+                                    rhi,
+                                    code,
+                                    primary.scene_depth.as_ref(),
+                                    Some(mode),
+                                )
+                                .map_err(|e| format!("Resolve {mode:?} material: {e}"))?
+                                .state
+                            }
+                        } else {
+                            self.geometry.get(attachment).ok_or_else(|| {
+                                format!("Missing fixed pipeline for attachment {attachment}")
+                            })?[mode as usize]
+                                .clone()
+                        };
+                    *state = Some(variant);
+                }
+                active = Some(mode);
+                state.clone()
+            };
+            result.push(FIndexedDraw {
+                indices: span.indices.clone(),
+                transition,
+                facing: span.facing,
+            });
+        }
+        Ok(result)
+    }
+
     /// Validate disjoint resident ranges and complete transient coverage and resolve only the material resources in use.
     fn prepare_sections(
         &mut self,
@@ -994,7 +1096,8 @@ impl FBasePass {
                 ));
             }
             let mut start = section.first;
-            for span in &section.spans {
+            for draw in &section.spans {
+                let span = &draw.indices;
                 if span.is_empty()
                     || span.start < start
                     || span.end > cursor
@@ -1018,6 +1121,10 @@ impl FBasePass {
                     );
                 }
             }
+            let first_mode = section
+                .spans
+                .first()
+                .map_or(rhi::ERasterizerCullMode::None, |span| span.cull_mode);
             let pipeline = if let Some(code) = &section.pixel_shader {
                 let expected = match section.translucent_distance {
                     Some(d)
@@ -1040,13 +1147,16 @@ impl FBasePass {
                         rhi,
                         code,
                         matches!(expected, 4 | 7).then_some(depth),
-                        None,
+                        Some(first_mode),
                     )
                     .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
             } else {
                 None
             };
+            let spans = self
+                .prepare_spans(rhi, section, pipeline.as_ref(), pass.channel.attachment())
+                .map_err(|e| format!("Prepare winding for section {index}: {e}"))?;
             let selection = if let Some(code) = &section.selection_depth {
                 if code.attachment != 5 || !matches!(pass.channel, EGBufferChannel::Deferred) {
                     return Err(format!(
@@ -1109,7 +1219,8 @@ impl FBasePass {
                 shadow,
                 selection,
                 opaque: section.translucent_distance.is_none(),
-                spans: section.spans.clone(),
+                spans,
+                first_mode,
                 pipeline,
                 first: section.first,
                 count: section.count,
@@ -1179,7 +1290,7 @@ impl FBasePass {
         view: &FPassView,
         attachment: usize,
         white: &ID3D12DescriptorHeap,
-        default_pipeline: &ID3D12PipelineState,
+        default_pipeline: &[ID3D12PipelineState; 3],
     ) {
         let heap = |section: &FSection| {
             if let Some(table) = section.pipeline.as_ref().and_then(|p| p.heap.as_ref()) {
@@ -1213,6 +1324,8 @@ impl FBasePass {
                     || !complete
                     || next.nanite != section.nanite
                     || !next.opaque
+                    || next.first_mode != section.first_mode
+                    || next.facing() != section.facing()
                     || next.first != section.first + count
                     || !next.complete()
                     || section
@@ -1250,10 +1363,15 @@ impl FBasePass {
                     Self::constants(list, transform, None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
+                    list.SetGraphicsRoot32BitConstant(
+                        2,
+                        section.facing().determinant().to_bits(),
+                        25,
+                    );
                 } else {
                     list.SetGraphicsRootSignature(&self.geometry_root);
                     Self::constants(list, transform, None);
-                    list.SetPipelineState(default_pipeline);
+                    list.SetPipelineState(&default_pipeline[section.first_mode as usize]);
                 }
                 list.SetDescriptorHeaps(&[Some(binding.clone())]);
                 list.SetGraphicsRootDescriptorTable(
@@ -1263,7 +1381,7 @@ impl FBasePass {
                 if complete {
                     list.DrawIndexedInstanced(count, 1, section.first, 0, 0);
                 } else {
-                    section.draw(list);
+                    section.draw(list, false);
                 }
             }
         }
@@ -1693,9 +1811,10 @@ impl FBasePass {
             Self::constants(list, &view.transform, None);
             list.SetPipelineState(&pso.state);
             list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstant(2, section.facing().determinant().to_bits(), 25);
             list.SetDescriptorHeaps(&[Some(binding.clone())]);
             list.SetGraphicsRootDescriptorTable(1, binding.GetGPUDescriptorHandleForHeapStart());
-            section.draw(list);
+            section.draw(list, pso.raster_mode.is_none());
         }
     }
 

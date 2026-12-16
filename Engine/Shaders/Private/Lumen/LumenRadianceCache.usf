@@ -30,7 +30,7 @@ void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
     if(slot>=min(CacheSlots,SceneOutput[0].y))return;
     uint side=(CacheSide/2)<<tileLevel;
     uint scale=CacheSide/side;
-    float3 origin=traceData.ProbeTranslatedWorldCenter+Scene[0].xyz;
+
     uint level=traceData.ClipmapIndex;
     float minimum=sqrt(3.)*CacheClipmap(level,true).w;
 
@@ -51,7 +51,7 @@ void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
     float coneSpread=acosFast(1.0f-1.0f/float(side*side));
     RayDesc segment;
-    segment.Origin=origin;
+    segment.Origin=traceData.ProbeTranslatedWorldCenter;
     segment.Direction=direction;
     segment.TMin=minimum;
     segment.TMax=max(minimum,ExposurePercentiles.x);
@@ -62,6 +62,7 @@ void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
 #else
     float3 position,normal,base,emission;
     uint surface;
+    float3 origin=traceData.ProbeTranslatedWorldCenter+Scene[0].xyz;
     radiance=BounceRadiance(lights,localStart,first,end,origin,direction,
         distance,base,position,normal,surface,emission,minimum,max(minimum,ExposurePercentiles.x),true);
     depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));

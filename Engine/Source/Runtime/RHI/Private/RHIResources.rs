@@ -405,7 +405,7 @@ impl<'a> FGeometryUploads<'a> {
     }
 }
 
-const IDENTITY: [[f32; 4]; 3] = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+const IDENTITY: [[f64; 4]; 3] = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
 
 /// The all-ones hardware instance ID denotes geometry without a scene allocation.
 #[repr(transparent)]
@@ -447,7 +447,18 @@ impl FRayTracingSceneInstanceId {
 #[derive(Clone, Copy)]
 pub struct FRayTracingInstance {
     pub id: FRayTracingSceneInstanceId,
-    pub transform: [[f32; 4]; 3],
+    pub transform: [[f64; 4]; 3],
+}
+
+impl FRayTracingInstance {
+    /// Concatenate the primary view translation without modifying the object-space basis.
+    pub fn local_to_translated_world(&self, pre_view_translation: [f32; 3]) -> [[f32; 4]; 3] {
+        std::array::from_fn(|index| {
+            let mut row = self.transform[index];
+            row[3] += f64::from(pre_view_translation[index]);
+            row.map(|value| value as f32)
+        })
+    }
 }
 
 /// Keep local primitive addresses distinct from global shader table indices.
@@ -675,7 +686,7 @@ impl FRayTracingSceneBuildParams {
         &mut self,
         source: &crate::FRHIRayTracingGeometry<'a>,
         uploads: &mut FGeometryUploads<'a>,
-        emit: &mut impl FnMut(FInstanceIndex, FRayTracingGeometrySegment, [[f32; 4]; 3]),
+        emit: &mut impl FnMut(FInstanceIndex, FRayTracingGeometrySegment, [[f64; 4]; 3]),
     ) -> Result<(), String> {
         let (rows, extra) = source.source.bytes().as_chunks::<16>();
         if !extra.is_empty() || !matches!(source.stride, 3 | 5) || rows.len() > u32::MAX as usize {

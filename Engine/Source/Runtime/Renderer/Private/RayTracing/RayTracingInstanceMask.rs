@@ -57,10 +57,10 @@ fn local_instance(
     });
     let transform = std::array::from_fn(|row| {
         [
-            axes[0][row] as f32,
-            axes[1][row] as f32,
-            axes[2][row] as f32,
-            pose.translation[row] as f32,
+            axes[0][row],
+            axes[1][row],
+            axes[2][row],
+            pose.translation[row],
         ]
     });
     rhi::FRayTracingGeometryInstance {

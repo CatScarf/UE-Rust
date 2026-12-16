@@ -544,17 +544,18 @@ impl FTextRenderSceneProxy {
                         specular: program.specular,
                         roughness: program.roughness,
                     };
+                    let asset = package
+                        .exports
+                        .iter()
+                        .find(|export| export.asset)
+                        .ok_or_else(|| format!("Missing text material export in {path}"))?;
+                    let flags = FPropertyTag::read(bytes, package, asset)
+                        .map_err(|e| format!("Read text material flags for {path}: {e}"))?;
                     e.insert(FMaterialResource {
-                        two_sided: {
-                            let asset = package
-                                .exports
-                                .iter()
-                                .find(|export| export.asset)
-                                .ok_or_else(|| format!("Missing text material export in {path}"))?;
-                            let flags = FPropertyTag::read(bytes, package, asset)
-                                .map_err(|e| format!("Read text material flags for {path}: {e}"))?;
-                            FMaterialResource::is_two_sided(&flags, &[])
-                        },
+                        two_sided: FMaterialResource::is_two_sided(&flags, &[]),
+                        cast_ray_traced_shadows: FMaterialResource::casts_ray_traced_shadows(
+                            &flags,
+                        ),
                         sky_terms: 0,
                         inputs,
                         program: Some(Arc::new(program)),

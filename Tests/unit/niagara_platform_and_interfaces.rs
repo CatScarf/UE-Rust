@@ -1,3 +1,6 @@
+#[path = "niagara_data_channels_and_pool.rs"]
+mod niagara_data_channels_and_pool;
+
 use niagara::array_niagara_id::FNiagaraID;
 use niagara::compiled_data::{
     FNiagaraDataSetCompiledData, FNiagaraTypeLayoutInfo, FNiagaraVariableBase,
@@ -476,5 +479,7 @@ pub fn run() -> Result<(), String> {
     verify_particle_read_di().map_err(|e| format!("ParticleRead DI: {e}"))?;
     verify_neighbor_query_di().map_err(|e| format!("NeighborQuery DI: {e}"))?;
     verify_audio_player_di().map_err(|e| format!("AudioPlayer DI: {e}"))?;
+    niagara_data_channels_and_pool::run()
+        .map_err(|e| format!("DataChannels/Pool/SimCache: {e}"))?;
     Ok(())
 }

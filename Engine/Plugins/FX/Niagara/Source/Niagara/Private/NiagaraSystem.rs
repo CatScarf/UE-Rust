@@ -49,12 +49,24 @@ pub mod niagara_analytics;
 pub mod niagara_audio_player;
 #[path = "../Classes/NiagaraCollision.rs"]
 pub mod niagara_collision;
+#[path = "NiagaraComponentPool.rs"]
+pub mod niagara_component_pool;
+#[path = "NiagaraDataChannel.rs"]
+pub mod niagara_data_channel;
 #[path = "../Public/NiagaraDataChannelCommon.rs"]
 pub mod niagara_data_channel_common;
+#[path = "NiagaraDataChannelManager.rs"]
+pub mod niagara_data_channel_manager;
+#[path = "NiagaraDataChannel_Map.rs"]
+pub mod niagara_data_channel_map;
 #[path = "../Public/NiagaraDataChannelPublishRequest.rs"]
 pub mod niagara_data_channel_publish_request;
+#[path = "DataInterface/NiagaraDataInterfaceDataChannelRead.rs"]
+pub mod niagara_data_channel_read;
 #[path = "../Public/NiagaraDataChannelVariable.rs"]
 pub mod niagara_data_channel_variable;
+#[path = "DataInterface/NiagaraDataInterfaceDataChannelWrite.rs"]
+pub mod niagara_data_channel_write;
 #[path = "../Classes/NiagaraDataInterfaceCollisionQuery.rs"]
 pub mod niagara_data_interface_collision_query;
 #[path = "../Classes/NiagaraDataInterfaceCurveBase.rs"]
@@ -73,14 +85,28 @@ pub mod niagara_data_interface_vector4_curve;
 pub mod niagara_data_interface_vector_curve;
 #[path = "NiagaraDataManager.rs"]
 pub mod niagara_data_manager;
+#[path = "DataInterface/NiagaraDataInterfaceDataTable.rs"]
+pub mod niagara_data_table;
+#[path = "NiagaraDecalRendererProperties.rs"]
+pub mod niagara_decal_renderer_properties;
 #[path = "../Public/NiagaraDefines.rs"]
 pub mod niagara_defines;
+#[path = "DataInterface/NiagaraDataInterfaceDynamicMesh.rs"]
+pub mod niagara_dynamic_mesh;
 #[path = "../Classes/NiagaraEffectType.rs"]
 pub mod niagara_effect_type;
 #[path = "../Classes/NiagaraEvents.rs"]
 pub mod niagara_events;
+#[path = "NiagaraFunctionLibrary.rs"]
+pub mod niagara_function_library;
+#[path = "NiagaraGPUInstanceCountManager.rs"]
+pub mod niagara_gpu_instance_count_manager;
+#[path = "NiagaraDataInterfaceLandscape.rs"]
+pub mod niagara_landscape;
 #[path = "NiagaraLightRendererProperties.rs"]
 pub mod niagara_light_renderer_properties;
+#[path = "DataInterface/NiagaraDataInterfaceMemoryBuffer.rs"]
+pub mod niagara_memory_buffer;
 #[path = "../Public/NiagaraMessageStore.rs"]
 pub mod niagara_message_store;
 #[path = "NiagaraDataInterfaceNeighborQuery.rs"]
@@ -89,12 +115,32 @@ pub mod niagara_neighbor_query;
 pub mod niagara_parameter_collection;
 #[path = "NiagaraDataInterfaceParticleRead.rs"]
 pub mod niagara_particle_read;
+#[path = "NiagaraPerfBaseline.rs"]
+pub mod niagara_perf_baseline;
+#[path = "DataInterface/NiagaraDataInterfacePhysicsAsset.rs"]
+pub mod niagara_physics_asset;
 #[path = "NiagaraPlatformSet.rs"]
 pub mod niagara_platform_set;
+#[path = "NiagaraDataInterfaceRasterizationGrid3D.rs"]
+pub mod niagara_rasterization_grid3d;
+#[path = "NiagaraDataInterfaceRenderTargetVolume.rs"]
+pub mod niagara_render_target_volume;
+#[path = "NiagaraRendererComponents.rs"]
+pub mod niagara_renderer_components;
+#[path = "NiagaraRendererDecals.rs"]
+pub mod niagara_renderer_decals;
 #[path = "NiagaraRendererLights.rs"]
 pub mod niagara_renderer_lights;
+#[path = "NiagaraDataInterfaceRigidMeshCollisionQuery.rs"]
+pub mod niagara_rigid_mesh_collision;
+#[path = "NiagaraScalabilityManager.rs"]
+pub mod niagara_scalability_manager;
 #[path = "../Public/NiagaraScriptRuntimeCookedData.rs"]
 pub mod niagara_script_runtime_cooked_data;
+#[path = "NiagaraSimCache.rs"]
+pub mod niagara_sim_cache;
+#[path = "DataInterface/NiagaraDataInterfaceSocketReader.rs"]
+pub mod niagara_socket_reader;
 #[path = "../Public/NiagaraSoloReasonEnum.rs"]
 pub mod niagara_solo_reason_enum;
 #[path = "Stateless/NiagaraStatelessNoiseLUT.rs"]
@@ -103,8 +149,12 @@ pub mod niagara_stateless_noise_lut;
 pub mod niagara_system_simulation;
 #[path = "NiagaraSystemStaticBuffers.rs"]
 pub mod niagara_system_static_buffers;
+#[path = "NiagaraTypeRegistry.rs"]
+pub mod niagara_type_registry;
 #[path = "../Classes/NiagaraValidationRule.rs"]
 pub mod niagara_validation_rule;
+#[path = "NiagaraWorldManager.rs"]
+pub mod niagara_world_manager;
 #[path = "NiagaraRenderer.rs"]
 pub mod renderer;
 #[path = "NiagaraRendererProperties.rs"]
@@ -177,6 +227,11 @@ pub struct UNiagaraSystem {
     pub texture_interfaces: Vec<niagara_data_interface_texture::UNiagaraDataInterfaceTexture>,
     pub render_target_2d_interfaces:
         Vec<niagara_data_interface_render_target_2d::UNiagaraDataInterfaceRenderTarget2D>,
+    pub max_pool_size: u32,
+    pub pool_prime_size: u32,
+    pub sim_cache: Option<niagara_sim_cache::UNiagaraSimCache>,
+    pub data_channels: Vec<niagara_data_channel::UNiagaraDataChannel>,
+    pub decal_renderers: Vec<niagara_decal_renderer_properties::UNiagaraDecalRendererProperties>,
 }
 
 impl Default for UNiagaraSystem {
@@ -196,6 +251,11 @@ impl Default for UNiagaraSystem {
             collision_queries: Vec::new(),
             texture_interfaces: Vec::new(),
             render_target_2d_interfaces: Vec::new(),
+            max_pool_size: 32,
+            pool_prime_size: 0,
+            sim_cache: None,
+            data_channels: Vec::new(),
+            decal_renderers: Vec::new(),
         }
     }
 }
@@ -369,6 +429,11 @@ impl UNiagaraSystem {
             collision_queries: Vec::new(),
             texture_interfaces: Vec::new(),
             render_target_2d_interfaces: Vec::new(),
+            max_pool_size: 32,
+            pool_prime_size: 0,
+            sim_cache: None,
+            data_channels: Vec::new(),
+            decal_renderers: Vec::new(),
         })
     }
 }

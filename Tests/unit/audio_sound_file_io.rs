@@ -1,3 +1,6 @@
+#[path = "audio_decoders_and_synth.rs"]
+mod audio_decoders_and_synth;
+
 use audio_mixer::audio_mixer_blueprint_library as bp;
 use audio_mixer::audio_mixer_buffer::{EBufferType, EDecompressionType, FMixerBuffer};
 use audio_mixer::audio_output_watchdog::FAudioPlatformDeviceInfo;
@@ -554,5 +557,6 @@ pub fn run() -> Result<(), String> {
     verify_blueprint_library_and_recording()
         .map_err(|e| format!("Blueprint library & recording: {e}"))?;
     verify_scrubber_and_mixer_buffer().map_err(|e| format!("Scrubber & mixer buffer: {e}"))?;
+    audio_decoders_and_synth::run().map_err(|e| format!("Opus/Decoders/Synth: {e}"))?;
     Ok(())
 }

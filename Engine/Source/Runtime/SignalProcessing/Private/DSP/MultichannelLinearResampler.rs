@@ -152,6 +152,8 @@ pub mod multithreaded_patching;
 pub mod noise;
 #[path = "OnePole.rs"]
 pub mod one_pole;
+#[path = "Encoders/OpusEncoder.rs"]
+pub mod opus_encoder;
 #[path = "Osc.rs"]
 pub mod osc;
 #[path = "ParamInterpolator.rs"]

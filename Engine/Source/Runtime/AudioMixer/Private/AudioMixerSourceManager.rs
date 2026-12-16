@@ -35,6 +35,8 @@ pub mod bus;
 pub mod channel_maps;
 #[path = "AudioMixerEffectsManager.rs"]
 pub mod effects_manager;
+#[path = "FileDecoder.rs"]
+pub mod file_decoder;
 #[path = "../Public/IAudioMixerGeneratorSource.rs"]
 pub mod generator_source;
 #[path = "LoudnessAccumulator.rs"]
@@ -69,6 +71,8 @@ pub mod sound_file_io_enums;
 pub mod sound_file_io_manager;
 #[path = "SoundFileIO/SoundFileIOManagerImpl.rs"]
 pub mod sound_file_io_manager_impl;
+#[path = "SoundWaveDecoder.rs"]
+pub mod sound_wave_decoder;
 #[path = "Generators/SoundWaveScrubber.rs"]
 pub mod sound_wave_scrubber;
 #[path = "AudioMixerSource.rs"]
@@ -89,6 +93,8 @@ pub mod submix_effect_dynamics;
 pub mod submix_effect_eq;
 #[path = "Effects/AudioMixerSubmixEffectReverb.rs"]
 pub mod submix_effect_reverb;
+#[path = "Components/SynthComponent.rs"]
+pub mod synth_component;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FSourceId(i32);

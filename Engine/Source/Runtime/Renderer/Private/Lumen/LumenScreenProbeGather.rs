@@ -1,3 +1,4 @@
+use crate::lumen_scene_rendering::FLumenGlobalLightingState;
 use rhi::{FRHIBasePass, FRHIIndexedGeometry, FRHIMaterialShader, FRHIProbeHistory};
 use std::sync::{Arc, Weak};
 use ue_engine::FSceneView;
@@ -72,6 +73,8 @@ impl FProbeFrame {
         let center = view.center;
         let min = view.rect.min;
         let projection = FRHIProbeHistory {
+            propagate_global_lighting_change: false,
+            recapture_sky: false,
             rows: [
                 row(view.origin, view.focal),
                 row(view.right, center[0] - min.x as f32),
@@ -93,23 +96,34 @@ impl FProbeFrame {
 #[derive(Default)]
 pub(crate) struct FScreenProbeGatherTemporalState {
     previous: Option<FProbeFrame>,
-    lighting: Vec<u8>,
-    pending: Vec<u8>,
+    lighting: FLumenGlobalLightingState,
+    pending_lighting: FLumenGlobalLightingState,
+    sky: Vec<u8>,
+    pending_sky: Vec<u8>,
+    material_code: Vec<u8>,
+    pending_code: Vec<u8>,
 }
 
 impl FScreenProbeGatherTemporalState {
-    /// Start the key with the sky, fog and packed spherical harmonics.
-    pub(crate) fn begin(&mut self, sky: &[u8]) {
-        self.pending.clear();
-        self.pending.extend_from_slice(sky);
+    /// Track sky capture inputs separately from the global lighting change threshold.
+    pub(crate) fn begin(&mut self, lighting: FLumenGlobalLightingState, sky: &[u8]) {
+        self.pending_lighting = lighting;
+        self.pending_sky.clear();
+        self.pending_sky.extend_from_slice(sky);
     }
 
-    /// Include the exact light and material inputs without camera-specific culling masks.
-    pub(crate) fn append(&mut self, rows: &[u8]) {
-        self.pending.extend_from_slice(rows);
+    /// Include the fog and irradiance data used to generate the reflection environment.
+    pub(crate) fn append_sky(&mut self, rows: &[u8]) {
+        self.pending_sky.extend_from_slice(rows);
     }
 
-    /// Return the previous projection only when the raw radiance still represents this scene.
+    /// Reject changes to material programs even if their shader objects were shared.
+    pub(crate) fn materials(&mut self, code: &[u8]) {
+        self.pending_code.clear();
+        self.pending_code.extend_from_slice(code);
+    }
+
+    /// Reproject unchanged geometry while allowing local lights and shadow frusta to move.
     pub(crate) fn update(
         &mut self,
         view: &FSceneView,
@@ -120,12 +134,15 @@ impl FScreenProbeGatherTemporalState {
         let projection = previous
             .as_ref()
             .filter(|frame| {
-                self.lighting == self.pending
+                self.material_code == self.pending_code
                     && frame.pixel_aspect == view.focal_y() / view.focal
                     && frame.matches(pass, view.primary_extent())
             })
             .map(|frame| {
                 let mut projection = frame.projection;
+                projection.propagate_global_lighting_change =
+                    self.pending_lighting.propagates_change(self.lighting);
+                projection.recapture_sky = self.sky != self.pending_sky;
                 for (coordinate, offset) in projection.rows[0][..3]
                     .iter_mut()
                     .zip(view.origin_offset_this_frame)
@@ -140,7 +157,9 @@ impl FScreenProbeGatherTemporalState {
         }
         let materials = previous.map(|frame| frame.materials).unwrap_or_default();
         self.previous = Some(FProbeFrame::capture(view, pass, materials));
-        std::mem::swap(&mut self.lighting, &mut self.pending);
+        self.lighting = self.pending_lighting;
+        std::mem::swap(&mut self.material_code, &mut self.pending_code);
+        std::mem::swap(&mut self.sky, &mut self.pending_sky);
         projection
     }
 

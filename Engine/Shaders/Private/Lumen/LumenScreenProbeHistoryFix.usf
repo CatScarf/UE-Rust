@@ -40,7 +40,7 @@ void ScreenProbeHistoryFixCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID
         float4 bent=center.bent;
         float weight=1;
 #if UE_EXTERNAL_BRDF
-        uint2 seed=Rand3DPCG16(int3(group.xy,(uint)PreviousForward.w)).xy;
+        uint2 seed=Rand3DPCG16(int3(group.xy,LumenViewFrameIndex())).xy;
 #endif
         [loop]for(uint pair=0;pair<pairs;pair++)
         {
@@ -56,9 +56,11 @@ void ScreenProbeHistoryFixCS(uint3 id:SV_DispatchThreadID,uint3 group:SV_GroupID
             GatherHistoryNeighbor(int2(id.xy)+shift,center,centerPosition,diffuse,glossy,bent,weight);
             GatherHistoryNeighbor(int2(id.xy)-shift,center,centerPosition,diffuse,glossy,bent,weight);
         }
-        center.diffuse=diffuse/weight;
-        center.specular=glossy/weight;
-        if(XY2.x!=0)center.bent=bent/weight;
+        float invWeight=rcp(weight);
+        center.diffuse=diffuse*invWeight;
+        center.specular=glossy*invWeight;
+        if(XY2.x!=0)center.bent=bent*invWeight;
+        QuantizeRepairedGather(center,id.xy,LumenViewFrameIndex());
     }
     StoreGatherLighting(index,center);
 }

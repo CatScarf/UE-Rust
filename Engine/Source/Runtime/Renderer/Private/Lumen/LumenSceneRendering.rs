@@ -3,6 +3,39 @@ use crate::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use std::array::from_fn;
 use ue_engine::scalability::FSurfaceCacheSettings;
 
+/// Track the primary directional and sky light independently of the view projection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FLumenGlobalLightingState {
+    pub directional_light_color: Option<[f32; 3]>,
+    pub sky_light_color: Option<[f32; 3]>,
+}
+
+impl FLumenGlobalLightingState {
+    /// Compare peak radiance with the floor used for disabled lights.
+    fn peak(color: Option<[f32; 3]>) -> f32 {
+        color
+            .unwrap_or_default()
+            .into_iter()
+            .fold(0.00001, f32::max)
+    }
+
+    /// Propagate changes beyond a fourfold increase or decrease in either source.
+    pub fn propagates_change(self, previous: Self) -> bool {
+        [
+            (
+                previous.directional_light_color,
+                self.directional_light_color,
+            ),
+            (previous.sky_light_color, self.sky_light_color),
+        ]
+        .into_iter()
+        .any(|(old, new)| {
+            let ratio = Self::peak(old) / Self::peak(new);
+            !(0.25..=4.).contains(&ratio)
+        })
+    }
+}
+
 pub struct FLumenCardClipSphereCulling {
     radius: f32,
     guard: f32,

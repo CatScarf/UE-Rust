@@ -4,6 +4,35 @@ use renderer::lumen_scene::{FLumenSurfaceCacheAllocator, FLumenSurfaceMipMap};
 use renderer::lumen_scene_rendering::FLumenCardRenderer;
 use ue_core::transform::FTransform;
 
+/// Check the independent light thresholds and the transition through a disabled source.
+fn propagate_global_lighting_changes() {
+    use renderer::lumen_scene_rendering::FLumenGlobalLightingState;
+    let initial = FLumenGlobalLightingState {
+        directional_light_color: Some([1., 2., 0.]),
+        sky_light_color: Some([0., 0., 4.]),
+    };
+    let limits = FLumenGlobalLightingState {
+        directional_light_color: Some([8., 0., 0.]),
+        sky_light_color: Some([0., 1., 0.]),
+    };
+    assert!(!limits.propagates_change(initial));
+    assert!(
+        FLumenGlobalLightingState {
+            directional_light_color: None,
+            ..initial
+        }
+        .propagates_change(initial)
+    );
+    assert!(
+        FLumenGlobalLightingState {
+            sky_light_color: Some([0., 0., 16.1]),
+            ..initial
+        }
+        .propagates_change(initial)
+    );
+    assert!(!FLumenGlobalLightingState::default().propagates_change(Default::default()));
+}
+
 /// Route a quality override through the page allocator and compression capability selection.
 fn check_surface_settings(mesh: &FLumenMeshCards, origin: [f64; 3]) -> Result<(), String> {
     let config = ue_core::config::FConfigFile::parse(
@@ -66,6 +95,7 @@ r.LumenScene.SurfaceCache.Compress=2
 
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
+    propagate_global_lighting_changes();
     let [a, b, c, d] = [
         [-20., -20., 0.],
         [20., -20., 0.],

@@ -258,7 +258,7 @@ float ReflectionSquare(float value)
 #define SpatialFilterKernelRadius ExposureLogRange.y
 #define SpatialFilterNumSamples asuint(AdaptationSpeed.x)
 #define SpatialFilterMaxDisocclusionFrames AdaptationSpeed.y
-#define ReflectionsStateFrameIndexMod8 ((uint)PreviousForward.w&7u)
+#define ReflectionsStateFrameIndexMod8 (LumenViewFrameIndex()&7u)
 #define MaxRoughnessToTrace ReflectionMaxRoughness
 #define ReflectionDownsampleFactorXY ReflectionTraceFactor()
 #define HistoryScreenPositionScaleBias float4(0.5,-0.5,0.5,0.5)
@@ -530,13 +530,13 @@ float4 AccumulateReflection(uint2 pixel,FReflectionRay ray,int center,float expo
     float y=ReflectionLuma(current);
     moment=y*y;
     float frames=0;
-    if(PreviousForward.w>0)
+    if(HasPreviousProjection())
     {
 #if UE_EXTERNAL_BRDF
-        float noise=InterleavedGradientNoise(pixel,uint(PreviousForward.w)&7);
+        float noise=InterleavedGradientNoise(pixel,LumenViewFrameIndex()&7);
         float dominance=GetSpecularDominantDirFactor(ray.roughness);
 #else
-        float noise=ScreenNoiseScalar(pixel,uint(PreviousForward.w)&7);
+        float noise=ScreenNoiseScalar(pixel,LumenViewFrameIndex()&7);
         float smoothness=saturate(1-ray.roughness);
         float dominance=smoothness*(sqrt(smoothness)+ray.roughness);
 #endif

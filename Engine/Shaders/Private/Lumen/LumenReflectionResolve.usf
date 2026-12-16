@@ -184,7 +184,7 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
 #if UE_EXTERNAL_BRDF
     if(kernel.spatial)
     {
-        uint2 seed=Rand3DPCG16(int3(p,(uint)PreviousForward.w&7)).xy;
+        uint2 seed=Rand3DPCG16(int3(p,LumenViewFrameIndex()&7)).xy;
         FReflectionGather neighbors=(FReflectionGather)0;
         [loop]for(uint tap=0;tap<samples;tap++)
         {

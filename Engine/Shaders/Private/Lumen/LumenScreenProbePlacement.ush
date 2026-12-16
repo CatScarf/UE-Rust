@@ -59,7 +59,7 @@ FProbeReceiver LoadProbeReceiver(float2 primary)
 // Distribute eight candidates around the jittered uniform sample for this frame.
 uint2 PlacementSample(uint2 tile,uint ordinal)
 {
-    uint frame=(uint)PreviousForward.w&7u;
+    uint frame=LumenViewFrameIndex()&7u;
 #if UE_EXTERNAL_BRDF
     uint2 rotation=Rand3DPCG16(int3(tile,frame)).xy;
     float2 sequence=Hammersley16(ordinal,8,rotation);
@@ -74,14 +74,14 @@ uint2 PlacementSample(uint2 tile,uint ordinal)
 // Use the same integer sample centers for tracing and interpolation.
 float2 UniformProbeCenter(uint2 tile)
 {
-    uint2 jitter=ProbeTileJitter((uint)PreviousForward.w);
+    uint2 jitter=ProbeTileJitter(LumenViewFrameIndex());
     return min(tile*ProbeSpacing+jitter,PrimaryExtent-1)+0.5;
 }
 
 // Expand the interpolation footprint by one texel on each edge.
 uint2 ProbeCorners(uint2 size,float2 pixel,out float2 blend)
 {
-    float2 coord=max(floor(pixel)-ProbeTileJitter((uint)PreviousForward.w),0);
+    float2 coord=max(floor(pixel)-ProbeTileJitter(LumenViewFrameIndex()),0);
     uint2 tile=min(uint2(coord)/ProbeSpacing,max(size,2u)-2);
     blend=saturate((coord-tile*ProbeSpacing+1)/(ProbeSpacing+2));
     return tile;
@@ -213,7 +213,7 @@ void SpawnScreenProbe(uint2 size,uint probe,uint lane)
     {
         uint2 tile=PlaceScreenProbe(size,probe,ReflectionSceneColor[PlacementBase+probe]);
         ReprojectScreenProbe(size);
-        uint frame=(uint)PreviousForward.w&7u;
+        uint frame=LumenViewFrameIndex()&7u;
         uint side,height;
         BlueNoiseSequence.GetDimensions(side,height);
         uint halfPeriod=side>0 && height>=side?((height/side)-1)/2:0;
@@ -269,7 +269,7 @@ uint ProbeCorner(uint2 size,uint2 tile,float2 primary,float3 p,float3 n,float de
 // Jitter the footprint only across depths consistent with the original receiver plane.
 float2 JitterProbeReceiver(float2 primary,float3 position,float3 normal,float depth)
 {
-    float2 noise=ScreenNoiseVector(uint2(primary),(uint)PreviousForward.w);
+    float2 noise=ScreenNoiseVector(uint2(primary),LumenViewFrameIndex());
     float radius=ProbeSpacing*lerp(1,0.5,saturate((depth-500)/500));
     float2 candidate=clamp(floor(primary)+(2*noise-1)*radius,0,PrimaryExtent-1);
     float2 coord=candidate*ViewExtent/PrimaryExtent;
@@ -312,7 +312,7 @@ bool SelectScreenProbe(uint2 size,float2 primary,float3 p,float3 n,out uint4 ids
     coverage.w=max(max(weights.x,weights.y),max(weights.z,weights.w));
     if((IntegrateProbes&2048u)!=0)
     {
-        float threshold=min(ScreenNoiseScalar(uint2(primary),(uint)PreviousForward.w),0.99)*dot(weights,1.);
+        float threshold=min(ScreenNoiseScalar(uint2(primary),LumenViewFrameIndex()),0.99)*dot(weights,1.);
         float3 cumulative=float3(weights.x,weights.x+weights.y,dot(weights.xyz,1));
         uint chosen=uint(threshold>=cumulative.x)+uint(threshold>=cumulative.y)+uint(threshold>=cumulative.z);
         ids=ids[chosen].xxxx;

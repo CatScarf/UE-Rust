@@ -9,7 +9,7 @@ uint2 ReflectionTraceFactor()
 }
 
 #if UE_EXTERNAL_BRDF
-#define ReflectionsStateFrameIndex ((uint)PreviousForward.w)
+#define ReflectionsStateFrameIndex (LumenViewFrameIndex())
 #define ReflectionDownsampleFactorXY ReflectionTraceFactor()
 #define ReflectionsRayDirectionFrameIndex (ReflectionsStateFrameIndex%max(asuint(ExposureLuminance.y),1u))
 #define GGXSamplingBias ExposureLuminance.x
@@ -321,7 +321,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
     float2 hitPixel;
     uint iterations=ReflectionTraceFlags&255;
 #if UE_EXTERNAL_BRDF
-    if(iterations>0 && ReflectionTraceDistance>0 && DeferredPassMode!=0 && PreviousForward.w>0)
+    if(iterations>0 && ReflectionTraceDistance>0 && DeferredPassMode!=0 && HasPreviousProjection())
     {
         FLumenScreenTrace screen=TraceLumenScreen(ray.screenOrigin,ray.direction,
             ReflectionTraceDistance,iterations,ExposurePercentiles.x);
@@ -352,7 +352,7 @@ bool TraceReflection(FReflectionRay ray,uint2 tracePixel,out float3 incoming,out
     if(iterations>0 && TraceProbeScreen(ray.screenOrigin,ray.direction,iterations,0.005,hit,travel,normal,primitive,hitPixel)
         && (ReflectionTraceDistance<=0 || travel<=ReflectionTraceDistance))
     {
-        if(DeferredPassMode!=0 && PreviousForward.w>0)
+        if(DeferredPassMode!=0 && HasPreviousProjection())
         {
             if(!ReadScreenHit(tracePixel,hitPixel,hit,incoming))return false;
             float peak=max(incoming.r,max(incoming.g,incoming.b))*LightingPreExposure();
@@ -397,8 +397,8 @@ uint2 ReflectionTracePixel(uint2 tile,uint2 factor)
     return tile*factor+uint2(GetScreenTileJitter(tile));
 #else
     if(factor.x==1)return tile;
-    if(factor.y==1)return tile*factor+uint2((tile.y+(uint)PreviousForward.w)&1u,0);
-    uint phase=(tile.x&1)+((tile.y&1)<<1)+(uint)PreviousForward.w;
+    if(factor.y==1)return tile*factor+uint2((tile.y+LumenViewFrameIndex())&1u,0);
+    uint phase=(tile.x&1)+((tile.y&1)<<1)+LumenViewFrameIndex();
     uint2 offset=uint2((phase>>1)&1,1-(phase&1));
     return tile*factor+offset;
 #endif

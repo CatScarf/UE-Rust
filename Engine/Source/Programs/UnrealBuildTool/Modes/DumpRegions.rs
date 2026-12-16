@@ -51,6 +51,7 @@ impl Region {
         json!({
             "Pixels":self.count,"Min":self.min,"MaxInclusive":self.max,
             "Reference":a,"Candidate":b,"Bias":bias,
+            "CandidateOverReference":std::array::from_fn::<_,3,_>(|i| (a[i]!=0.).then(||b[i]/a[i])),
             "ChannelMAE":self.absolute.map(|v|v/count),
             "MAE":self.error()/(3.*count),
             "RMSE":(self.squared.iter().sum::<f64>()/(3.*count)).sqrt(),
@@ -59,7 +60,123 @@ impl Region {
     }
 }
 
+/// Keep window coordinates independent of the internal screen percentage.
+#[derive(Clone, Copy)]
+pub(super) struct Viewport {
+    origin: [usize; 2],
+    extent: [usize; 2],
+}
+
+impl Viewport {
+    /// Parse a half-open crop without accepting truncated dimensions or signed coordinates.
+    pub fn parse(specification: &str) -> Outcome<Self> {
+        let mut values = specification.split(',');
+        let mut next = |field: &str| {
+            values
+                .next()
+                .ok_or_else(|| format!("Missing viewport {field}"))?
+                .parse::<usize>()
+                .map_err(|e| format!("Invalid viewport {field}: {e}"))
+        };
+        let origin = [next("left")?, next("top")?];
+        let extent = [next("width")?, next("height")?];
+        if extent.contains(&0) || values.next().is_some() {
+            return Err(format!(
+                "Expected X,Y,WIDTH,HEIGHT with positive dimensions, got {specification}"
+            ));
+        }
+        Ok(Self { origin, extent })
+    }
+
+    /// Require unscaled pixel correspondence and complete coverage on both sides.
+    pub fn compare(self, left: &Surface, right: &Surface) -> Outcome<Value> {
+        let [x, y] = self.origin;
+        let [w, h] = self.extent;
+        let [width, height] = left.active;
+        if left.active != right.active || x > width || y > height || w > width - x || h > height - y
+        {
+            return Err(format!(
+                "Viewport {x},{y},{w},{h} incompatible with {:?} and {:?}",
+                left.active, right.active
+            ));
+        }
+        let mut total = Region::default();
+        let mut exact = 0u64;
+        let mut histogram = [0u64; 256];
+        let mut tiles = BTreeMap::<[usize; 2], Region>::new();
+        for row in y..y + h {
+            for column in x..x + w {
+                let xy = [column, row];
+                let a =
+                    Self::pixel(left, xy).map_err(|e| format!("Reference display pixel: {e}"))?;
+                let b =
+                    Self::pixel(right, xy).map_err(|e| format!("Candidate display pixel: {e}"))?;
+                exact += u64::from(a == b);
+                for (l, r) in a.into_iter().zip(b) {
+                    histogram[l.abs_diff(r) as usize] += 1;
+                }
+                let pair = [a.map(f64::from), b.map(f64::from)];
+                total.add(xy, pair);
+                let tile = [(column - x) / 64, (row - y) / 64];
+                tiles.entry(tile).or_default().add(xy, pair);
+            }
+        }
+        let mut result = total.summary();
+        result["Units"] = json!("sRGB8");
+        result["ExactPixels"] = json!(exact);
+        result["AbsoluteChannelErrorHistogram"] = json!(histogram.as_slice());
+        result["Tiles"] = Self::rank_tiles(&total, tiles);
+        let n = 3. * total.count as f64;
+        let mae = total.error() / n;
+        let rmse = (total.squared.iter().sum::<f64>() / n).sqrt();
+        eprintln!(
+            "SlateOutputTexture viewport={x},{y},{w},{h} sRGB8_MAE={mae:.6} sRGB8_RMSE={rmse:.6} exact_rgb={exact}/{}",
+            total.count
+        );
+        Ok(result)
+    }
+
+    /// Convert display-encoded channels to their integer codes before subtraction.
+    fn pixel(surface: &Surface, [x, y]: [usize; 2]) -> Outcome<[u8; 3]> {
+        let sample = surface
+            .sample_covered(x, y, surface.active)
+            .map_err(|e| format!("Read {x},{y}: {e}"))?
+            .ok_or_else(|| format!("Uncovered viewport pixel {x},{y}"))?;
+        if !sample[..3].iter().all(|value| (0.0..=1.0).contains(value)) {
+            return Err(format!("Invalid display RGB at {x},{y}"));
+        }
+        Ok(std::array::from_fn(|i| (sample[i] * 255.).round() as u8))
+    }
+
+    /// Rank display tiles by squared error to isolate outliers from uniform shifts.
+    fn rank_tiles(total: &Region, tiles: BTreeMap<[usize; 2], Region>) -> Value {
+        let absolute = total.error().max(f64::MIN_POSITIVE);
+        let squared = total.squared.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+        let mut ordered: Vec<_> = tiles.into_iter().collect();
+        ordered.sort_by(|a, b| {
+            b.1.squared
+                .iter()
+                .sum::<f64>()
+                .total_cmp(&a.1.squared.iter().sum::<f64>())
+        });
+        Value::Array(
+            ordered
+                .into_iter()
+                .map(|(tile, region)| {
+                    let mut item = region.summary();
+                    item["Tile"] = json!(tile);
+                    item["AbsoluteErrorShare"] = json!(region.error() / absolute);
+                    item["SquaredErrorShare"] = json!(region.squared.iter().sum::<f64>() / squared);
+                    item
+                })
+                .collect(),
+        )
+    }
+}
+
 pub(super) struct Attribution {
+    pub viewport: Option<Value>,
+    pub card_layers: Vec<Value>,
     pub(super) ids: Option<Surface>,
     labels: BTreeMap<u32, Value>,
     pub resources: Vec<Value>,
@@ -87,6 +204,8 @@ impl Attribution {
         Ok(Self {
             ids,
             labels,
+            viewport: None,
+            card_layers: Vec::new(),
             resources: Vec::new(),
         })
     }
@@ -114,6 +233,11 @@ impl Attribution {
                         | "ScreenSpaceBentNormal"
                         | "ReflectionWorld"
                         | "ReflectionResolve"
+                        | "ReflectionTemporal"
+                        | "ReflectionSpatial"
+                        | "SceneColorBeforeFog"
+                        | "SceneColorAfterFog"
+                        | "DirectLighting"
                         | "Tonemap"
                         | "FXAA"
                         | "Composite.Primitives"
@@ -132,7 +256,7 @@ impl Attribution {
 
     /// Save the ordered comparison report with relative image paths.
     pub fn save(&self, path: &Path) -> Outcome<()> {
-        let report = json!({"Units":"linear","RegionMask":"candidate","TileSize":64,"Resources":self.resources});
+        let report = json!({"Units":"linear","RegionMask":"candidate","TileSize":64,"Resources":self.resources,"Viewport":self.viewport,"CardLayers":self.card_layers});
         let bytes = serde_json::to_vec(&report)
             .map_err(|e| format!("Encode comparison statistics: {e}"))?;
         fs::write(path.join("Comparison.json"), bytes)

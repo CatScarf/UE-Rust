@@ -186,27 +186,16 @@ float3 DeferredIndirect(FDeferredSurface s,float2 pixel,float depth,float3 v,uin
     specular=0;
     float3 diffuse=s.base*(1-s.metallic);
     float3 lighting=0;
-    if(sky)
-    {
-#if UE_EXTERNAL_BRDF
-        if(ProbeSpacing>0)
-        {
-            uint sh=film-9;
-            float3 tint=float3(Scene[sh].w,Scene[sh+1].w,Scene[sh+2].w);
-            lighting=diffuse*GetSkySHDiffuse(s.normal)*tint;
-        }
-        else
-#endif
+    if(sky && ProbeSpacing==0)
         lighting=diffuse*SkyDiffuse(film-9,s.normal);
-    }
     if(ProbeSpacing>0)
     {
         uint2 primary=min(uint2((pixel-ViewMin)*PrimaryExtent/ViewExtent),PrimaryExtent-1);
         FGatherLighting gather=LoadGatherLighting(primary.y*PrimaryExtent.x+primary.x);
         float3 reflection=gather.specular;
-        float4 irradiance=float4(gather.diffuse,gather.valid?1:0);
+        // Invalid samples have no incident radiance until the temporal pass supplies history.
         float3 f0=MaterialF0(s.base,s.metallic,s.specular);
-        lighting=lighting*(1-irradiance.a)+diffuse*irradiance.rgb;
+        lighting=diffuse*gather.diffuse;
 #if UE_EXTERNAL_BRDF
         if(ReflectionTraceDistance>0)specular=reflection;
         else
@@ -464,10 +453,10 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             }
             else
             {
-                float3 pos=Scene[0].xyz+axis*z;
-                float3 glossy;
-                float4 irradiance=GatherIndirect(pixel,pos,n,z*length(axis),GBufferB.Load(at).z,glossy);
-                encoded=DeferredPassMode==2?irradiance:float4(glossy,irradiance.w);
+                float3 position;
+                FGatherLighting sampleData=IntegrateGatherLighting(id.xy,position);
+                float3 radiance=DeferredPassMode==2?sampleData.diffuse:sampleData.specular;
+                encoded=float4(radiance,sampleData.valid?1:0);
             }
         }
         uint2 result=EncodeSceneColor(encoded.rgb);

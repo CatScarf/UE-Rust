@@ -666,6 +666,9 @@ impl FSurfaceCorrespondence {
                 | "Lumen.SceneDirectLighting"
                 | "Lumen.SceneIndirectLighting"
                 | "Lumen.SceneFinalLighting"
+                | "Lumen.Radiosity.NumFramesAccumulatedAtlas"
+                | "Lumen.Radiosity.TraceRadianceAtlas"
+                | "Lumen.Radiosity.FilteredTraceRadianceAtlas"
         )
     }
 
@@ -739,18 +742,30 @@ impl FSurfaceCorrespondence {
         name: &str,
         reference: &Surface,
         candidate: &Surface,
-        output: Option<&Path>,
+        comparison: &mut FCardComparison<'_>,
     ) -> Outcome<bool> {
         if self.pairs.is_empty() {
             return Ok(false);
         }
+        let output = comparison.output;
         let mut result = FCardLayerError::new(name, reference, output.is_some());
-        let stride = card_capture_stride(name).unwrap_or(1);
+        let grid = FCardSampleGrid::new(comparison.reference, name, reference)
+            .map_err(|e| format!("Reference {name} mapping: {e}"))?;
+        let other = FCardSampleGrid::new(comparison.candidate, name, candidate)
+            .map_err(|e| format!("Candidate {name} mapping: {e}"))?;
+        if grid != other {
+            eprintln!("{name} incompatible sampling grids, skipping");
+            return Ok(false);
+        }
+        let history = comparison
+            .history
+            .as_ref()
+            .filter(|_| card_capture_stride(name).is_none());
         for &[mut a, mut b] in &self.pairs {
             for page in [&mut a, &mut b] {
-                page.origin = page.origin.map(|v| v / stride);
+                page.origin = grid.rect(page.origin);
             }
-            let [width, height] = a.projection.size.map(|v| v / stride);
+            let [width, height] = grid.rect(a.projection.size);
             for (page, surface) in [(&a, reference), (&b, candidate)] {
                 if page.origin[0] + width > surface.width
                     || page.origin[1] + height > surface.height
@@ -762,14 +777,31 @@ impl FSurfaceCorrespondence {
                 let source = (a.origin[1] + y) * reference.width + a.origin[0];
                 let dest = (b.origin[1] + y) * candidate.width + b.origin[0];
                 for x in 0..width {
+                    let active = |surface: &Surface, index: usize| {
+                        surface.valid_trace.as_ref().is_none_or(|mask| mask[index])
+                    };
+                    let l = active(reference, source + x);
+                    let r = active(candidate, dest + x);
+                    result.coverage[usize::from(l) * 2 + usize::from(r)] += 1;
+                    if !(l && r) {
+                        continue;
+                    }
                     let left = Self::sample(reference, source + x)
                         .map_err(|e| format!("Read reference page {}: {e}", a.index))?;
                     let right = Self::sample(candidate, dest + x)
                         .map_err(|e| format!("Read candidate page {}: {e}", b.index))?;
-                    result.add(source + x, left, right);
+                    let ages = history.map(|atlas| {
+                        atlas.ages(
+                            grid,
+                            [a.origin[0] + x, a.origin[1] + y],
+                            [b.origin[0] + x, b.origin[1] + y],
+                        )
+                    });
+                    result.add(source + x, left, right, ages);
                 }
             }
         }
+        comparison.layers.push(result.summary(name));
         result
             .report(name, reference, output)
             .map_err(|e| format!("Report aligned card samples: {e}"))
@@ -783,12 +815,168 @@ impl FSurfaceCorrespondence {
     }
 }
 
+/// A card projection can cover texels, probe coefficients, rays or eight-texel tiles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FCardSampleGrid {
+    step: usize,
+    lanes: usize,
+}
+
+impl FCardSampleGrid {
+    /// Resolve the physical-to-sample transform separately for each dump.
+    fn new(frame: &Frame, name: &str, surface: &Surface) -> Outcome<Self> {
+        if let Some(step) = card_capture_stride(name) {
+            return Ok(Self { step, lanes: 1 });
+        }
+        let physical = frame
+            .radiosity_extent("Lumen.SceneFinalLighting")
+            .map_err(|e| format!("Read physical extent for {name}: {e}"))?;
+        let extent = [surface.width, surface.height];
+        let grid = match name {
+            "Lumen.Radiosity.NumFramesAccumulatedAtlas" => Self { step: 8, lanes: 1 },
+            "Lumen.Radiosity.TraceRadianceAtlas" | "Lumen.Radiosity.FilteredTraceRadianceAtlas" => {
+                let probes = frame
+                    .radiosity_extent("Lumen.Radiosity.ProbeSHRedAtlas")
+                    .map_err(|e| format!("Read probe grid for {name}: {e}"))?;
+                let step = physical[0] / probes[0];
+                let lanes = extent[0] / probes[0];
+                if !matches!(step, 1 | 2 | 4 | 8)
+                    || !(1..=16).contains(&lanes)
+                    || probes.map(|v| v * step) != physical
+                {
+                    return Err(format!(
+                        "Invalid probe grid {probes:?} for card extent {physical:?}"
+                    ));
+                }
+                Self { step, lanes }
+            }
+            _ => Self { step: 1, lanes: 1 },
+        };
+        if physical.map(|v| v / grid.step * grid.lanes) != extent {
+            return Err(format!(
+                "Card layer {name} has extent {extent:?} incompatible with {physical:?}"
+            ));
+        }
+        Ok(grid)
+    }
+
+    /// Express page rectangles in this layer's coordinates without rescaling samples.
+    fn rect(self, rect: [usize; 2]) -> [usize; 2] {
+        rect.map(|v| v / self.step * self.lanes)
+    }
+
+    /// Recover the tile containing this probe, ray or physical lighting texel.
+    fn tile(self, xy: [usize; 2]) -> [usize; 2] {
+        xy.map(|v| v / self.lanes * self.step / 8)
+    }
+}
+
+/// Persistent age textures are stored at one byte per card tile.
+struct FCardHistory {
+    reference: Surface,
+    candidate: Surface,
+}
+
+impl FCardHistory {
+    /// Load the two independent history surfaces once per comparison.
+    fn open(left: &Frame, right: &Frame) -> Outcome<Option<Self>> {
+        let name = "Lumen.Radiosity.NumFramesAccumulatedAtlas";
+        let Some(reference) = left
+            .surface(name)
+            .map_err(|e| format!("Read reference card age: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let Some(candidate) = right
+            .surface(name)
+            .map_err(|e| format!("Read candidate card age: {e}"))?
+        else {
+            return Ok(None);
+        };
+        for (frame, surface) in [(left, &reference), (right, &candidate)] {
+            FCardSampleGrid::new(frame, name, surface)
+                .map_err(|e| format!("Validate age atlas: {e}"))?;
+            if surface.stride != 1 || surface.bytes.len() != surface.width * surface.height {
+                return Err(format!(
+                    "Expected byte-addressed card ages, found {}",
+                    surface.format
+                ));
+            }
+        }
+        Ok(Some(Self {
+            reference,
+            candidate,
+        }))
+    }
+
+    /// Fetch the age codes for corresponding card tiles in two unrelated allocations.
+    fn ages(&self, grid: FCardSampleGrid, source: [usize; 2], dest: [usize; 2]) -> [u8; 2] {
+        let [x, y] = grid.tile(source);
+        let [u, v] = grid.tile(dest);
+        [
+            self.reference.bytes[y * self.reference.width + x],
+            self.candidate.bytes[v * self.candidate.width + u],
+        ]
+    }
+}
+
+#[derive(Default)]
+struct FCardHistoryError {
+    samples: u64,
+    sum: [[f64; 3]; 2],
+    absolute: [f64; 3],
+    squared: [f64; 3],
+}
+
+impl FCardHistoryError {
+    /// Accumulate only the common valid channels for a pair of history lengths.
+    fn add(&mut self, a: [f32; 4], b: [f32; 4], channels: usize) {
+        self.samples += 1;
+        for channel in 0..channels {
+            let reference = f64::from(a[channel]);
+            let candidate = f64::from(b[channel]);
+            let delta = candidate - reference;
+            self.sum[0][channel] += reference;
+            self.sum[1][channel] += candidate;
+            self.absolute[channel] += delta.abs();
+            self.squared[channel] += delta * delta;
+        }
+    }
+
+    /// Publish means, signed bias and absolute contributions on identical footprints.
+    fn summary(&self, ages: [u8; 2], channels: usize, total: f64) -> Value {
+        let n = self.samples as f64;
+        let [a, b] = self.sum.map(|s| s.map(|v| v / n));
+        let absolute = self.absolute.iter().sum::<f64>();
+        let comparisons = n * channels as f64;
+        let ratio: [Option<f64>; 3] = std::array::from_fn(|i| (a[i] != 0.).then(|| b[i] / a[i]));
+        serde_json::json!({
+            "ReferenceAge":ages[0],"CandidateAge":ages[1],"Samples":self.samples,
+            "Reference":&a[..channels],"Candidate":&b[..channels],
+            "CandidateOverReference":&ratio[..channels],
+            "Bias":(0..channels).map(|i|b[i]-a[i]).collect::<Vec<_>>(),
+            "MAE":absolute/comparisons,"RMSE":(self.squared.iter().sum::<f64>()/comparisons).sqrt(),
+            "AbsoluteErrorShare":absolute/total.max(f64::MIN_POSITIVE)
+        })
+    }
+}
+
+struct FCardComparison<'a> {
+    reference: &'a Frame,
+    candidate: &'a Frame,
+    history: Option<FCardHistory>,
+    output: Option<&'a Path>,
+    layers: Vec<Value>,
+}
+
 struct FCardLayerError {
     channels: usize,
     count: u64,
     exact: u64,
     invalid: u64,
     depth_coverage: Option<[u64; 4]>,
+    coverage: [u64; 4],
+    history: std::collections::BTreeMap<[u8; 2], FCardHistoryError>,
     absolute: [f64; 3],
     signed: [f64; 3],
     square: f64,
@@ -800,7 +988,7 @@ impl FCardLayerError {
     /// Allocate a reference-space preview only when a difference directory was requested.
     fn new(name: &str, surface: &Surface, preview: bool) -> Self {
         let channels = match name {
-            "Lumen.SceneDepth" => 1,
+            "Lumen.SceneDepth" | "Lumen.Radiosity.NumFramesAccumulatedAtlas" => 1,
             "Lumen.SceneNormal" => 2,
             _ => 3,
         };
@@ -809,7 +997,9 @@ impl FCardLayerError {
             count: 0,
             exact: 0,
             invalid: 0,
-            depth_coverage: (channels == 1).then_some([0; 4]),
+            depth_coverage: (name == "Lumen.SceneDepth").then_some([0; 4]),
+            coverage: [0; 4],
+            history: Default::default(),
             absolute: [0.; 3],
             signed: [0.; 3],
             square: 0.,
@@ -819,7 +1009,7 @@ impl FCardLayerError {
     }
 
     /// Count valid depth disagreements separately from errors in the depth values.
-    fn add(&mut self, index: usize, a: [f32; 4], b: [f32; 4]) {
+    fn add(&mut self, index: usize, a: [f32; 4], b: [f32; 4], ages: Option<[u8; 2]>) {
         if a[..self.channels]
             .iter()
             .chain(&b[..self.channels])
@@ -832,6 +1022,12 @@ impl FCardLayerError {
             coverage[usize::from(a[0] < 1.) * 2 + usize::from(b[0] < 1.)] += 1;
         }
         self.count += 1;
+        if let Some(key) = ages {
+            self.history
+                .entry(key)
+                .or_default()
+                .add(a, b, self.channels);
+        }
         self.exact += u64::from(a[..self.channels] == b[..self.channels]);
         for channel in 0..self.channels {
             let delta = f64::from(b[channel]) - f64::from(a[channel]);
@@ -850,6 +1046,37 @@ impl FCardLayerError {
                 }
             }
         }
+    }
+
+    /// Separate resident page overlap from actual dispatch coverage and history.
+    fn summary(&self, name: &str) -> Value {
+        let total = self.absolute.iter().sum::<f64>();
+        let mut equal = 0;
+        let mut equal_error = 0.;
+        let mut groups = Vec::new();
+        for (&ages, stats) in &self.history {
+            if ages[0] == ages[1] {
+                equal += stats.samples;
+                equal_error += stats.absolute.iter().sum::<f64>();
+            }
+            groups.push(stats.summary(ages, self.channels, total));
+        }
+        let [unused, extra, missing, common] = self.coverage;
+        let mean = |error: f64, n: u64| (n > 0).then(|| error / (n as f64 * self.channels as f64));
+        let matching = mean(equal_error, equal);
+        let differing = mean(total - equal_error, self.count - equal);
+        if !groups.is_empty() {
+            eprintln!(
+                "{name} common={common} reference_only={missing} candidate_only={extra} equal_age={equal} equal_MAE={matching:?} unequal_MAE={differing:?}"
+            );
+        }
+        serde_json::json!({
+            "Name":name,"Channels":self.channels,"Samples":self.count,"NonFinite":self.invalid,
+            "Unused":unused,"ReferenceOnly":missing,"CandidateOnly":extra,"Shared":common,
+            "MAE":mean(total,self.count),"RMSE":mean(self.square,self.count).map(f64::sqrt),
+            "EqualAgeSamples":equal,"EqualAgeMAE":matching,
+            "UnequalAgeMAE":(!groups.is_empty()).then_some(differing),"History":groups
+        })
     }
 
     /// Emit errors in stored linear units over the common resident projection set.
@@ -1695,8 +1922,10 @@ impl Frame {
             }
             view.valid_trace = Some(valid);
         }
-        if name == "Lumen.Radiosity.FilteredTraceRadianceAtlas"
-            && let Some(view) = field.as_mut()
+        if matches!(
+            name,
+            "Lumen.Radiosity.FilteredTraceRadianceAtlas" | "Lumen.Radiosity.TraceRadianceAtlas"
+        ) && let Some(view) = field.as_mut()
         {
             let mask = self
                 .radiosity_mask([view.width, view.height])
@@ -2401,6 +2630,21 @@ fn measure(
         "{name} linear_mean={reference:.7?} -> {candidate:.7?} peak={:.7} at {},{} exact_rgb={exact_pixels}/{count}",
         peak.0, peak.1, peak.2
     );
+    if matches!(
+        name,
+        "SceneColor"
+            | "SceneColorBeforeFog"
+            | "Tonemap"
+            | "ReflectionSpatial"
+            | "RadianceCacheSource"
+            | "TemporalDiffuseIndirect"
+    ) {
+        let ratios: [Option<f64>; 3] =
+            std::array::from_fn(|i| (reference[i] != 0.).then(|| candidate[i] / reference[i]));
+        let formatted =
+            ratios.map(|value| value.map_or_else(|| "undefined".to_owned(), |v| format!("{v:.6}")));
+        eprintln!("{name} candidate/reference RGB=[{}]", formatted.join(", "));
+    }
     if let (Some(root), Some(preview)) = (output, errors) {
         if !name
             .bytes()
@@ -2480,6 +2724,14 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         }
         _ => (args, None),
     };
+    let (args, mut viewport) = match args {
+        [inputs @ .., flag, rect] if flag == "--viewport" && inputs.len() >= 2 => {
+            let crop = regions::Viewport::parse(rect)
+                .map_err(|e| format!("Parse comparison viewport: {e}"))?;
+            (inputs, Some(crop))
+        }
+        _ => (args, None),
+    };
     eprintln!(
         "View pre-exposure {:?} -> {:?} (stored radiance)",
         left.pre_exposure, right.pre_exposure
@@ -2517,6 +2769,19 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .map_err(|e| format!("Match surface cache projections: {e}"))?
     } else {
         None
+    };
+    let history = if cards.is_some() {
+        FCardHistory::open(&left, &right)
+            .map_err(|e| format!("Read surface cache histories: {e}"))?
+    } else {
+        None
+    };
+    let mut comparison = FCardComparison {
+        reference: &left,
+        candidate: &right,
+        history,
+        output,
+        layers: Vec::new(),
     };
     let captures = cards
         .as_ref()
@@ -2593,7 +2858,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             && card_capture_stride(name).is_some()
         {
             if layout
-                .compare_layer(name, &a, &b, output)
+                .compare_layer(name, &a, &b, &mut comparison)
                 .map_err(|e| format!("Compare captured {name}: {e}"))?
             {
                 compared += 1;
@@ -2604,7 +2869,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             && FSurfaceCorrespondence::is_layer(name)
         {
             if layout
-                .compare_layer(name, &a, &b, output)
+                .compare_layer(name, &a, &b, &mut comparison)
                 .map_err(|e| format!("Compare aligned {name}: {e}"))?
             {
                 compared += 1;
@@ -2687,6 +2952,16 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             nanite::compare(&left, &a, &b, report.ids.as_ref(), dir)
                 .map_err(|e| format!("Compare Nanite depth: {e}"))?;
         }
+        if name == "SlateOutputTexture"
+            && let Some(crop) = viewport.take()
+        {
+            let result = crop
+                .compare(&a, &b)
+                .map_err(|e| format!("Compare viewport: {e}"))?;
+            if let Some(report) = attribution.as_mut() {
+                report.viewport = Some(result);
+            }
+        }
         measure(name, &a, &b, output, attribution.as_mut())
             .map_err(|e| format!("Compare {name}: {e}"))?;
         if let (Some(dir), "ScreenProbeRadianceSHAmbient") = (output, name) {
@@ -2705,10 +2980,14 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         rays.save(dir)
             .map_err(|e| format!("Report radiance cache visibility: {e}"))?;
     }
+    if viewport.is_some() {
+        return Err("Viewport requires SlateOutputTexture in both frames".into());
+    }
     if compared == 0 {
         return Err("No comparable GPU resource versions".into());
     }
-    if let (Some(path), Some(report)) = (output, attribution) {
+    if let (Some(path), Some(mut report)) = (output, attribution) {
+        report.card_layers = comparison.layers;
         report
             .save(path)
             .map_err(|e| format!("Publish comparison: {e}"))?;

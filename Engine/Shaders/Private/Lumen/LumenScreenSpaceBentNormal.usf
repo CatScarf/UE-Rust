@@ -70,7 +70,7 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
     float3 n=mul(basis,normal);
     float3 axis=view/min(-1e-6,view.z);
     float2 source=pixel-ViewMin;
-    float2 random=ScreenNoiseVector(uint2(source*PrimaryExtent/ViewExtent),(uint)PreviousForward.w);
+    float2 random=ScreenNoiseVector(uint2(source*PrimaryExtent/ViewExtent),LumenViewFrameIndex());
     float total=0;
     float weight=0;
     float3 accumulated=0;

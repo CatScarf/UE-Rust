@@ -7,7 +7,7 @@
 // Round radiance in the pre-exposed R11G11B10 target before returning to scene units.
 uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale,bool filtered)
 {
-    uint frame=(uint)PreviousForward.w&7u;
+    uint frame=LumenViewFrameIndex()&7u;
     uint2 xy=uint2(slot%128,slot/128)*CacheSide+texel;
     float3 color=max(value,0.)*(1./16.);
     float3 precision=float3(1./64.,1./64.,1./32.);

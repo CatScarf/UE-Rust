@@ -25,7 +25,7 @@ FHistoryClassification ClassifyHistoryReceiver(uint2 pixel,float3 position,float
     result.visible=all(samplePixel>=0) && all(samplePixel<=float2(PrimaryExtent));
     result.coordinate=EncodeHistoryPosition(samplePixel-0.5);
     float facing=saturate(dot(normal,-normalize(GatherAxis(pixel))));
-    float jitter=ScreenNoiseScalar(pixel,uint(PreviousForward.w));
+    float jitter=ScreenNoiseScalar(pixel,LumenViewFrameIndex());
     float distanceFraction=HistoryDistanceThreshold[(flags>>1)&1];
     result.threshold=result.depth*distanceFraction*(0.5+jitter)/lerp(0.1,1.,facing);
     return result;

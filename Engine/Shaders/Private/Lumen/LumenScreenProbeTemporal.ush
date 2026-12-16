@@ -7,6 +7,18 @@ cbuffer ScreenProbeHistory : register(b5)
     float4 PreviousForward;
 };
 
+// Keep sampling time independent of projection validity across cuts and cache resets.
+uint LumenViewFrameIndex()
+{
+    return asuint(PreviousForward.w);
+}
+
+// An absent projection has no focal length, even on a later view-state frame.
+bool HasPreviousProjection()
+{
+    return PreviousEye.w>0;
+}
+
 #if UE_EXTERNAL_BRDF
 // Return the previous view's clip coordinates for an opaque point on the current screen.
 float3 ScreenHistoryPosition(float2 ndc,float2 uv,float deviceDepth)
@@ -64,9 +76,9 @@ float ScreenHitCoverage(float2 uv)
 float ScreenHitNoise(uint2 pixel)
 {
 #if UE_EXTERNAL_BRDF
-    return InterleavedGradientNoise(pixel+0.5,(uint)PreviousForward.w&7);
+    return InterleavedGradientNoise(pixel+0.5,LumenViewFrameIndex()&7);
 #else
-    float2 p=pixel+0.5+((uint)PreviousForward.w&7)*0.695*float2(47,17);
+    float2 p=pixel+0.5+(LumenViewFrameIndex()&7)*0.695*float2(47,17);
     return frac(52.9829189*frac(dot(float2(0.06711056,0.00583715),p)));
 #endif
 }
@@ -75,7 +87,7 @@ float ScreenHitNoise(uint2 pixel)
 bool ReadScreenHitAtDepth(uint2 tracePixel,float2 hitPixel,float hitDepth,float thickness,out float3 radiance)
 {
     radiance=0;
-    if(DeferredPassMode==0 || PreviousForward.w<=0)return false;
+    if(DeferredPassMode==0 || !HasPreviousProjection())return false;
     float2 center=float2(Scene[1].w,Scene[2].w);
     float2 delta=(hitPixel+ViewMin-center)*Scene[5].zw;
     float3 axis=Scene[3].xyz+Scene[1].xyz*delta.x-Scene[2].xyz*delta.y;
@@ -125,14 +137,14 @@ uint2 ProbeTileJitter(uint frame)
 bool PreviousProbeGrid(out float2 grid)
 {
     grid=0;
-    if(PreviousForward.w<=0 || ReceiverId==0)return false;
+    if(!HasPreviousProjection() || ReceiverId==0)return false;
     float3 delta=ProbePosition-PreviousEye.xyz;
     float depth=dot(delta,PreviousForward.xyz);
     if(depth<=0)return false;
     float2 offset=float2(dot(delta,PreviousRight.xyz),-dot(delta,PreviousUp.xyz));
     float2 pixel=float2(PreviousRight.w,PreviousUp.w)+offset*(PreviousEye.w*float2(1,Scene[5].y/Scene[5].x)/depth);
     if(any(pixel<0)||any(pixel>=float2(ViewExtent)))return false;
-    float2 offsetPixels=ProbeTileJitter((uint)PreviousForward.w-1u)+0.5;
+    float2 offsetPixels=ProbeTileJitter(LumenViewFrameIndex()-1u)+0.5;
     grid=(pixel*PrimaryExtent/ViewExtent-offsetPixels)/ProbeSpacing;
     return true;
 }
@@ -157,9 +169,9 @@ void ReprojectScreenProbe(uint2 size)
         float relative=dot(position-ProbePosition,ProbeNormal)/depth;
         if(exp2(-10000*relative*relative)<=0.1)continue;
         HistoryNeighbors[j]=probe;
-        // The view phase wraps every 64 updates. Convergence can outlive an individual sample.
+        // The probe age occupies six bits even when the view frame index wraps.
         uint phase=PreviousProbeAtlas[index+4].y;
-        OldestSampleAge=max(OldestSampleAge,((uint)PreviousForward.w-phase)&63u);
+        OldestSampleAge=max(OldestSampleAge,(LumenViewFrameIndex()-phase)&63u);
         uint frames=PreviousProbeAtlas[index+6].x&15;
         StableFrames=max(StableFrames,min(10u,frames+1));
     }
@@ -206,7 +218,7 @@ void SavePrimitiveCenters(uint2 size,uint probe,uint lane,uint primitives)
 // Use the displacement of a rigid primitive, independent of view motion and probe jitter.
 float ProbePrimitiveSpeed(uint2 size,uint first,uint primitive)
 {
-    if(primitive==0 || PreviousForward.w<=0)return 0;
+    if(primitive==0 || !HasPreviousProjection())return 0;
     uint base=PreviousCenterBase(size)+2*(primitive-1);
     if(primitive>(IntegrateProbes>>9))return 0;
     uint2 tail=PreviousProbeAtlas[base+1];
@@ -228,7 +240,7 @@ void MeasureProbeMotion(uint2 size,uint first,uint hitPrimitive)
 void SaveProbeHistory(uint index,uint adaptiveRange)
 {
     SceneOutput[index+3]=uint2(asuint(ProbeRoughness),ReceiverId);
-    SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),(uint)PreviousForward.w);
+    SceneOutput[index+4]=uint2(min((uint)Scene[4].x,IntegrateProbes>>9),LumenViewFrameIndex());
     SceneOutput[index+5]=uint2((adaptiveRange<<4)|(HistoryNeighbors[0]!=InvalidHistoryProbe?1u:0u)
         |(HistoryNeighbors[1]!=InvalidHistoryProbe?2u:0u)
         |(HistoryNeighbors[2]!=InvalidHistoryProbe?4u:0u)

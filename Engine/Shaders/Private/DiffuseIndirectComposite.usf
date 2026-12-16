@@ -20,13 +20,16 @@ float3 CompositeLumenSpecular(uint2 coord,uint2 encoded,float3 rough)
     float2 offset=(ViewMin+coord+0.5-float2(Scene[1].w,Scene[2].w))*Scene[5].zw;
     float3 view=-normalize(Scene[3].xyz+offset.x*Scene[1].xyz-offset.y*Scene[2].xyz);
     float3 normal=normalize(normalId.xyz*2-1);
-    float3 parameters=GBufferB.Load(at).xyz;
+    float4 material=GBufferB.Load(at);
+    float3 parameters=material.xyz;
+    uint shadingModel=uint(round(material.w*255))&15u;
+    bool backfaceDiffuse=shadingModel==6u;
     float3 baseColor=GBufferC.Load(at).xyz;
     float3 f0=MaterialF0(baseColor,parameters.x,parameters.y);
-    float noV=saturate(abs(dot(normal,view)));
+    float noV=saturate(dot(normal,view));
     float3 throughput=EnvBRDF(f0,parameters.z,noV);
     float3 traced=(encoded.y>>16)!=0?UnpackReflectionRay(encoded).rgb:0;
-    float3 incident=MixSpecularAndRoughReflections(parameters.z,false,float4(traced,1),rough);
+    float3 incident=MixSpecularAndRoughReflections(parameters.z,backfaceDiffuse,float4(traced,1),rough);
     return incident*throughput;
 }
 #endif

@@ -196,13 +196,15 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                         && state.probe_filter == frame.probe_filter
                         && state.probe_budget == frame.radiance_probe_budget))
         });
-        self.probe_history = frame.probe_history.filter(|_| {
+        let previous_projection = frame.probe_history.filter(|_| {
             deferred
                 && frame.screen_probes
                 && previous.as_ref().is_some_and(|state| {
                     state.deferred && state.probes && Some(state.rect) == frame.primary_view
                 })
         });
+        self.probe_history =
+            previous_projection.filter(|history| !history.propagate_global_lighting_change);
         let reuse = !std::mem::take(&mut self.temporal_update)
             && self.dump_path.is_none()
             && previous.as_ref().is_some_and(|state| {
@@ -293,8 +295,9 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     .install(resource, resolved, [history()?, history()?], bytes);
             }
             self.reflections.reproject(
-                self.probe_history
+                previous_projection
                     .filter(|_| previous.is_some_and(|s| s.reflections == frame.reflections)),
+                self.view_frame_index,
             );
             if (frame.screen_probes || self.reflections.active()) && deferred {
                 let size = hzb::FHierarchicalZBuffer::storage([x, y])
@@ -409,11 +412,6 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 .ok_or("Missing completed probe atlas")?;
             // Reproject the final filtered directions, leaving raw traces available for capture.
             atlases.swap(1, 2);
-            self.probe_phase = if self.probe_history.is_some() {
-                (self.probe_phase + 1) % 64
-            } else {
-                0
-            };
         }
         if !reuse && deferred {
             self.fog.complete();
@@ -657,9 +655,8 @@ impl FD3D12DynamicRHI {
                 let mut screen_history = None;
                 let mut lighting = None;
                 let mut rows = self.probe_history.map_or([[0.; 4]; 4], |h| h.rows);
-                if self.probe_history.is_some() {
-                    rows[3][3] = (self.probe_phase + 1) as f32;
-                }
+                // Preserve all index bits independently of the optional previous projection.
+                rows[3][3] = f32::from_bits(self.view_frame_index);
                 let sky_view = self
                     .sky_view_pipeline
                     .as_ref()
@@ -818,7 +815,9 @@ impl FD3D12DynamicRHI {
                                         let capture_pipeline =
                                             self.sky_view_pipeline.as_ref().filter(|_| {
                                                 self.atmosphere_luts[0].is_some()
-                                                    && (self.probe_history.is_none()
+                                                    && (self
+                                                        .probe_history
+                                                        .is_none_or(|h| h.recapture_sky)
                                                         || dump.active())
                                             });
                                         if let Some(pipeline) = capture_pipeline {
@@ -848,7 +847,9 @@ impl FD3D12DynamicRHI {
                                                         })
                                                         .filter(|&distance| distance > 0.)
                                                         .unwrap_or(20000.),
-                                                    capture_sky: self.probe_history.is_none(),
+                                                    capture_sky: self
+                                                        .probe_history
+                                                        .is_none_or(|h| h.recapture_sky),
                                                     parameters: frame
                                                         .map(|f| f.radiance_cache)
                                                         .unwrap_or_default(),

@@ -112,7 +112,7 @@ float3 DiffuseDirection(uint probe,uint lane,uint bounce,float3 normal)
 {
     uint seed=probe*747796405u+2891336453u+bounce*277803737u;
     #ifdef DEFERRED_SCREEN_PROBES
-    seed+=((uint)PreviousForward.w/4u)*2246822519u;
+    seed+=(LumenViewFrameIndex()/4u)*2246822519u;
 #endif
     uint permutation=((seed>>((seed>>28u)+4u))^seed)*277803737u;
     uint2 rotation=uint2(seed,(permutation>>22u)^permutation);
@@ -321,7 +321,7 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
     float3x3 frame=GetTangentBasis(normal);
     float3 localView=mul(frame,view);
     float2 alpha=Pow2(max(roughness,0.2)).xx;
-    uint2 random=Rand3DPCG16(int3(pixel,(uint)PreviousForward.w&7)).xy;
+    uint2 random=Rand3DPCG16(int3(pixel,LumenViewFrameIndex()&7)).xy;
     float preExposure=LightingPreExposure();
     float3 total=0;
     const float3 luma=float3(0.2126,0.7152,0.0722);

@@ -1132,7 +1132,7 @@ fn reflection_temporal(bytes: &[u8], output: &mut Vec<u8>) -> Result<(), String>
         ("VelocityTexture[Coord.SvPosition]", "float4(0,0,0,0)"),
         (
             "if (bSpecularLightingValid)",
-            "if (bSpecularLightingValid && PreviousForward.w>0 && (ReflectionTraceFlags&1024u)!=0)",
+            "if (bSpecularLightingValid && HasPreviousProjection() && (ReflectionTraceFlags&1024u)!=0)",
         ),
         ("GetScreenTileJitter(", "ReflectionTileJitter("),
     ] {
@@ -1311,7 +1311,7 @@ pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, Strin
             "ReflectionHistoryNormalThreshold()",
         ),
         ("GetHistoryScreenPosition(", "ScreenHistoryPosition("),
-        ("View.StateFrameIndexMod8", "((uint)PreviousForward.w&7u)"),
+        ("View.StateFrameIndexMod8", "(LumenViewFrameIndex()&7u)"),
         ("PrevScreenPositionScaleBiasForDepth.xy", "float2(0.5,-0.5)"),
         ("PrevScreenPositionScaleBiasForDepth.zw", "float2(0.5,0.5)"),
         (

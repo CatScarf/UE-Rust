@@ -972,6 +972,8 @@ impl FRHIReflectionTraceLayout {
 #[derive(Clone, Copy, Debug)]
 pub struct FRHIProbeHistory {
     pub rows: [[f32; 4]; 4],
+    pub propagate_global_lighting_change: bool,
+    pub recapture_sky: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

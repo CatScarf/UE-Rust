@@ -702,9 +702,22 @@ impl FSceneRenderer {
         let view_end = data.bytes().len();
         let view_bytes =
             usize::from(atmosphere.is_some()) * FSkyAtmosphereSceneProxy::VIEW_ROWS * 16;
-        state
-            .probes
-            .begin(&data.bytes()[sky_begin..view_end - view_bytes]);
+        let global_lighting = lumen_scene_rendering::FLumenGlobalLightingState {
+            directional_light_color: lights
+                .iter()
+                .find(|light| {
+                    light.visible
+                        && light.affects_world
+                        && light.intensity > 0.
+                        && light.indirect_lighting_intensity > 0.
+                })
+                .map(|light| light.irradiance()),
+            sky_light_color: sky_light.map(|(light, _)| light.radiance(1., [1.; 3])),
+        };
+        state.probes.begin(
+            global_lighting,
+            &data.bytes()[sky_begin..view_end - view_bytes],
+        );
         if let Some((layer, z)) = fog {
             fog_rendering::FFogView {
                 component: layer,
@@ -733,7 +746,7 @@ impl FSceneRenderer {
                 data.push(rgb, channel);
             }
         }
-        state.probes.append(&data.bytes()[view_end..]);
+        state.probes.append_sky(&data.bytes()[view_end..]);
         for [r, g, b, a] in film {
             data.push([r, g, b], a);
         }
@@ -758,7 +771,7 @@ impl FSceneRenderer {
             ],
             local.len() as f32,
         );
-        let lights_begin = data.bytes().len();
+
         let mut directional = cascades.iter().enumerate().peekable();
         for (index, light) in lights.iter().enumerate() {
             let address = directional
@@ -818,7 +831,7 @@ impl FSceneRenderer {
         if let Some(gather) = card_lights {
             gather.gather_local(local);
         }
-        state.probes.append(&data.bytes()[lights_begin..]);
+
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none() {
             for &(_, _, batch) in &draws {
@@ -882,7 +895,7 @@ impl FSceneRenderer {
         }
         bins.upload(data);
         light_masks.upload(data);
-        let projection_begin = data.bytes().len();
+
         for shadow in local_faces {
             let [x, y, resolution] = shadow.rect;
             data.push(shadow.axes[0], shadow.scale);
@@ -892,7 +905,7 @@ impl FSceneRenderer {
             let [bias, slope, sharpen, fade] = local[shadow.light].filter(resolution, shadow.near);
             data.push([bias, slope, sharpen], fade);
         }
-        state.probes.append(&data.bytes()[projection_begin..]);
+
         for face in cascades {
             let split = face.cascade.ok_or("Missing cascade split")?;
             let [x, y, size] = face.rect;
@@ -902,19 +915,7 @@ impl FSceneRenderer {
             data.push([x as f32, y as f32, split.split_near], split.count as f32);
             data.push([split.bias, split.slope, split.sharpen], split.amount);
             data.push([split.fade_start, split.split_far, 0.], 0.);
-            // The depth span varies with camera position. Compare the unprojected bias instead.
-            let light = &lights[face.light];
-            for value in [
-                light.shadow_bias,
-                light.shadow_slope_bias,
-                light.shadow_cascade_bias_distribution,
-                light.shadow_sharpen,
-                light.shadow_amount,
-                split.fade_start,
-                split.split_far,
-            ] {
-                state.probes.append(&value.to_ne_bytes());
-            }
+
             data.push(face.origin, 0.);
         }
         ray_scene.upload(data);
@@ -959,7 +960,7 @@ impl FSceneRenderer {
             pool.upload_code(data, program, &layout, clock)
                 .map_err(|e| format!("Program at {start}: {e}"))?;
         }
-        state.probes.append(&data.bytes()[code_begin..]);
+        state.probes.materials(&data.bytes()[code_begin..]);
         layout
             .parameters(data)
             .map_err(|e| format!("View constants: {e}"))?;

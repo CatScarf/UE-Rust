@@ -3,9 +3,9 @@ void PrepareRadianceCache(uint cell)
 {
     if(cell==0)
     {
-        bool reuse=PreviousForward.w>0;
+        bool reuse=HasPreviousProjection();
         uint count=reuse?min(SceneOutput[0].y,CacheSlots):0;
-        uint frame=reuse?SceneOutput[1].x+1:1;
+        uint frame=LumenViewFrameIndex();
         SceneOutput[0]=uint2(asuint(LightingPreExposure()),count);
         SceneOutput[1]=uint2(frame,0);
         SceneOutput[ProbeTraceAllocator]=0;
@@ -141,7 +141,7 @@ void BuildPriorityHistogram(uint slot)
 // A newly allocated atlas has no lighting history to amortize across frames.
 uint CacheTraceBudget()
 {
-    return (PreviousForward.w>0?(IntegrateProbes>>20):CacheSlots)*4;
+    return (HasPreviousProjection()?(IntegrateProbes>>20):CacheSlots)*4;
 }
 
 // Find the last priority tier that fits the per-view budget.

@@ -20,7 +20,7 @@ const USAGE: &str = "Release is the default for builds, launches, tests and veri
 cargo ubt test [--unit|--integration|--visual [PROJECT]]\ncargo ubt test --performance [PROJECT [REFERENCE_GPU_MS]]
 cargo ubt verify
 cargo ubt launch editor|runtime [--debug|--release] [-- ARGS...]
-cargo ubt dump-diff LEFT_DIR RIGHT_DIR [RESOURCE] [--output DIRECTORY]
+cargo ubt dump-diff LEFT_DIR RIGHT_DIR [RESOURCE] [--viewport X,Y,WIDTH,HEIGHT] [--output DIRECTORY]
 cargo ubt visual-diff REFERENCE.png ACTUAL.png [DIFF.png] [--regions NAME:X0,Y0,X1,Y1 ...]
 cargo ubt inspect PROJECT.uproject --play-input KEY VALUE [KEY VALUE ...]
 cargo ubt inspect PROJECT.uproject --keys CONTEXT KEY VALUE [KEY VALUE ...]
@@ -131,7 +131,20 @@ impl Mode {
             ] => Ok(Self::Inspect(args[1..].to_vec())),
             ["verify"] => Ok(Self::Verify),
             ["fmt"] => Ok(Self::Format),
-            ["dump-diff", _, _]
+            ["dump-diff", _, _, "--viewport", _]
+            | ["dump-diff", _, _, "SlateOutputTexture", "--viewport", _]
+            | ["dump-diff", _, _, "--viewport", _, "--output", _]
+            | [
+                "dump-diff",
+                _,
+                _,
+                "SlateOutputTexture",
+                "--viewport",
+                _,
+                "--output",
+                _,
+            ]
+            | ["dump-diff", _, _]
             | ["dump-diff", _, _, _]
             | ["dump-diff", _, _, "--output", _]
             | ["dump-diff", _, _, _, "--output", _] => Ok(Self::DumpDiff(args[1..].to_vec())),

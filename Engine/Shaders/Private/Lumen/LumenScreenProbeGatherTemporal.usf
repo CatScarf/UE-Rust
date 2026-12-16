@@ -151,6 +151,42 @@ float3 GatherAxis(uint2 coord)
     return Scene[3].xyz+xy.x*Scene[1].xyz+xy.y*Scene[2].xyz;
 }
 
+// Convert from the pre-exposed UAV format back to the scene-linear history representation.
+float3 GatherTargetValue(float3 exposed,float exposure)
+{
+#if UE_EXTERNAL_BRDF
+    return UnpackR11G11B10F(PackR11G11B10F(max(exposed,0)))/exposure;
+#else
+    return f16tof32(f32tof16(max(exposed,0)))/exposure;
+#endif
+}
+
+// Match the shared stochastic rounding of the diffuse and rough specular output planes.
+void QuantizeGatherLighting(inout FGatherLighting value,uint2 pixel,uint phase)
+{
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    float exposure=LightingPreExposure();
+    float noise=ScreenNoiseScalar(pixel,phase);
+    float3 diffuse=QuantizeForFloatRenderTarget(max(value.diffuse,0)*exposure,noise);
+    float3 specular=QuantizeForFloatRenderTarget(max(value.specular,0)*exposure,noise);
+    value.diffuse=GatherTargetValue(diffuse,exposure);
+    value.specular=GatherTargetValue(specular,exposure);
+#endif
+}
+
+// History repair uses independent random streams for the filtered outputs.
+void QuantizeRepairedGather(inout FGatherLighting value,uint2 pixel,uint phase)
+{
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    float exposure=LightingPreExposure();
+    int3 seed=int3(pixel,phase*2);
+    float3 diffuse=QuantizeForFloatRenderTarget(value.diffuse*exposure,seed);
+    float3 specular=QuantizeForFloatRenderTarget(value.specular*exposure,seed+int3(0,0,1));
+    value.diffuse=GatherTargetValue(diffuse,exposure);
+    value.specular=GatherTargetValue(specular,exposure);
+#endif
+}
+
 // Integrate one receiver and recover its changing-ray fraction from the trace headers.
 FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
 {
@@ -174,6 +210,7 @@ FGatherLighting IntegrateGatherLighting(uint2 coord,out float3 position)
     uint width=ProbeDirectionWidth();
     uint4 base=ProbeRadianceBase(grid,0,width)+ids*width*width;
     value.specular=IntegrateRoughSpecular(base,weights,value.diffuse,value.normal,-normalize(axis),material.z,coord);
+    QuantizeGatherLighting(value,coord,LumenViewFrameIndex()&7u);
     float changing=0;
     [unroll]for(uint i=0;i<4;i++)
         changing+=weights[i]*(SceneInput[ids[i]*ProbeHeaderSize+6].x>>4);
@@ -239,7 +276,7 @@ void ClampGatherHistory(uint tile,inout float3 diffuse,inout float3 specular)
 // Map a static receiver into the previous view and reject disoccluded bilinear taps.
 void ReprojectGatherLighting(uint2 pixel,float3 position,uint tile,inout FGatherLighting current)
 {
-    if(PreviousForward.w<=0 || current.depth<=0 || (IntegrateProbes&8192u)==0)return;
+    if(!HasPreviousProjection() || current.depth<=0 || (IntegrateProbes&8192u)==0)return;
     FHistoryClassification receiver=ClassifyHistoryReceiver(pixel,position,current.normal,current.shading);
     current.historyPosition=receiver.coordinate;
     if(!receiver.visible)return;
@@ -305,5 +342,6 @@ void ScreenProbeTemporalReprojectionCS(uint3 id:SV_DispatchThreadID,uint3 group:
     }
     current.bent=ShortRangeAOTile[tile];
     ReprojectGatherLighting(id.xy,position,tile,current);
+    QuantizeGatherLighting(current,id.xy,LumenViewFrameIndex());
     StoreGatherLighting(id.y*PrimaryExtent.x+id.x,current);
 }

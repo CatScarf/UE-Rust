@@ -135,7 +135,7 @@ pub struct FD3D12DynamicRHI {
     probes: Option<([ID3D12Resource; 3], usize)>,
     probe_history: Option<rhi::FRHIProbeHistory>,
     view_frame_index: u32,
-    probe_phase: u32,
+
     temporal_update: bool,
     probe_resolution: rhi::ERHIProbeResolution,
     primary: Option<(ID3D12Resource, usize)>,
@@ -391,7 +391,7 @@ impl FD3D12DynamicRHI {
             probes: None,
             probe_history: None,
             view_frame_index: 0,
-            probe_phase: 0,
+
             temporal_update: false,
             probe_resolution: Default::default(),
             primary: None,

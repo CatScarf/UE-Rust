@@ -228,7 +228,7 @@ pub(super) struct FReflectionPass {
     history: Option<[ID3D12Resource; 2]>,
     previous: [[f32; 4]; 4],
     use_screen_history: bool,
-    phase: u32,
+    history_ready: bool,
     traces: Option<ID3D12Resource>,
     linear: Option<(ID3D12Resource, usize)>,
     parameters: Option<FRHIReflectionParameters>,
@@ -263,7 +263,7 @@ impl FReflectionPass {
             history: None,
             previous: [[0.; 4]; 4],
             use_screen_history: false,
-            phase: 0,
+            history_ready: false,
             traces: None,
             linear: None,
             parameters: None,
@@ -479,20 +479,24 @@ impl FReflectionPass {
     ) {
         self.resolved = Some(resolved);
         self.history = Some(history);
-        self.phase = 0;
+        self.history_ready = false;
         self.linear = Some((buffer, bytes));
     }
 
     /// Reject history after camera cuts, scene edits, method switches and resolution changes.
-    pub(super) fn reproject(&mut self, projection: Option<rhi::FRHIProbeHistory>) {
+    pub(super) fn reproject(
+        &mut self,
+        projection: Option<rhi::FRHIProbeHistory>,
+        frame_index: u32,
+    ) {
         self.previous = [[0.; 4]; 4];
         if let Some(frame) = projection
             && self.parameters.is_some_and(|p| p.world_trace_distance > 0.)
-            && self.phase > 0
+            && self.history_ready
         {
             self.previous = frame.rows;
-            self.previous[3][3] = self.phase as f32;
         }
+        self.previous[3][3] = f32::from_bits(frame_index);
     }
 
     /// Select the pre-exposure buffer when the trace samples the previous opaque frame.
@@ -502,14 +506,14 @@ impl FReflectionPass {
 
     /// Report whether this dispatch was allowed to reproject earlier samples.
     pub(super) fn history_valid(&self) -> bool {
-        self.previous[3][3] > 0.
+        self.previous[0][3] > 0.
     }
 
     /// Promote only a successfully submitted history surface.
     pub(super) fn complete(&mut self) {
         if let Some(pair) = &mut self.history {
             pair.swap(0, 1);
-            self.phase = (self.previous[3][3] as u32) % 1024 + 1;
+            self.history_ready = true;
         }
     }
 

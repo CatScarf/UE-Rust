@@ -1333,7 +1333,12 @@ pub fn lumen_reflection_denoiser(
 }
 
 /// Link the mounted Lumen hit test to view-relative depth and packed scene history.
-pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, String> {
+pub fn lumen_screen_tracing(
+    screen: &[u8],
+    ssrt: &[u8],
+    common: &[u8],
+    hardware: &[u8],
+) -> Result<Vec<u8>, String> {
     let tracing = FShaderDefinitions::parse(screen)
         .map_err(|e| format!("Index Lumen screen tracing: {e}"))?;
     let shared = FShaderDefinitions::parse(ssrt)
@@ -1429,7 +1434,157 @@ pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, Strin
         bind_shader_operand(&mut source, from, to)
             .map_err(|e| format!("Bind Lumen scene history: {e}"))?;
     }
-    Ok(source.into_bytes())
+    let mut output = source.into_bytes();
+    let distant = tracing
+        .definition("DistantScreenTrace", None)
+        .map_err(|e| format!("Find far screen trace: {e}"))?;
+    output.extend_from_slice(
+        &distant_screen_kernel(common, ssrt, distant, hardware)
+            .map_err(|e| format!("Link distant reflections: {e}"))?,
+    );
+    Ok(output)
+}
+
+/// Assemble the perspective SSRT path and the miss continuation from mounted shader sources.
+fn distant_screen_kernel(
+    common: &[u8],
+    ssrt: &[u8],
+    trace: &[u8],
+    hardware: &[u8],
+) -> Result<Vec<u8>, String> {
+    let ssrt = std::str::from_utf8(ssrt).map_err(|e| format!("Decode SSRT source: {e}"))?;
+    let hardware =
+        std::str::from_utf8(hardware).map_err(|e| format!("Decode reflection rays: {e}"))?;
+    let definitions =
+        FShaderDefinitions::parse(common).map_err(|e| format!("Index projection helpers: {e}"))?;
+    let sphere = definitions
+        .definition("RayIntersectSphere", Some(&["float3", "float3", "float4"]))
+        .map_err(|e| format!("Link sphere intersection: {e}"))?;
+    let mut out = b"\n#if UE_INLINE_RAY_TRACING\n".to_vec();
+    out.extend_from_slice(sphere);
+    out.push(b'\n');
+    for (start, end) in [
+        ("#define SSRT_SAMPLE_BATCH_SIZE", "#include"),
+        (
+            "float GetStepScreenFactorToClipAtScreenEdge(",
+            "float4 ApplyProjMatrix(",
+        ),
+        ("struct FSSRTTileInfos", "bool RayCast("),
+    ] {
+        group(&mut out, ssrt, start, end).map_err(|e| format!("Link screen ray block: {e}"))?;
+    }
+    out.extend_from_slice(trace);
+    out.extend_from_slice(br#"
+// Continue a missed world ray in translated coordinates beyond the culling sphere.
+bool ReflectionDistantScreenTrace(float3 translatedOrigin,float3 direction,uint2 traceCoord,inout float3 lighting)
+{
+    bool distantHit=false;
+    bool bNeedsFog=true;
+    float2 factor=ViewExtent/(2.0*HierarchyBase());
+    float4 HZBUvFactorAndInvFactor=float4(factor,rcp(factor));
+"#);
+    let start = hardware
+        .find("#if DISTANT_SCREEN_TRACES")
+        .ok_or("Missing hardware distant reflection branch")?;
+    group(
+        &mut out,
+        &hardware[start..],
+        "#if DISTANT_SCREEN_TRACES",
+        "#if DIM_RADIANCE_CACHE",
+    )
+    .map_err(|e| format!("Link distant ray interval: {e}"))?;
+    out.extend_from_slice(b"\nreturn distantHit;\n}\n#endif\n");
+    let mut code = String::from_utf8(out).map_err(|e| format!("Read SSRT kernel: {e}"))?;
+    bind_distant_screen_ray(&mut code).map_err(|e| format!("Bind distant ray view: {e}"))?;
+    Ok(code.into_bytes())
+}
+
+/// Map the mounted ray caster to the reverse-Z pyramid and the linear scene history.
+fn bind_distant_screen_ray(code: &mut String) -> Result<(), String> {
+    for (token, value) in [
+        ("#if DISTANT_SCREEN_TRACES", "#if 1"),
+        ("RayIntersectSphere(", "ReflectionIntersectSphere("),
+        ("View.TranslatedWorldCameraOrigin", "float3(0,0,0)"),
+        (
+            "View.TranslatedWorldToView",
+            "ScreenTranslatedWorldToView()",
+        ),
+        (
+            "View.TranslatedWorldToClip",
+            "ScreenTranslatedWorldToClip()",
+        ),
+        (
+            "mul(float4(0, 0, RayEndWorldDistance, 0), View.ViewToClip)",
+            "float4(0,0,0,RayEndWorldDistance)",
+        ),
+        ("IsOrthoProjection()", "false"),
+        (
+            "View.ViewSizeAndInvSize",
+            "float4(PrimaryExtent,rcp(float2(PrimaryExtent)))",
+        ),
+        ("ScreenPosToViewportUV(", "ReflectionViewportUV("),
+        (
+            "View.ScreenPositionScaleBias",
+            "LumenSceneScreenScaleBias()",
+        ),
+        (
+            "PrevScreenPositionScaleBias.xy",
+            "LumenSceneScreenScaleBias().xy",
+        ),
+        (
+            "PrevScreenPositionScaleBias.zw",
+            "LumenSceneScreenScaleBias().wz",
+        ),
+        ("Texture2D Texture, SamplerState Sampler,", ""),
+        (
+            "Texture.SampleLevel(Sampler, SamplesUV[j], SamplesMip[j]).r",
+            "ScreenFurthestHZB(SamplesUV[j], SamplesMip[j])",
+        ),
+        ("FarDepthValue", "0.0f"),
+        (
+            "DistantScreenTraceFurthestHZBTexture, GlobalPointClampedSampler,",
+            "",
+        ),
+        ("DistantScreenTraceSlopeCompareTolerance", "PreviousUp.w"),
+        ("DistantScreenTraceStepOffsetBias", "ExposureLuminance.y"),
+        ("DistantScreenTraceMaxTraceDistance", "PreviousRight.w"),
+        ("DistantScreenTracesStartDistance", "PreviousEye.w"),
+        ("View.StateFrameIndexMod8", "(LumenViewFrameIndex()&7u)"),
+        ("GetHistoryScreenPosition(", "ScreenHistoryPosition("),
+        (
+            "PrevSceneColorBilinearUVMin",
+            "(0.5*LumenSceneBufferSize().zw)",
+        ),
+        (
+            "PrevSceneColorBilinearUVMax",
+            "((float2(PrimaryExtent)-0.5)*LumenSceneBufferSize().zw)",
+        ),
+        ("PrevSceneColorTexture, GlobalPointClampedSampler, ", ""),
+        (
+            "PrevSceneColorPreExposureCorrection * View.OneOverPreExposure",
+            "1.0f",
+        ),
+        ("Result.bIsHit", "distantHit"),
+        ("Ray.Origin", "translatedOrigin"),
+        ("RayData.Direction", "direction"),
+        ("ReflectionTracingCoord.Coord", "traceCoord"),
+        ("TraceResult.Lighting", "lighting"),
+        ("ConvertFromDeviceZ(", "ScreenLinearDepth("),
+        (
+            "UNROLL_N(SSRT_SAMPLE_BATCH_SIZE)",
+            "[unroll(SSRT_SAMPLE_BATCH_SIZE)]",
+        ),
+        ("LOOP", "[loop]"),
+        ("BRANCH", "[branch]"),
+        ("FLATTEN", "[flatten]"),
+        (" PI", " 3.14159265358979323846f"),
+    ] {
+        if !code.contains(token) {
+            return Err(format!("Missing screen trace expression {token}"));
+        }
+        *code = code.replace(token, value);
+    }
+    Ok(())
 }
 
 /// Retain the native compute loop while routing the grid through structured D3D12 views.
@@ -2256,7 +2411,7 @@ Texture2D IndirectLightingAtlas : register(t34);
 #undef DFHackToFloat
 #undef MakeDFVector3
 // Read the dimensions of the resident table views before indexing an instance.
-bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,out float3 emission)
+bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 normal,float radius,float depthBias,out float3 emission)
 {
     emission=0;
     uint bytes;
@@ -2281,7 +2436,7 @@ bool ReadCardRadiance(uint primitive,uint localInstance,float3 position,float3 n
     Surface_PhysicalAtlasSize=float2(width,height);
     Surface_InvPhysicalAtlasSize=rcp(Surface_PhysicalAtlasSize);
 
-    FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(SurfaceTraceCoord,mesh,position,normal,radius,10.0f,SurfaceHighResolution);
+    FSurfaceCacheSample sampleData=EvaluateRayHitFromSurfaceCache(SurfaceTraceCoord,mesh,position,normal,radius,depthBias,SurfaceHighResolution);
     emission=sampleData.Radiance;
     return sampleData.bValid;
 }

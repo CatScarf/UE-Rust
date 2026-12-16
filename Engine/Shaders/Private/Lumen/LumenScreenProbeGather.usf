@@ -415,8 +415,8 @@ FRayTracedLightingResult TraceHardwareScreenProbe(uint first,uint descriptor,flo
     ray.Origin=ProbePosition+ExposureLogRange.y*ScreenProbeBiasNormal(direction);
     ray.TMin=max(screenDistance,ExposureLogRange.x);
     ray.TMax=max(limit,ExposureLogRange.x);
-    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-8.0f,ExposureLogRange.x);
-    return TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,AdaptationSpeed.x,LUMEN_RETRACE_RECEIVER);
+    if(ray.TMin<ray.TMax)ray.TMin=max(ray.TMin-AdaptationSpeed.y,ExposureLogRange.x);
+    return TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,AdaptationSpeed.x,asfloat(MeterScene),LUMEN_RECEIVER);
 }
 
 // Keep terminal black hits distinct from misses eligible for the distant cache and sky.

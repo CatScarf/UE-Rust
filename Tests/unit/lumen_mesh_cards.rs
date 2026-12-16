@@ -142,13 +142,60 @@ r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
 r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
 r.LumenScene.Radiosity.SpatialFilterProbes=1
 r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
+r.Lumen.HardwareRayTracing.AvoidSelfIntersections=2
+r.Lumen.HardwareRayTracing.MaxIterations=12288
+r.Lumen.HardwareRayTracing.SkipBackFaceHitDistance=2.5
+r.Lumen.HardwareRayTracing.SkipTwoSidedHitDistance=0.375
+r.Lumen.HardwareRayTracing.MinTraceDistanceToSampleSurfaceCache=15
+r.Lumen.ScreenProbeGather.HardwareRayTracing.Bias=0.25
+r.Lumen.ScreenProbeGather.HardwareRayTracing.NormalBias=0.75
+r.Lumen.HardwareRayTracing.PullbackBias=6
+r.Lumen.HardwareRayTracing.SurfaceCacheSampling.DepthBias=7.5
+[ConsoleVariables]
+r.Lumen.Reflections.DistantScreenTraces=2
+r.Lumen.Reflections.DistantScreenTraces.DepthThreshold=1.75
+r.Lumen.Reflections.DistantScreenTraces.MaxTraceDistance=163840
+r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias=-0.25
 ",
     )
     .map_err(|e| format!("Parse surface quality settings: {e}"))?;
+    let reflections = ue_engine::FPostProcessSettings::from_config(&config)
+        .map_err(|e| format!("Read distant screen tracing controls: {e}"))?
+        .lumen_reflections;
+    assert_eq!(reflections.distant_screen_traces, 2);
+    assert_eq!(reflections.distant_depth_threshold, 1.75);
+    assert_eq!(reflections.distant_max_trace_distance, 163840.);
+    assert_eq!(reflections.distant_step_offset_bias, -0.25);
     let mut quality = ue_engine::scalability::FQualityLevels::default();
     quality
         .apply_section(&config, "Quality")
         .map_err(|e| format!("Read surface profile: {e}"))?;
+    let trace = renderer::lumen_hardware_ray_tracing_materials::traversal_settings(
+        quality.hardware_ray_tracing,
+    );
+    assert_eq!(
+        trace
+            .traversal_word(false)
+            .map_err(|e| format!("Encode any-hit mode: {e}"))?,
+        0x80003000
+    );
+    assert_eq!(trace.skip_distances, [2.5, 0.375]);
+    assert_eq!(trace.screen_probe_bias, [0.25, 0.75, 6.]);
+    assert_eq!(trace.min_sample_distance, 15.);
+    assert_eq!(trace.surface_cache_depth_bias, 7.5);
+    let automatic = rhi::FRHILumenRayTracingSettings::default();
+    assert_eq!(
+        automatic
+            .traversal_word(false)
+            .map_err(|e| format!("Encode retrace: {e}"))?,
+        0x40002000
+    );
+    assert_eq!(
+        automatic
+            .traversal_word(true)
+            .map_err(|e| format!("Encode callbacks: {e}"))?,
+        0x80002000
+    );
     let task =
         renderer::lumen_scene_rendering::FLumenSurfaceCacheUpdateMeshCardsTask::from_settings(
             30000.,

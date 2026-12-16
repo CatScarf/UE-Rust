@@ -292,7 +292,7 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
     RayDesc ray=ReflectionContinuation(source,packedRay.xyz,screenDistance);
     FRayCone cone=ReflectionRayCone(source.depth,packedRay.w);
     BeginReflectionFeedback(pixel);
-    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,LUMEN_CULL_BACK_FACES);
+    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone.SpreadAngle,0,ExposureLuminance.x,LUMEN_CULL_BACK_FACES);
     distanceToHit=result.travel;
     hit=result.hit;
     reusedSceneColor=false;
@@ -302,7 +302,12 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
         float3 translated=(ray.Origin-Scene[0].xyz)+ray.Direction*distanceToHit;
         reusedSceneColor=SampleSceneColorAtHit(translated,result.geometryWorldNormal,pixel,asfloat(DeferredPassMode),radiance);
     }
-    if(!result.hit)radiance=ReflectionSkyMiss(header,ray.Direction);
+    if(!hit && PreviousRight.w>0 && HasPreviousProjection())
+    {
+        hit=ReflectionDistantScreenTrace(ray.Origin-Scene[0].xyz,ray.Direction,pixel,radiance);
+        reusedSceneColor=hit;
+    }
+    if(!hit)radiance=ReflectionSkyMiss(header,ray.Direction);
     if(!reusedSceneColor && ((uint)Scene[header].w%9u)!=0)
     {
         uint fog=header+1+(uint)Scene[header].z;

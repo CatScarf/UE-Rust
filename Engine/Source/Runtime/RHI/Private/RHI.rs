@@ -1114,8 +1114,32 @@ impl FRHIReflectionHardwareRayTracing {
     }
 }
 
+/// Screen-space continuation settings for hardware misses beyond the near scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIDistantScreenTraceParameters {
+    pub start_distance: f32,
+    pub max_trace_distance: f32,
+    pub depth_threshold: f32,
+    pub step_offset_bias: f32,
+}
+
+impl FRHIDistantScreenTraceParameters {
+    /// Validate the ray interval and jitter before submitting the reflection dispatch.
+    pub fn is_valid(self) -> bool {
+        self.start_distance.is_finite()
+            && self.start_distance >= 0.
+            && self.max_trace_distance.is_finite()
+            && self.max_trace_distance > 0.
+            && self.depth_threshold.is_finite()
+            && self.depth_threshold >= 0.
+            && self.step_offset_bias.is_finite()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIReflectionParameters {
+    pub distant_screen_trace: Option<FRHIDistantScreenTraceParameters>,
+    pub traversal: FRHILumenRayTracingSettings,
     pub hardware: FRHIReflectionHardwareRayTracing,
     pub denoiser: FRHIReflectionDenoiserParameters,
     pub sample_scene_color: bool,
@@ -1303,8 +1327,64 @@ pub struct FBlueNoiseTexture {
     pub texels: Box<[[u8; 4]]>,
 }
 
+/// Select one self-intersection path without changing ray purpose or instance visibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ERHIAvoidSelfIntersectionsMode {
+    Disabled,
+    Retrace,
+    AnyHit,
+    Automatic,
+}
+
+/// Share immutable near-field controls across the direct, diffuse and reflection passes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FRHILumenRayTracingSettings {
+    pub mode: ERHIAvoidSelfIntersectionsMode,
+    pub max_iterations: u32,
+    pub skip_distances: [f32; 2],
+    pub min_sample_distance: f32,
+    pub surface_cache_depth_bias: f32,
+    pub screen_probe_bias: [f32; 3],
+}
+
+impl Default for FRHILumenRayTracingSettings {
+    /// Supply the renderer defaults for standalone RHI workloads.
+    fn default() -> Self {
+        Self {
+            mode: ERHIAvoidSelfIntersectionsMode::Automatic,
+            max_iterations: 8192,
+            skip_distances: [5., 1.],
+            min_sample_distance: 10.,
+            surface_cache_depth_bias: 10.,
+            screen_probe_bias: [0.1, 0.1, 8.],
+        }
+    }
+}
+
+impl FRHILumenRayTracingSettings {
+    /// Choose the callback permutation only when explicitly selected or supported by the platform.
+    pub fn traversal_word(self, inlined_callbacks: bool) -> Result<u32, String> {
+        use ERHIAvoidSelfIntersectionsMode as Mode;
+        let mode = match self.mode {
+            Mode::Disabled => 0,
+            Mode::Retrace => 1,
+            Mode::AnyHit => 2,
+            Mode::Automatic if inlined_callbacks => 2,
+            Mode::Automatic => 1,
+        };
+        if self.max_iterations == 0 || self.max_iterations > 0x3fff_ffff {
+            return Err(format!(
+                "Lumen traversal limit {} does not fit the root constants",
+                self.max_iterations
+            ));
+        }
+        Ok(self.max_iterations | (mode << 30))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIRadianceCacheParameters {
+    pub traversal: FRHILumenRayTracingSettings,
     pub keep_frames: u32,
     pub spatial_filter: bool,
     pub max_hit_angle: f32,
@@ -1316,6 +1396,7 @@ impl Default for FRHIRadianceCacheParameters {
     fn default() -> Self {
         Self {
             keep_frames: 8,
+            traversal: Default::default(),
             spatial_filter: true,
             max_hit_angle: 0.2,
             new_data_weight: 0.25,

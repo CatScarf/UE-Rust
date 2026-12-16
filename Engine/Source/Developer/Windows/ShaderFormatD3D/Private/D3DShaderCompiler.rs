@@ -687,6 +687,9 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read Lumen screen history: {e}"))?,
         &read("/Engine/Private/SSRT/SSRTRayCast.ush")
             .map_err(|e| format!("Read SSRT sampling: {e}"))?,
+        &read("/Engine/Private/Common.ush")
+            .map_err(|e| format!("Read sphere intersection: {e}"))?,
+        &denoiser_file("LumenReflectionHardwareRayTracing.usf")?,
     )
     .map_err(|e| format!("Build Lumen scene history: {e}"))?;
     let fog_source = read("/Engine/Private/HeightFogCommon.ush")

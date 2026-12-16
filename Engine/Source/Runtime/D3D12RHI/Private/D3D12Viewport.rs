@@ -856,7 +856,19 @@ impl FD3D12DynamicRHI {
                                             inline.and_then(|p| p.card_direct_lighting.as_ref())
                                             && let Some(base) = self.base_pass.as_ref()
                                         {
-                                            base.light_cards(list, pipeline, &mut dump).map_err(
+                                            let max_iterations = frame
+                                                .map(|f| f.radiance_cache.traversal.max_iterations)
+                                                .unwrap_or_else(|| {
+                                                    rhi::FRHILumenRayTracingSettings::default()
+                                                        .max_iterations
+                                                });
+                                            base.light_cards(
+                                                list,
+                                                pipeline,
+                                                max_iterations,
+                                                &mut dump,
+                                            )
+                                            .map_err(
                                                 |e| format!("Update Lumen direct lighting: {e}"),
                                             )?;
                                         }
@@ -977,6 +989,9 @@ impl FD3D12DynamicRHI {
                                         ],
                                     );
                                     list.Dispatch(groups_x, groups_y, 1);
+                                    if deferred.is_some() {
+                                        list.SetComputeRoot32BitConstant(14, 0, 10);
+                                    }
                                     dump.end();
                                     dump.probes(
                                         "ScreenProbeTrace",

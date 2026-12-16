@@ -42,6 +42,21 @@ float ScreenClosestHZB(float2 uv,float level)
     return f16tof32(SceneInput[address].x);
 }
 
+// Fetch the farthest conservative depth with the mounted sampler's nearest mip selection.
+float ScreenFurthestHZB(float2 uv,float level)
+{
+    uint mip=min((uint)round(max(level,0.0f)),HierarchyLevels()-1);
+    uint2 size=max(HierarchyBase()>>mip,1u);
+    uint2 coord=min((uint2)(saturate(uv)*size),size-1);
+    return f16tof32(SceneInput[HierarchyOffset(mip)+coord.y*size.x+coord.x].y);
+}
+
+// Convert the clip-space ray to viewport coordinates before applying HZB storage scaling.
+float2 ReflectionViewportUV(float2 ndc)
+{
+    return ndc*float2(0.5,-0.5)+0.5;
+}
+
 #include "/Engine/Generated/HZBTracing.ush"
 
 struct FLumenScreenTrace

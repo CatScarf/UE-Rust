@@ -28,7 +28,12 @@ fn denoiser_parameters(view: &FSceneView) -> FRHIReflectionDenoiserParameters {
 }
 
 /// Select dedicated reflection rays independently of diffuse global illumination.
-pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflectionParameters> {
+pub(super) fn parameters(
+    view: &FSceneView,
+    deferred: bool,
+    traversal: rhi::FRHILumenRayTracingSettings,
+    scene_view: ue_engine::scalability::FLumenSceneViewSettings,
+) -> Option<FRHIReflectionParameters> {
     if !deferred || view.mode != EViewModeIndex::Lit {
         return None;
     }
@@ -59,7 +64,21 @@ pub(super) fn parameters(view: &FSceneView, deferred: bool) -> Option<FRHIReflec
     if !(roughness > 0. && intensity > 0.) {
         return None;
     }
+    let culling = super::ray_tracing_instance_culling::FRayTracingCullingParameters::from_settings(
+        view, scene_view,
+    );
+    let distant_enabled = lumen
+        && screen_traces
+        && culling.mode != super::ray_tracing_instance_culling::ECullingMode::Disabled
+        && (c.distant_screen_traces == 2 || (c.distant_screen_traces != 0 && !culling.far_field));
     Some(FRHIReflectionParameters {
+        distant_screen_trace: distant_enabled.then_some(rhi::FRHIDistantScreenTraceParameters {
+            start_distance: culling.radius,
+            max_trace_distance: c.distant_max_trace_distance,
+            depth_threshold: c.distant_depth_threshold,
+            step_offset_bias: c.distant_step_offset_bias,
+        }),
+        traversal,
         hardware: rhi::FRHIReflectionHardwareRayTracing {
             bias: c.hardware_ray_bias,
             normal_bias: c.hardware_normal_bias,

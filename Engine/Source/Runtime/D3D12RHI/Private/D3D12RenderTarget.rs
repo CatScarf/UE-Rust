@@ -2606,6 +2606,7 @@ impl FCardCaptureLightingAtlas {
 }
 
 pub(super) struct FCardLightingParameters<'a> {
+    pub max_iterations: u32,
     pub constants: [u32; 8],
     pub count: u32,
     pub lights: [u32; 2],
@@ -2957,6 +2958,7 @@ impl FCardDirectLightingDispatch {
             count,
             lights,
             slots,
+            max_iterations: _,
         } = parameters;
         if lights[1] > Self::MAX_LIGHTS
             || slots
@@ -3395,7 +3397,7 @@ impl FSurfaceCacheAtlas {
             unsafe {
                 let shadow = [
                     0u32,
-                    8192,
+                    parameters.max_iterations,
                     1.0f32.to_bits(),
                     0,
                     self.radiosity.max_trace_distance.to_bits(),

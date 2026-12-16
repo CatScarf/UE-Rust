@@ -40,52 +40,62 @@ impl FTraceSchedule<'_> {
         }
     }
 }
-
+/// Preserve the eight-word traversal range across cache, radiosity and screen-probe dispatches.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters)]
 pub(super) struct FLumenHardwareRayTracingParameters {
     max_distance: f32,
-    max_iterations: u32,
-    skip_back_face_distance: f32,
-    skip_two_sided_distance: f32,
-    ray_bias: f32,
-    normal_bias: f32,
+    traversal: u32,
+    skip_distances: [f32; 2],
+    screen_probe_bias: [f32; 2],
     min_surface_cache_distance: f32,
-    max_radiosity_intensity: f32,
+    pullback: f32,
 }
 
 impl FLumenHardwareRayTracingParameters {
-    /// Use one set of near-field traversal limits for radiosity and radiance-cache rays.
-    pub(super) fn new(max_distance: f32) -> Result<Self, String> {
-        if !max_distance.is_finite() || max_distance <= 0.0 {
+    /// Resolve the desktop inline path without assuming support for inlined any-hit callbacks.
+    pub(super) fn new(
+        max_distance: f32,
+        settings: rhi::FRHILumenRayTracingSettings,
+    ) -> Result<Self, String> {
+        let [bias, normal_bias, pullback] = settings.screen_probe_bias;
+        if !max_distance.is_finite() || max_distance <= 0. {
             return Err(format!("Invalid near-field Lumen range {max_distance}"));
         }
+        if !settings
+            .skip_distances
+            .into_iter()
+            .chain(settings.screen_probe_bias)
+            .chain([
+                settings.min_sample_distance,
+                settings.surface_cache_depth_bias,
+            ])
+            .all(f32::is_finite)
+        {
+            return Err(format!(
+                "Non-finite Lumen ray tracing parameters {settings:?}"
+            ));
+        }
+        let traversal = settings
+            .traversal_word(false)
+            .map_err(|e| format!("Encode inline Lumen traversal policy: {e}"))?;
         Ok(Self {
             max_distance,
-            max_iterations: 8192,
-            skip_back_face_distance: 5.0,
-            skip_two_sided_distance: 1.0,
-            ray_bias: 0.1,
-            normal_bias: 0.1,
-            min_surface_cache_distance: 10.0,
-            max_radiosity_intensity: 40.0,
+            traversal,
+            skip_distances: settings.skip_distances,
+            screen_probe_bias: [bias, normal_bias],
+            min_surface_cache_distance: settings.min_sample_distance,
+            pullback,
         })
     }
 
-    /// Reuse the first eight pass constants before the exposure pass owns the root range.
+    /// Bind the trace constants without overwriting the history-valid word.
     pub(super) fn bind(&self, list: &ID3D12GraphicsCommandList) {
-        let values = [
-            self.max_distance.to_bits(),
-            self.max_iterations,
-            self.skip_back_face_distance.to_bits(),
-            self.skip_two_sided_distance.to_bits(),
-            self.ray_bias.to_bits(),
-            self.normal_bias.to_bits(),
-            self.min_surface_cache_distance.to_bits(),
-            self.max_radiosity_intensity.to_bits(),
-        ];
+        let bytes = bytemuck::bytes_of(self);
         #[allow(unsafe_code)]
-        // SAFETY: The deferred signature reserves twelve words and the history flag stays intact.
+        // SAFETY: The constant range covers eight DWORDs and the API copies the entire slice.
         unsafe {
-            list.SetComputeRoot32BitConstants(14, 8, values.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(14, 8, bytes.as_ptr().cast(), 0);
         }
     }
 }
@@ -513,8 +523,11 @@ impl FRadianceCache {
         schedule: FTraceSchedule<'_>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
-        let tracing = FLumenHardwareRayTracingParameters::new(schedule.max_trace_distance)
-            .map_err(|e| format!("Configure card transport: {e}"))?;
+        let tracing = FLumenHardwareRayTracingParameters::new(
+            schedule.max_trace_distance,
+            schedule.parameters.traversal,
+        )
+        .map_err(|e| format!("Configure card transport: {e}"))?;
         tracing.bind(list);
         let (storage, _) = self
             .storage
@@ -535,7 +548,14 @@ impl FRadianceCache {
                 Self::capture_sky(list, schedule.textures, dimensions, dump)
                     .map_err(|e| format!("Convolve probe environment: {e}"))?;
             }
+            let depth_bias = schedule
+                .parameters
+                .traversal
+                .surface_cache_depth_bias
+                .to_bits();
             if let Some((base, pipelines)) = schedule.radiosity {
+                // Radiosity takes its range from the card header, freeing the first trace word.
+                list.SetComputeRoot32BitConstant(14, depth_bias, 0);
                 base.light_radiosity(
                     list,
                     pipelines,
@@ -547,10 +567,10 @@ impl FRadianceCache {
                 // Restore cache traversal limits before allocating and tracing probes.
                 tracing.bind(list);
                 list.SetComputeRoot32BitConstant(14, 0, 8);
-                list.SetComputeRoot32BitConstant(14, 0, 10);
                 list.SetComputeRoot32BitConstant(14, 0, 11);
                 list.SetPipelineState(inline.unwrap_or(&self.pipeline));
             }
+            list.SetComputeRoot32BitConstant(14, depth_bias, 10);
             let placement_groups = [(grid.uniform as u32).div_ceil(64), 1];
             let stages = [
                 (

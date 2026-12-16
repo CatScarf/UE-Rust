@@ -16,7 +16,7 @@ float3 RadiosityRayLighting(FRadiosityTexel receiver,float3 direction,float cone
     ray.Direction=direction;
     ray.TMin=ExposureLogRange.x;
     ray.TMax=asfloat(ProbeSpacing);
-    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone,AdaptationSpeed.x,LUMEN_RETRACE_RECEIVER);
+    FRayTracedLightingResult result=TraceSurfaceCacheRay(first,ray,cone,AdaptationSpeed.x,ExposurePercentiles.x,LUMEN_RECEIVER);
     distanceToHit=ray.TMax;
     if(!result.hit)return CacheSkyRadiance(direction,HemisphereProbeResolution);
     float3 hit=ray.Origin+ray.Direction*result.travel;

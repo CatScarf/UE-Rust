@@ -81,6 +81,10 @@ pub struct FLumenReflectionSettings {
     pub downsample_factor: i32,
     pub checkerboard: bool,
     pub screen_traces: bool,
+    pub distant_screen_traces: i32,
+    pub distant_depth_threshold: f32,
+    pub distant_max_trace_distance: f32,
+    pub distant_step_offset_bias: f32,
     pub screen_iterations: u32,
     pub relative_depth_thickness: f32,
     pub history_depth_thickness: f32,
@@ -126,6 +130,10 @@ impl Default for FLumenReflectionSettings {
             downsample_factor: 1,
             checkerboard: false,
             screen_traces: true,
+            distant_screen_traces: 1,
+            distant_depth_threshold: 2.,
+            distant_max_trace_distance: 200000.,
+            distant_step_offset_bias: 0.,
             screen_iterations: 50,
             relative_depth_thickness: 0.005,
             history_depth_thickness: 0.005,
@@ -183,6 +191,20 @@ impl FLumenReflectionSettings {
         self.downsample_factor = c.integer("DownsampleFactor", self.downsample_factor)?;
         self.checkerboard = c.integer("DownsampleCheckerboard", self.checkerboard.into())? != 0;
         self.screen_traces = c.integer("ScreenTraces", self.screen_traces.into())? != 0;
+        self.distant_screen_traces =
+            c.integer("DistantScreenTraces", self.distant_screen_traces)?;
+        self.distant_depth_threshold = c.scalar(
+            "DistantScreenTraces.DepthThreshold",
+            self.distant_depth_threshold,
+        )?;
+        self.distant_max_trace_distance = c.scalar(
+            "DistantScreenTraces.MaxTraceDistance",
+            self.distant_max_trace_distance,
+        )?;
+        self.distant_step_offset_bias = c.scalar(
+            "DistantScreenTraces.StepOffsetBias",
+            self.distant_step_offset_bias,
+        )?;
         self.screen_iterations = c
             .integer(
                 "HierarchicalScreenTraces.MaxIterations",

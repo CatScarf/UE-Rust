@@ -1,5 +1,26 @@
 use ue_engine::material_compiler::EBlendMode;
 
+/// Transfer the renderer quality selection to the immutable frame without resolving backend features.
+pub fn traversal_settings(
+    settings: ue_engine::scalability::FLumenHardwareRayTracingSettings,
+) -> rhi::FRHILumenRayTracingSettings {
+    use rhi::ERHIAvoidSelfIntersectionsMode as RhiMode;
+    use ue_engine::scalability::EAvoidSelfIntersectionsMode as Mode;
+    rhi::FRHILumenRayTracingSettings {
+        mode: match settings.avoid_self_intersections {
+            Mode::Disabled => RhiMode::Disabled,
+            Mode::Retrace => RhiMode::Retrace,
+            Mode::AnyHit => RhiMode::AnyHit,
+            Mode::Automatic => RhiMode::Automatic,
+        },
+        max_iterations: settings.max_iterations,
+        skip_distances: settings.skip_distances(),
+        min_sample_distance: settings.min_sample_distance(),
+        surface_cache_depth_bias: settings.surface_cache_depth_bias(),
+        screen_probe_bias: settings.screen_probe_bias(),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
 pub struct FHitGroupRootConstants(u32);

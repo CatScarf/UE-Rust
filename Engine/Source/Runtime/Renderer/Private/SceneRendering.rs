@@ -1363,7 +1363,15 @@ impl FSceneRenderer {
                             && l.indirect_lighting_intensity > 0.
                     })
                 }));
-        let reflections = lumen_reflections::parameters(view, deferred);
+        let traversal = lumen_hardware_ray_tracing_materials::traversal_settings(
+            self.quality.hardware_ray_tracing,
+        );
+        let reflections = lumen_reflections::parameters(
+            view,
+            deferred,
+            traversal,
+            self.quality.surface_cache.scene_view,
+        );
         let wants_history =
             probes || reflections.is_some_and(|pass| pass.world_trace_distance > 0.);
         let view_frame_index = self.states[0].next_frame_index(view);
@@ -1463,6 +1471,7 @@ impl FSceneRenderer {
                     }
                 },
                 radiance_cache: rhi::FRHIRadianceCacheParameters {
+                    traversal,
                     keep_frames: self.quality.keep_cached_probes,
                     spatial_filter: self.quality.spatial_filter_probes,
                     max_hit_angle: self.quality.spatial_filter_max_radiance_hit_angle(),

@@ -337,6 +337,8 @@ impl FReflectionPass {
                 || p.scene_color_relative_depth_thickness < 0.
                 || p.reconstruction_samples > 64
                 || !p.world_trace_distance.is_finite()
+                || p.distant_screen_trace
+                    .is_some_and(|trace| !trace.is_valid())
                 || p.world_trace_distance < 0.
                 || (p.iterations == 0 && p.world_trace_distance == 0.)
             {
@@ -722,8 +724,10 @@ impl FReflectionPass {
                     },
                     ..Default::default()
                 }]);
-                // The screen trace consumed HZB through the same slot as the filtered probe atlas.
-                list.SetComputeRootShaderResourceView(6, probe_input);
+                // Inline rays retain the depth pyramid for the distant screen continuation.
+                if inline.is_none() {
+                    list.SetComputeRootShaderResourceView(6, probe_input);
+                }
                 list.SetComputeRootShaderResourceView(8, exposure_input);
                 if inline.is_some() {
                     let settings = parameters;
@@ -734,9 +738,30 @@ impl FReflectionPass {
                     list.SetComputeRoot32BitConstants(2, 4, continuation.as_ptr().cast(), 2);
                     let traversal = radiance_cache::FLumenHardwareRayTracingParameters::new(
                         settings.world_trace_distance,
+                        settings.traversal,
                     )
                     .map_err(|e| format!("Prepare reflection traversal: {e}"))?;
                     traversal.bind(list);
+                    // Reflection rays cull back faces and leave the receiver skip distance unused.
+                    list.SetComputeRoot32BitConstant(
+                        14,
+                        settings.traversal.surface_cache_depth_bias.to_bits(),
+                        2,
+                    );
+                    // The previous clip transform occupies xyz and the frame index occupies the last word.
+                    let mut previous = self.previous.rows;
+                    let distant = settings
+                        .distant_screen_trace
+                        .filter(|_| self.has_screen_input());
+                    previous[0][3] = distant.map_or(0., |p| p.start_distance);
+                    previous[1][3] = distant.map_or(0., |p| p.max_trace_distance);
+                    previous[2][3] = distant.map_or(0., |p| p.depth_threshold);
+                    list.SetComputeRoot32BitConstants(12, 16, previous.as_ptr().cast(), 0);
+                    list.SetComputeRoot32BitConstant(
+                        14,
+                        distant.map_or(0, |p| p.step_offset_bias.to_bits()),
+                        3,
+                    );
                     let sample_history = settings.sample_scene_color && self.has_screen_input();
                     let depth_test = if sample_history {
                         settings.scene_color_relative_depth_thickness.to_bits()
@@ -757,6 +782,7 @@ impl FReflectionPass {
                     "Scene/Lumen/ReflectionTraceWorld",
                     &[
                         "ReflectionScreen",
+                        "HZB",
                         "ReflectionScreenRayData",
                         "PreviousSceneColor",
                         "StochasticLighting.DepthHistory",
@@ -774,6 +800,15 @@ impl FReflectionPass {
                     ],
                 );
                 list.Dispatch(x, y, 4);
+                if inline.is_some() {
+                    list.SetComputeRoot32BitConstants(
+                        12,
+                        16,
+                        self.previous.rows.as_ptr().cast(),
+                        0,
+                    );
+                    list.SetComputeRootShaderResourceView(6, probe_input);
+                }
                 list.SetComputeRoot32BitConstant(14, 0, 11);
                 dump.end();
                 dump.buffer("ReflectionWorld", traces, "ReflectionTrace", extent)

@@ -185,6 +185,149 @@ impl FLumenSceneViewSettings {
     }
 }
 
+/// Resolve receiver self-intersection policy separately from the material sidedness.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EAvoidSelfIntersectionsMode {
+    Disabled,
+    Retrace,
+    AnyHit,
+    #[default]
+    Automatic,
+}
+
+/// Keep hardware traversal overrides in the quality state across scalability changes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FLumenHardwareRayTracingSettings {
+    pub avoid_self_intersections: EAvoidSelfIntersectionsMode,
+    pub max_iterations: u32,
+    skip_back_face: u32,
+    skip_two_sided: u32,
+    min_sample_distance: u32,
+    surface_cache_depth_bias: u32,
+    screen_probe_bias: u32,
+    screen_probe_normal_bias: u32,
+    pullback: u32,
+}
+
+impl Default for FLumenHardwareRayTracingSettings {
+    /// Use the registered hardware ray tracing defaults before applying project layers.
+    fn default() -> Self {
+        Self {
+            avoid_self_intersections: Default::default(),
+            max_iterations: 8192,
+            skip_back_face: 5f32.to_bits(),
+            skip_two_sided: 1f32.to_bits(),
+            min_sample_distance: 10f32.to_bits(),
+            surface_cache_depth_bias: 10f32.to_bits(),
+            screen_probe_bias: 0.1f32.to_bits(),
+            screen_probe_normal_bias: 0.1f32.to_bits(),
+            pullback: 8f32.to_bits(),
+        }
+    }
+}
+
+impl FLumenHardwareRayTracingSettings {
+    /// Return the geometric skip thresholds without conflating them with the sampling cutoff.
+    pub fn skip_distances(self) -> [f32; 2] {
+        [self.skip_back_face, self.skip_two_sided].map(f32::from_bits)
+    }
+
+    /// Limit surface projection independently from the receiver self-hit rejection distance.
+    pub fn surface_cache_depth_bias(self) -> f32 {
+        f32::from_bits(self.surface_cache_depth_bias)
+    }
+
+    /// Return the minimum distance at which a hit can sample its surface cache.
+    pub fn min_sample_distance(self) -> f32 {
+        f32::from_bits(self.min_sample_distance)
+    }
+
+    /// Return the minimum T, normal offset and continuation pullback for screen probes.
+    pub fn screen_probe_bias(self) -> [f32; 3] {
+        [
+            self.screen_probe_bias,
+            self.screen_probe_normal_bias,
+            self.pullback,
+        ]
+        .map(f32::from_bits)
+    }
+
+    /// Resolve signed integer controls before selecting the platform permutation.
+    fn integer(
+        config: &FConfigFile,
+        section: &str,
+        name: &str,
+        previous: i32,
+    ) -> Result<i32, String> {
+        let key = format!("r.Lumen.HardwareRayTracing.{name}");
+        let values = config.values(section, &key);
+        let Some(value) = values.last() else {
+            return Ok(previous);
+        };
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .map_err(|e| format!("Read [{section}] {key}={value}: {e}"))
+    }
+
+    /// Apply independent receiver and screen-probe overrides using the same layered config.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let mode = Self::integer(
+            config,
+            section,
+            "AvoidSelfIntersections",
+            self.avoid_self_intersections as i32,
+        )
+        .map_err(|e| format!("Select Lumen self intersection mode: {e}"))?;
+        let iterations =
+            Self::integer(config, section, "MaxIterations", self.max_iterations as i32)
+                .map_err(|e| format!("Read Lumen ray traversal budget: {e}"))?;
+        let scalar = |suffix: &str, previous: u32| {
+            let key = format!("r.Lumen.{suffix}");
+            FQualityLevels::scalar(config, section, &key, previous)
+                .map_err(|e| format!("Resolve {key}: {e}"))
+        };
+        Ok(Self {
+            avoid_self_intersections: match mode {
+                ..=0 => EAvoidSelfIntersectionsMode::Disabled,
+                1 => EAvoidSelfIntersectionsMode::Retrace,
+                3 => EAvoidSelfIntersectionsMode::Automatic,
+                _ => EAvoidSelfIntersectionsMode::AnyHit,
+            },
+            max_iterations: iterations.max(1) as u32,
+            skip_back_face: scalar(
+                "HardwareRayTracing.SkipBackFaceHitDistance",
+                self.skip_back_face,
+            )?,
+            skip_two_sided: scalar(
+                "HardwareRayTracing.SkipTwoSidedHitDistance",
+                self.skip_two_sided,
+            )?,
+            min_sample_distance: scalar(
+                "HardwareRayTracing.MinTraceDistanceToSampleSurfaceCache",
+                self.min_sample_distance,
+            )?,
+            surface_cache_depth_bias: scalar(
+                "HardwareRayTracing.SurfaceCacheSampling.DepthBias",
+                self.surface_cache_depth_bias,
+            )?,
+            screen_probe_bias: scalar(
+                "ScreenProbeGather.HardwareRayTracing.Bias",
+                self.screen_probe_bias,
+            )?,
+            screen_probe_normal_bias: scalar(
+                "ScreenProbeGather.HardwareRayTracing.NormalBias",
+                self.screen_probe_normal_bias,
+            )?,
+            pullback: scalar("HardwareRayTracing.PullbackBias", self.pullback)?,
+        })
+    }
+}
+
 /// Lighting budgets and transport settings read at card update time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FLumenSceneLightingSettings {
@@ -795,6 +938,7 @@ impl FVolumetricFogSettings {
 pub struct FQualityLevels {
     pub volumetric_fog: FVolumetricFogSettings,
     pub surface_cache: FSurfaceCacheSettings,
+    pub hardware_ray_tracing: FLumenHardwareRayTracingSettings,
     pub keep_cached_probes: u32,
     pub spatial_filter_probes: bool,
     spatial_filter_max_radiance_hit_angle: u32,
@@ -825,6 +969,7 @@ impl Default for FQualityLevels {
         Self {
             volumetric_fog: Default::default(),
             surface_cache: FSurfaceCacheSettings::default(),
+            hardware_ray_tracing: Default::default(),
             keep_cached_probes: 8,
             spatial_filter_probes: true,
             spatial_filter_max_radiance_hit_angle: 0.2f32.to_bits(),
@@ -1227,6 +1372,7 @@ impl FQualityLevels {
             *self = Self {
                 volumetric_fog: self.volumetric_fog,
                 surface_cache: self.surface_cache,
+                hardware_ray_tracing: self.hardware_ray_tracing,
                 keep_cached_probes: self.keep_cached_probes,
                 spatial_filter_probes: self.spatial_filter_probes,
                 spatial_filter_max_radiance_hit_angle: self.spatial_filter_max_radiance_hit_angle,
@@ -1297,6 +1443,10 @@ impl FQualityLevels {
             self.radiance_cache_max_frames_accumulated,
         )
         .map_err(|e| format!("Read radiance cache history length: {e}"))?;
+        self.hardware_ray_tracing = self
+            .hardware_ray_tracing
+            .layered(config, section)
+            .map_err(|e| format!("Resolve Lumen hardware ray tracing: {e}"))?;
         self.surface_cache = self
             .surface_cache
             .layered(config, section)

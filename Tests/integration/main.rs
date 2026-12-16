@@ -90,6 +90,28 @@ fn home_screen() -> Result<(), String> {
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
+    let partition = std::thread::Builder::new()
+        .name("partition-preview".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(partition::run)
+        .map_err(|e| format!("Start partition preview: {e}"))?;
+    let editor_result = run_editor();
+    let partition_result = match partition.join() {
+        Ok(result) => result,
+        Err(payload) => std::panic::resume_unwind(payload),
+    };
+    editor_result.map_err(|e| format!("Editor integration: {e}"))?;
+    partition_result.map_err(|e| format!("Partition preview: {e}"))?;
+    chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
+    audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
+    audio_ue6_reference::run().map_err(|e| format!("Audio UE6 reference: {e}"))?;
+    vector_vm_golden::run().map_err(|e| format!("VectorVM UE6 golden: {e}"))?;
+    niagara_ue6_parity::run().map_err(|e| format!("Niagara UE6 parity: {e}"))?;
+    Ok(())
+}
+
+/// Keep input and menu state on one thread while the independent partition fixture paints.
+fn run_editor() -> Result<(), String> {
     render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
     crate::sky::view_cache();
     let mut selection = SLevelEditor::new("Headless".into());
@@ -200,12 +222,7 @@ pub fn run() -> Result<(), String> {
     paths::run().map_err(|e| format!("Browser navigation: {e}"))?;
     viewport::run().map_err(|e| format!("Viewport: {e}"))?;
     docking::run().map_err(|e| format!("Docking: {e}"))?;
-    partition::run().map_err(|e| format!("Partition preview: {e}"))?;
-    chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
-    audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
-    audio_ue6_reference::run().map_err(|e| format!("Audio UE6 reference: {e}"))?;
-    vector_vm_golden::run().map_err(|e| format!("VectorVM UE6 golden: {e}"))?;
-    niagara_ue6_parity::run().map_err(|e| format!("Niagara UE6 parity: {e}"))?;
+
     browser().map_err(|e| format!("Content Browser: {e}"))
 }
 

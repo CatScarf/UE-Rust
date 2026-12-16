@@ -90,18 +90,31 @@ fn home_screen() -> Result<(), String> {
 
 /// Exercise widget hit testing and live world edits without opening a window.
 pub fn run() -> Result<(), String> {
-    let partition = std::thread::Builder::new()
-        .name("partition-preview".into())
-        .stack_size(8 * 1024 * 1024)
-        .spawn(partition::run)
-        .map_err(|e| format!("Start partition preview: {e}"))?;
-    let editor_result = run_editor();
-    let partition_result = match partition.join() {
-        Ok(result) => result,
-        Err(payload) => std::panic::resume_unwind(payload),
-    };
-    editor_result.map_err(|e| format!("Editor integration: {e}"))?;
-    partition_result.map_err(|e| format!("Partition preview: {e}"))?;
+    std::thread::scope(|scope| {
+        type Fixture = fn() -> Result<(), String>;
+        let fixtures: [(&str, Fixture); 3] = [
+            ("partition-preview", partition::run),
+            ("editor-drawers", run_drawers),
+            ("content-browser", browser),
+        ];
+        let mut workers = Vec::with_capacity(fixtures.len());
+        for (name, run) in fixtures {
+            let worker = std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, run)
+                .map_err(|e| format!("Launch {name}: {e}"))?;
+            workers.push((name, worker));
+        }
+        let editor = run_editor();
+        for (name, worker) in workers {
+            match worker.join() {
+                Ok(result) => result.map_err(|e| format!("Run {name}: {e}"))?,
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        editor.map_err(|e| format!("Editor integration: {e}"))
+    })?;
     chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
     audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
     audio_ue6_reference::run().map_err(|e| format!("Audio UE6 reference: {e}"))?;
@@ -110,7 +123,13 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Keep input and menu state on one thread while the independent partition fixture paints.
+/// Paint independent headless drawers without sharing editor input state.
+fn run_drawers() -> Result<(), String> {
+    output_log().map_err(|e| format!("Output log: {e}"))?;
+    console().map_err(|e| format!("Status bar console failed: {e}"))
+}
+
+/// Keep viewport input and menu interaction in their original order.
 fn run_editor() -> Result<(), String> {
     render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
     crate::sky::view_cache();
@@ -135,8 +154,6 @@ fn run_editor() -> Result<(), String> {
     selection.select_frustum(&[], false);
     assert!(!selection.view(1920, 1080).is_selected(0) && selection.selected.is_none());
     home_screen().map_err(|e| format!("Home navigation: {e}"))?;
-    output_log().map_err(|e| format!("Output log drawer: {e}"))?;
-    console().map_err(|e| format!("Status bar console failed: {e}"))?;
     reflection().map_err(|e| format!("Reflection failed: {e}"))?;
     let mut editor = SLevelEditor::new("Headless".into());
     let view = editor.view(1920, 1080);
@@ -221,9 +238,7 @@ fn run_editor() -> Result<(), String> {
     material::run().map_err(|e| format!("Material preview: {e}"))?;
     paths::run().map_err(|e| format!("Browser navigation: {e}"))?;
     viewport::run().map_err(|e| format!("Viewport: {e}"))?;
-    docking::run().map_err(|e| format!("Docking: {e}"))?;
-
-    browser().map_err(|e| format!("Content Browser: {e}"))
+    docking::run().map_err(|e| format!("Docking: {e}"))
 }
 
 /// Select a configured startup asset, scroll through the registry and switch to actor editing.

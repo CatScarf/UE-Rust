@@ -67,9 +67,21 @@ impl<'a> FEmbreeScene<'a> {
         near: f32,
         skip: usize,
     ) -> Option<FEmbreeRay> {
+        self.trace_range(origin, direction, near, f32::MAX, skip)
+    }
+
+    /// Bound traversal by a finite segment for signed-distance classification.
+    pub fn trace_range(
+        &self,
+        origin: Vector,
+        direction: Vector,
+        near: f32,
+        far: f32,
+        skip: usize,
+    ) -> Option<FEmbreeRay> {
         let (prim_id, distance) =
             self.tree
-                .find_nearest_hit_triangle(origin, direction, f32::MAX, |id| {
+                .find_nearest_hit_triangle(origin, direction, far, |id| {
                     if id == skip || self.normals[id] == [0.; 3] {
                         return None;
                     }
@@ -101,6 +113,30 @@ impl<'a> FEmbreeScene<'a> {
             normal: self.normals[prim_id],
             two_sided: self.two_sided.get(prim_id).copied().unwrap_or(false),
         })
+    }
+
+    /// Evaluate point distances only for nondegenerate triangles inside the shrinking radius.
+    pub fn point_query(
+        &self,
+        point: Vector,
+        radius: f32,
+        distance: impl Fn(Face) -> f32,
+    ) -> Option<f32> {
+        let limit = radius * radius;
+        self.tree
+            .find_nearest_triangle(point, limit.next_up(), |id| {
+                (self.normals[id] != [0.; 3]).then(|| distance(self.faces[id]))
+            })
+            .map(|(_, squared)| squared.sqrt())
+    }
+    /// Exclude translucent sections after computing the sidedness ratio over the whole asset.
+    pub fn retain_distance_field_triangles(&mut self, opaque: &[bool]) -> bool {
+        for (normal, &enabled) in self.normals.iter_mut().zip(opaque) {
+            if !enabled {
+                *normal = [0.; 3];
+            }
+        }
+        self.normals.iter().any(|n| *n != [0.; 3])
     }
 }
 

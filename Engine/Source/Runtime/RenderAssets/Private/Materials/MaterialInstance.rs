@@ -1,5 +1,7 @@
 #[path = "MaterialDefaultPaths.rs"]
 mod defaults;
+#[path = "../../Public/DistanceFieldVolumeData.rs"]
+pub mod distance_field_volume_data;
 #[path = "../../Public/MeshCardRepresentation.rs"]
 pub mod mesh_card_representation;
 #[path = "../../Public/Materials/MaterialParameters.rs"]

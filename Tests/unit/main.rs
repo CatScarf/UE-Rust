@@ -27,6 +27,7 @@ mod collision;
 mod compact_binary;
 mod compression;
 mod culling;
+mod distance_field;
 mod enhanced_input;
 mod latent;
 mod light;
@@ -345,6 +346,7 @@ fn stacked_geometry() {
 /// Exercise CLI validation, source policy and exact timing boundaries.
 pub fn run() -> Result<(), String> {
     render_graph::run().map_err(|e| format!("Render graph: {e}"))?;
+    distance_field::run().map_err(|e| format!("Mesh distance field: {e}"))?;
     lumen_mesh_cards::run().map_err(|e| format!("Lumen cards: {e}"))?;
     audio::run().map_err(|e| format!("Audio playback: {e}"))?;
     audio_algorithms::run().map_err(|e| format!("Audio algorithms: {e}"))?;

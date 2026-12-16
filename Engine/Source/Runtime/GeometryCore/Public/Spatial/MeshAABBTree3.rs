@@ -74,8 +74,8 @@ impl TMeshAABBTree3 {
         &self,
         origin: [f32; 3],
         ray: [f32; 3],
-        mut limit: f32,
-        mut intersect: impl FnMut(usize) -> Option<f32>,
+        limit: f32,
+        intersect: impl FnMut(usize) -> Option<f32>,
     ) -> Option<(usize, f32)> {
         let root = self.nodes.first()?;
         let magnitude = |v: [f32; 3]| v.into_iter().map(f32::abs).fold(0., f32::max);
@@ -87,6 +87,35 @@ impl TMeshAABBTree3 {
                 .entry(origin, ray, [pad; 3])
                 .map(|t| (id, t))
         };
+        self.nearest_by(limit, entry, intersect)
+    }
+
+    /// Prune subtrees by point-to-box distance as the nearest triangle shrinks the query sphere.
+    pub fn find_nearest_triangle(
+        &self,
+        point: [f32; 3],
+        radius_squared: f32,
+        distance_squared: impl FnMut(usize) -> Option<f32>,
+    ) -> Option<(usize, f32)> {
+        let entry = |index: usize| {
+            let node = self.nodes.get(index)?;
+            let mut distance = 0.;
+            for (i, &value) in point.iter().enumerate() {
+                let delta = (node.min[i] - value).max(value - node.max[i]).max(0.);
+                distance += delta * delta;
+            }
+            Some((index, distance))
+        };
+        self.nearest_by(radius_squared, entry, distance_squared)
+    }
+
+    /// Share the bounded near-first traversal between ray and point queries.
+    fn nearest_by(
+        &self,
+        mut limit: f32,
+        entry: impl Fn(usize) -> Option<(usize, f32)>,
+        mut intersect: impl FnMut(usize) -> Option<f32>,
+    ) -> Option<(usize, f32)> {
         // Median splits bound the number of deferred siblings by the index bit width.
         let mut stack = [(0, 0.); usize::BITS as usize];
         stack[0] = entry(0)?;

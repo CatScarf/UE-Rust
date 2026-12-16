@@ -727,12 +727,12 @@ impl FMaterialGraph {
             .map_err(|e| format!("Load mounted surface: {e}"))
     }
 
-    /// Resolve static material sidedness without compiling textures or instance-dependent expressions.
-    pub(crate) fn mesh_card_two_sided(
+    /// Resolve distance field participation independently of card capture sidedness.
+    pub(crate) fn mesh_card_material_flags(
         file: &Path,
         root: &str,
         resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
-    ) -> Result<bool, String> {
+    ) -> Result<(bool, bool), String> {
         let (_, _, sidedness) =
             Self::load_chain(file, Some(root), resolve, |bytes, package, instances, _| {
                 let asset = package
@@ -742,7 +742,17 @@ impl FMaterialGraph {
                     .ok_or("Missing mesh card material export")?;
                 let props = FPropertyTag::read(bytes, package, asset)
                     .map_err(|e| format!("Read source material flags: {e}"))?;
-                Ok(FMaterialResource::is_two_sided(&props, instances))
+                let opaque = match props.iter().find(|tag| tag.name == "BlendMode") {
+                    None => true,
+                    Some(tag) => {
+                        let mode = package
+                            .names
+                            .resolve(&mut FArchive::new(tag.data))
+                            .map_err(|e| format!("Read distance field blend: {e}"))?;
+                        matches!(mode.as_str(), "BLEND_Opaque" | "BLEND_Masked")
+                    }
+                };
+                Ok((FMaterialResource::is_two_sided(&props, instances), opaque))
             })
             .map_err(|e| format!("Load source material {root}: {e}"))?;
         sidedness.map_err(|e| format!("Resolve source sidedness for {root}: {e}"))

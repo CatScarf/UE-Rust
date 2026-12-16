@@ -1,6 +1,7 @@
 use crate::mesh::{FMeshDescription, FStaticMeshInstance, Triangle};
 use crate::primitive_scene_proxy::FPrimitiveSceneProxy;
 use mesh_utilities::{FClusteringParams, FDistanceFieldBuildSettings};
+use render_assets::distance_field_volume_data::FDistanceFieldVolumeData;
 use render_assets::mesh_card_representation::FCardRepresentationData;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,19 +11,28 @@ use ue_core::transform::FTransform;
 #[derive(Default)]
 pub(crate) struct FCardRepresentationAsyncQueue {
     pending: BTreeMap<[u8; 32], Arc<FAsyncCardRepresentationTask>>,
-    material_sides: std::collections::HashMap<String, bool>,
+    material_sides: std::collections::HashMap<String, (bool, bool)>,
     distance_field: Option<FDistanceFieldBuildSettings>,
 }
 
 struct FGenerateCardMeshContext {
-    faces: Vec<Triangle>,
-    flags: Vec<bool>,
+    faces: Arc<[Triangle]>,
+    flags: Arc<[bool]>,
     budget: usize,
     distance_field: Option<FDistanceFieldBuildSettings>,
 }
 
+struct FDistanceFieldSource {
+    faces: Arc<[Triangle]>,
+    flags: Arc<[bool]>,
+    opaque: Vec<bool>,
+    settings: FDistanceFieldBuildSettings,
+}
+
 pub(crate) struct FAsyncCardRepresentationTask {
     bounds: ue_core::box_sphere_bounds::FBoxSphereBounds,
+    volume_source: Mutex<Option<FDistanceFieldSource>>,
+    volume: OnceLock<Result<Option<Arc<FDistanceFieldVolumeData>>, String>>,
     source: Mutex<Option<FGenerateCardMeshContext>>,
     data: OnceLock<Result<FCardRepresentationData, String>>,
 }
@@ -122,17 +132,13 @@ impl FCardRepresentationAsyncQueue {
         mesh: &FMeshDescription,
         slots: &[crate::static_material::FStaticMaterial],
         resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
-        force: bool,
-    ) -> Result<Vec<bool>, String> {
-        if force {
-            return Ok(vec![true; mesh.triangles.len()]);
-        }
+    ) -> Result<Vec<(bool, bool)>, String> {
         let mut groups = Vec::with_capacity(mesh.materials.len().max(1));
         for group in 0..mesh.materials.len().max(1) {
             let name = mesh.materials.get(group).map_or("", String::as_str);
             let material = crate::static_material::FStaticMaterial::resolve(slots, &[], name);
             let Some(path) = material else {
-                groups.push(false);
+                groups.push((false, true));
                 continue;
             };
             if let Some(&cached) = self.material_sides.get(path) {
@@ -141,11 +147,11 @@ impl FCardRepresentationAsyncQueue {
             }
             let sidedness =
                 match resolve(path).map_err(|e| format!("Find mesh card material {path}: {e}"))? {
-                    Some(file) => crate::material_input::FMaterialGraph::mesh_card_two_sided(
+                    Some(file) => crate::material_input::FMaterialGraph::mesh_card_material_flags(
                         &file, path, resolve,
                     )
                     .map_err(|e| format!("Read mesh card group {group}: {e}"))?,
-                    None => false,
+                    None => (false, true),
                 };
             self.material_sides.insert(path.to_owned(), sidedness);
             groups.push(sidedness);
@@ -197,8 +203,17 @@ impl FCardRepresentationAsyncQueue {
         path: &str,
         mesh: &FMeshDescription,
         settings: &crate::engine_types::FMeshBuildSettings,
-        flags: Vec<bool>,
+        material_flags: Vec<(bool, bool)>,
     ) -> Arc<FAsyncCardRepresentationTask> {
+        let (flags, opaque): (Vec<_>, Vec<_>) = material_flags
+            .into_iter()
+            .map(|(two, solid)| {
+                (
+                    two || settings.generate_distance_field_as_if_two_sided,
+                    solid,
+                )
+            })
+            .unzip();
         let mut key = blake3::Hasher::new();
         let budget = settings.max_lumen_mesh_cards;
         let distance_field = self.distance_field.map(|base| FDistanceFieldBuildSettings {
@@ -214,12 +229,14 @@ impl FCardRepresentationAsyncQueue {
         key.update(&flags.len().to_le_bytes());
         key.update(&(path.len() as u64).to_le_bytes());
         key.update(path.as_bytes());
-        for word in flags.chunks(64) {
-            let bits = word
-                .iter()
-                .enumerate()
-                .fold(0u64, |bits, (i, &flag)| bits | (u64::from(flag) << i));
-            key.update(&bits.to_le_bytes());
+        for channel in [&flags, &opaque] {
+            for word in channel.chunks(64) {
+                let bits = word
+                    .iter()
+                    .enumerate()
+                    .fold(0u64, |bits, (i, &flag)| bits | (u64::from(flag) << i));
+                key.update(&bits.to_le_bytes());
+            }
         }
         let task = self
             .pending
@@ -227,13 +244,25 @@ impl FCardRepresentationAsyncQueue {
             .or_insert_with(|| {
                 let bounds =
                     ue_core::box_sphere_bounds::FBoxSphereBounds::from_points(&mesh.positions);
-                let faces = mesh
+                let faces: Arc<[Triangle]> = mesh
                     .triangles
                     .iter()
                     .map(|face| face.map(|i| mesh.positions[i]))
                     .collect();
+                let flags: Arc<[bool]> = flags.into();
+                let volume_source =
+                    distance_field
+                        .filter(|s| s.resolution_scale > 0.)
+                        .map(|settings| FDistanceFieldSource {
+                            faces: Arc::clone(&faces),
+                            flags: Arc::clone(&flags),
+                            opaque,
+                            settings,
+                        });
                 Arc::new(FAsyncCardRepresentationTask {
                     bounds,
+                    volume_source: Mutex::new(volume_source),
+                    volume: OnceLock::new(),
                     source: Mutex::new(Some(FGenerateCardMeshContext {
                         faces,
                         flags,
@@ -258,7 +287,7 @@ impl FCardRepresentationAsyncQueue {
     ) -> Result<(), String> {
         let budget = settings.max_lumen_mesh_cards;
         let count = mesh.triangles.len();
-        if count == 0 || budget == 0 {
+        if count == 0 || (budget == 0 && self.distance_field.is_none()) {
             return Ok(());
         }
         if count.checked_mul(source.poses.len()) != Some(source.range.len())
@@ -279,12 +308,7 @@ impl FCardRepresentationAsyncQueue {
         }
         let resource = Arc::<str>::from(source.path.as_str());
         let flags = self
-            .material_flags(
-                mesh,
-                materials.slots,
-                materials.resolve,
-                settings.generate_distance_field_as_if_two_sided,
-            )
+            .material_flags(mesh, materials.slots, materials.resolve)
             .map_err(|e| format!("Build card sections for {}: {e}", source.path))?;
         let task = self.task(&source.path, mesh, settings, flags);
         let mut first = source.range.start;
@@ -309,6 +333,39 @@ impl FCardRepresentationAsyncQueue {
     }
 }
 impl FAsyncCardRepresentationTask {
+    /// Resolve the immutable sparse volume once across all component instances and card tasks.
+    fn distance_field(&self) -> Result<Option<&Arc<FDistanceFieldVolumeData>>, String> {
+        self.volume
+            .get_or_init(|| {
+                let Some(source) = self
+                    .volume_source
+                    .lock()
+                    .map_err(|e| format!("Lock distance field geometry: {e}"))?
+                    .take()
+                else {
+                    return Ok(None);
+                };
+                let bounds = [-1., 1.].map(|sign| {
+                    std::array::from_fn(|i| {
+                        (self.bounds.origin[i] + sign * self.bounds.box_extent[i]) as f32
+                    })
+                });
+                source
+                    .settings
+                    .generate_signed_distance_field_volume_data(
+                        bounds,
+                        &source.faces,
+                        &source.flags,
+                        &source.opaque,
+                    )
+                    .map(|v| v.map(Arc::new))
+                    .map_err(|e| format!("Build static mesh distance field: {e}"))
+            })
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|e| format!("Resolve mesh volume: {e}"))
+    }
+
     /// Resolve a source once even when multiple material sections request it concurrently.
     fn resolve(&self) -> Result<&FCardRepresentationData, String> {
         self.data
@@ -520,6 +577,25 @@ impl FStaticMeshInstance {
             }
         }
         (!bins.is_empty()).then(|| (source.resource.clone(), bins))
+    }
+
+    /// Retrieve the asset volume independently of the current instance transform.
+    pub fn distance_field_volume(
+        &self,
+        index: usize,
+    ) -> Result<Option<&Arc<FDistanceFieldVolumeData>>, String> {
+        let source = self.card_build.get(index).ok_or_else(|| {
+            format!(
+                "Unknown distance field instance {index} in {}",
+                self.package
+            )
+        })?;
+        source.task.distance_field().map_err(|e| {
+            format!(
+                "Resolve field for {} at {:?}: {e}",
+                source.resource, source.range
+            )
+        })
     }
 
     /// Resolve the local record selected by the Lumen scene update.

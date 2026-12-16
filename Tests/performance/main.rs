@@ -1,6 +1,7 @@
 mod animation;
 mod audio;
 mod base_pass;
+mod distance_field;
 mod landscape;
 mod lumen_reflections;
 mod material_texture;
@@ -50,6 +51,13 @@ fn compare_reference(median: Duration) -> Result<(), String> {
 fn main() -> Result<(), String> {
     let start = std::time::Instant::now();
     let size = (1920, 1080);
+    distance_field::measure().map_err(|e| format!("Sparse mesh field: {e}"))?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--distance-field")
+    {
+        return Ok(());
+    }
     ray_tracing_scene::measure().map_err(|e| format!("Ray scene benchmark: {e}"))?;
     render_graph::run().map_err(|e| format!("Graph benchmark: {e}"))?;
     landscape::run().map_err(|e| format!("Terrain benchmark: {e}"))?;

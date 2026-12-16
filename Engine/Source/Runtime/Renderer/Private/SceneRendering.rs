@@ -1,5 +1,9 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "DistanceFieldObjectManagement.rs"]
+pub mod distance_field_object_management;
+#[path = "DistanceFieldStreaming.rs"]
+pub mod distance_field_streaming;
 #[path = "FogRendering.rs"]
 pub mod fog_rendering;
 #[path = "Froxel/FroxelGridUtils.rs"]

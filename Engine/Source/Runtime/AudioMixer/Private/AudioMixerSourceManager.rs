@@ -11,6 +11,10 @@ pub mod audio_bus_subsystem;
 pub mod audio_device_notification_subsystem;
 #[path = "../Classes/Generators/AudioGenerator.rs"]
 pub mod audio_generator;
+#[path = "AudioMixerBlueprintLibrary.rs"]
+pub mod audio_mixer_blueprint_library;
+#[path = "AudioMixerBuffer.rs"]
+pub mod audio_mixer_buffer;
 #[path = "Quartz/AudioMixerClock.rs"]
 pub mod audio_mixer_clock;
 #[path = "Quartz/AudioMixerClockHandle.rs"]
@@ -57,8 +61,16 @@ pub mod render_scheduler;
 pub mod render_step;
 #[path = "SoundFileIO/SoundFile.rs"]
 pub mod sound_file;
+#[path = "SoundFileIO/SoundFileIO.rs"]
+pub mod sound_file_io;
 #[path = "SoundFileIO/SoundFileIOEnums.rs"]
 pub mod sound_file_io_enums;
+#[path = "SoundFileIO/SoundFileIOManager.rs"]
+pub mod sound_file_io_manager;
+#[path = "SoundFileIO/SoundFileIOManagerImpl.rs"]
+pub mod sound_file_io_manager_impl;
+#[path = "Generators/SoundWaveScrubber.rs"]
+pub mod sound_wave_scrubber;
 #[path = "AudioMixerSource.rs"]
 mod source;
 #[path = "AudioMixerSourceBuffer.rs"]

@@ -1,3 +1,5 @@
+#[path = "niagara_platform_and_interfaces.rs"]
+mod niagara_platform_and_interfaces;
 use niagara::compiled_data as compiled;
 use niagara::curve::UNiagaraDataInterfaceCurve;
 use niagara::data_set_accessor::store_half;
@@ -969,5 +971,7 @@ pub fn run() -> Result<(), String> {
     verify_collision_query_vm()?;
     verify_texture_and_rt2d_vm()?;
     verify_renderers_and_transfer()?;
+    niagara_platform_and_interfaces::run()
+        .map_err(|e| format!("Niagara platform & interfaces: {e}"))?;
     Ok(())
 }

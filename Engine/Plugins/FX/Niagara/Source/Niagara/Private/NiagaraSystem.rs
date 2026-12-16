@@ -45,6 +45,8 @@ pub mod mesh_props;
 pub mod neighbor_grid3d;
 #[path = "../Internal/NiagaraAnalytics.rs"]
 pub mod niagara_analytics;
+#[path = "NiagaraDataInterfaceAudioPlayer.rs"]
+pub mod niagara_audio_player;
 #[path = "../Classes/NiagaraCollision.rs"]
 pub mod niagara_collision;
 #[path = "../Public/NiagaraDataChannelCommon.rs"]
@@ -81,6 +83,14 @@ pub mod niagara_events;
 pub mod niagara_light_renderer_properties;
 #[path = "../Public/NiagaraMessageStore.rs"]
 pub mod niagara_message_store;
+#[path = "NiagaraDataInterfaceNeighborQuery.rs"]
+pub mod niagara_neighbor_query;
+#[path = "NiagaraParameterCollection.rs"]
+pub mod niagara_parameter_collection;
+#[path = "NiagaraDataInterfaceParticleRead.rs"]
+pub mod niagara_particle_read;
+#[path = "NiagaraPlatformSet.rs"]
+pub mod niagara_platform_set;
 #[path = "NiagaraRendererLights.rs"]
 pub mod niagara_renderer_lights;
 #[path = "../Public/NiagaraScriptRuntimeCookedData.rs"]
@@ -156,6 +166,8 @@ pub struct UNiagaraSystem {
     pub stateless: Vec<UNiagaraStatelessEmitter>,
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
     pub effect_type: Option<niagara_effect_type::UNiagaraEffectType>,
+    pub scalability_platform_set: niagara_platform_set::FNiagaraPlatformSet,
+    pub parameter_collections: Vec<niagara_parameter_collection::UNiagaraParameterCollection>,
     pub light_renderers: Vec<niagara_light_renderer_properties::UNiagaraLightRendererProperties>,
     pub sprite_renderers: Vec<sprite_props::UNiagaraSpriteRendererProperties>,
     pub ribbon_renderers: Vec<ribbon_props::UNiagaraRibbonRendererProperties>,
@@ -175,6 +187,8 @@ impl Default for UNiagaraSystem {
             stateless: Vec::new(),
             emitters: Vec::new(),
             effect_type: None,
+            scalability_platform_set: niagara_platform_set::FNiagaraPlatformSet::default(),
+            parameter_collections: Vec::new(),
             light_renderers: Vec::new(),
             sprite_renderers: Vec::new(),
             ribbon_renderers: Vec::new(),
@@ -190,6 +204,11 @@ impl UNiagaraSystem {
     /// Construct an empty programmable Niagara system asset.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Return whether this system is allowed to run under current Niagara scalability.
+    pub fn is_allowed_by_scalability(&self) -> bool {
+        self.scalability_platform_set.is_active()
     }
 }
 
@@ -341,6 +360,8 @@ impl UNiagaraSystem {
             emitters,
             stateless,
             effect_type: None,
+            scalability_platform_set: niagara_platform_set::FNiagaraPlatformSet::default(),
+            parameter_collections: Vec::new(),
             light_renderers: Vec::new(),
             sprite_renderers: Vec::new(),
             ribbon_renderers: Vec::new(),

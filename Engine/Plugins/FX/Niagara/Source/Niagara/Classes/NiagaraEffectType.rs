@@ -1,3 +1,5 @@
+use crate::niagara_platform_set::FNiagaraPlatformSet;
+
 /// Controls how frequently an effect type evaluates scalability checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ENiagaraScalabilityUpdateFrequency {
@@ -270,6 +272,20 @@ impl ENiagaraSignificanceHandler {
     }
 }
 
+/// Selective per-platform override for system scalability settings matching `FNiagaraSystemScalabilityOverride`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FNiagaraSystemScalabilityOverride {
+    pub platforms: FNiagaraPlatformSet,
+    pub b_override_distance_settings: bool,
+    pub b_cull_by_distance: bool,
+    pub max_distance: f32,
+    pub b_override_instance_count_settings: bool,
+    pub b_cull_max_instance_count: bool,
+    pub max_instances: i32,
+    pub b_override_per_system_instance_count_settings: bool,
+    pub b_cull_per_system_max_instance_count: bool,
+    pub max_system_instances: i32,
+}
 /// Shared scalability and budget classification asset matching `UNiagaraEffectType`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UNiagaraEffectType {
@@ -279,6 +295,8 @@ pub struct UNiagaraEffectType {
     pub significance_handler: ENiagaraSignificanceHandler,
     pub system_scalability_settings: Vec<FNiagaraSystemScalabilitySettings>,
     pub emitter_scalability_settings: Vec<FNiagaraEmitterScalabilitySettings>,
+    pub platform_system_entries: Vec<(FNiagaraPlatformSet, FNiagaraSystemScalabilitySettings)>,
+    pub platform_emitter_entries: Vec<(FNiagaraPlatformSet, FNiagaraEmitterScalabilitySettings)>,
     pub num_instances: i32,
     pub b_new_systems_since_last_scalability_update: bool,
 }
@@ -286,6 +304,13 @@ pub struct UNiagaraEffectType {
 impl UNiagaraEffectType {
     /// Return the first active platform system scalability settings or neutral defaults.
     pub fn get_active_system_scalability_settings(&self) -> FNiagaraSystemScalabilitySettings {
+        if let Some((_, settings)) = self
+            .platform_system_entries
+            .iter()
+            .find(|(p, _)| p.is_active())
+        {
+            return *settings;
+        }
         self.system_scalability_settings
             .iter()
             .copied()
@@ -295,6 +320,13 @@ impl UNiagaraEffectType {
 
     /// Return the first active platform emitter scalability settings or neutral defaults.
     pub fn get_active_emitter_scalability_settings(&self) -> FNiagaraEmitterScalabilitySettings {
+        if let Some((_, settings)) = self
+            .platform_emitter_entries
+            .iter()
+            .find(|(p, _)| p.is_active())
+        {
+            return *settings;
+        }
         self.emitter_scalability_settings
             .iter()
             .copied()
@@ -302,6 +334,29 @@ impl UNiagaraEffectType {
             .unwrap_or_default()
     }
 
+    /// Resolve active system scalability settings and apply the first active override.
+    pub fn resolve_system_scalability_with_overrides(
+        &self,
+        overrides: &[FNiagaraSystemScalabilityOverride],
+    ) -> FNiagaraSystemScalabilitySettings {
+        let mut resolved = self.get_active_system_scalability_settings();
+        if let Some(ov) = overrides.iter().find(|o| o.platforms.is_active()) {
+            if ov.b_override_distance_settings {
+                resolved.b_cull_by_distance = ov.b_cull_by_distance;
+                resolved.max_distance = ov.max_distance;
+            }
+            if ov.b_override_instance_count_settings {
+                resolved.b_cull_max_instance_count = ov.b_cull_max_instance_count;
+                resolved.max_instances = ov.max_instances;
+            }
+            if ov.b_override_per_system_instance_count_settings {
+                resolved.b_cull_per_system_max_instance_count =
+                    ov.b_cull_per_system_max_instance_count;
+                resolved.max_system_instances = ov.max_system_instances;
+            }
+        }
+        resolved
+    }
     /// Evaluate distance, budget, and visibility culling for one managed instance.
     pub fn evaluate_culling(
         &self,

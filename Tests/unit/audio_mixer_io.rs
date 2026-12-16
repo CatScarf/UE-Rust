@@ -1,3 +1,5 @@
+#[path = "audio_sound_file_io.rs"]
+mod audio_sound_file_io;
 use audio_mixer::audio_mixer_clock::{FQuartzClock, FQuartzClockTickRate, FQuartzTimeSignature};
 use audio_mixer::bus::EBusSendType;
 use audio_mixer::channel_maps;
@@ -961,5 +963,6 @@ pub fn run() -> Result<(), String> {
     loudness_block_meter().map_err(|e| format!("Loudness block meter: {e}"))?;
     audio_mixer_interfaces().map_err(|e| format!("Audio mixer interfaces: {e}"))?;
     audio_mixer_cvars().map_err(|e| format!("Audio mixer CVars: {e}"))?;
+    audio_sound_file_io::run().map_err(|e| format!("Audio sound file IO: {e}"))?;
     Ok(())
 }

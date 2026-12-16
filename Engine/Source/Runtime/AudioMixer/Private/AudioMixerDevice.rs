@@ -120,6 +120,9 @@ pub struct FMixerDevice {
     loudness_monitor: Option<FLoudnessMonitor>,
     pub output_watchdog: FAudioOutputWatchdog,
     pub b_is_using_null_device: bool,
+    b_is_recording: bool,
+    b_recording_paused: bool,
+    recorded_buffer: Vec<f32>,
     required_submix_ids: [Option<u32>; 4],
     pub b_initialized: bool,
     pub master_fade_volume: f32,
@@ -166,6 +169,9 @@ impl FMixerDevice {
             loudness_monitor: None,
             output_watchdog: FAudioOutputWatchdog::new(initial_device, "Software".to_string(), now),
             b_is_using_null_device: false,
+            b_is_recording: false,
+            b_recording_paused: false,
+            recorded_buffer: Vec::new(),
             required_submix_ids: [None; 4],
             b_initialized: false,
             master_fade_volume: 1.0,
@@ -217,6 +223,43 @@ impl FMixerDevice {
     /// Return the device output watchdog mutably.
     pub fn get_output_watchdog_mut(&mut self) -> &mut FAudioOutputWatchdog {
         &mut self.output_watchdog
+    }
+
+    /// Begin recording master output audio (including silent render blocks).
+    pub fn start_recording(&mut self, expected_duration_sec: f32) {
+        self.recorded_buffer.clear();
+        if expected_duration_sec > 0.0 {
+            let cap = (expected_duration_sec * self.sample_rate) as usize
+                * self.num_output_channels.max(1);
+            self.recorded_buffer.reserve(cap.min(48_000 * 60 * 8));
+        }
+        self.b_is_recording = true;
+        self.b_recording_paused = false;
+    }
+
+    /// Pause capturing audio into the active master recording buffer.
+    pub fn pause_recording(&mut self) {
+        if self.b_is_recording {
+            self.b_recording_paused = true;
+        }
+    }
+
+    /// Resume capturing audio into the active master recording buffer.
+    pub fn resume_recording(&mut self) {
+        if self.b_is_recording {
+            self.b_recording_paused = false;
+        }
+    }
+
+    /// Stop recording and return `(samples, num_channels, sample_rate)`.
+    pub fn stop_recording(&mut self) -> (Vec<f32>, usize, f32) {
+        self.b_is_recording = false;
+        self.b_recording_paused = false;
+        (
+            std::mem::take(&mut self.recorded_buffer),
+            self.num_output_channels,
+            self.sample_rate,
+        )
     }
 
     /// Initialize UE required Main, BaseDefault, Reverb, and Eq submixes and wire effect control.
@@ -403,6 +446,10 @@ impl FMixerDevice {
             }
         }
         let now = platform_seconds();
+        if self.b_is_recording && !self.b_recording_paused {
+            self.recorded_buffer
+                .extend_from_slice(&output[..frames * channels]);
+        }
         if let Some(monitor) = &self.loudness_monitor {
             monitor.on_render_exit(output, channels as i32, self.b_is_using_null_device);
         }

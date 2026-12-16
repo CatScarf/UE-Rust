@@ -13,7 +13,7 @@ pub enum FRHIScenePart<'a> {
 pub struct FRHIRayTracingGeometry<'a> {
     pub source: &'a FShaderParameters,
     pub user_data: u32,
-    pub instance_masks: Arc<[u8]>,
+    pub instance_masks: Arc<[crate::FRayTracingInstanceMaskAndFlags]>,
     pub stride: usize,
 }
 
@@ -38,6 +38,43 @@ impl<'a> FRHISceneLayout<'a> {
     /// Keep the copy order identical to the shader's view-relative row addressing.
     pub fn parts(&self) -> &[FRHIScenePart<'a>] {
         &self.parts
+    }
+
+    /// Recover a contiguous dynamic table from the same disjoint spans used by the GPU upload.
+    pub fn parameter_table<'b>(
+        &self,
+        scene: &'b [u8],
+        [row, words]: [usize; 2],
+    ) -> Result<&'b [u8], String> {
+        let start = row.checked_mul(16).ok_or("Scene row address overflow")?;
+        let size = words.checked_mul(4).ok_or("Scene table length overflow")?;
+        let end = start.checked_add(size).ok_or("Scene table end overflow")?;
+        if end > self.bytes || size == 0 {
+            return Err(format!("Invalid scene table range {start}..{end}"));
+        }
+        let mut base = 0usize;
+        for part in &self.parts {
+            let bytes = match part {
+                FRHIScenePart::Parameters(range) => {
+                    if start >= base && end - base <= range.len() {
+                        let first = range.start + (start - base);
+                        return scene
+                            .get(first..first + size)
+                            .ok_or_else(|| format!("Missing scene table at {first}"));
+                    }
+                    range.len()
+                }
+                FRHIScenePart::Geometry(data) => data.bytes().len(),
+                FRHIScenePart::Mips { rows, .. } => rows.len() * 16,
+            };
+            base += bytes;
+            if base > start {
+                break;
+            }
+        }
+        Err(format!(
+            "Scene range {start}..{end} does not identify a parameter table"
+        ))
     }
 
     /// Report the byte address of the next view's first parameter.

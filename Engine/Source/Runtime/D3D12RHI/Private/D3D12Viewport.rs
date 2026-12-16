@@ -7,6 +7,20 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         Ok(())
     }
 
+    /// Gather only the requested temporal producers during a warm presentation.
+    fn request_history_sample(&mut self) -> Result<(), String> {
+        if self.sample_histories || self.dump_path.is_some() || self.last_histories.is_some() {
+            return Err("Another frame readback is pending".into());
+        }
+        self.sample_histories = true;
+        Ok(())
+    }
+
+    /// Transfer the previous presentation's measured state to the editor.
+    fn take_history_sample(&mut self) -> Option<render_core::dump_gpu::FTemporalHistorySample> {
+        self.last_histories.take()
+    }
+
     /// Consume a capture request exactly once at the next frame boundary.
     fn dump_gpu(&mut self, directory: std::path::PathBuf) -> Result<(), String> {
         if self.dump_path.is_some() {
@@ -581,6 +595,7 @@ impl FD3D12DynamicRHI {
         let path = self.dump_path.take();
         let mut dump =
             dump_gpu::FDump::new(self, list, path).map_err(|e| format!("Start GPU dump: {e}"))?;
+        let validating = std::mem::take(&mut self.sample_histories);
         let mut stamp = || {
             if let Some(q) = &mut queries {
                 q.stamp(list);
@@ -1757,6 +1772,28 @@ impl FD3D12DynamicRHI {
             }
         }
         let labels = frame.map_or(&[][..], |f| f.layout.primitive_labels.as_slice());
+        self.last_histories = if validating {
+            Some(
+                dump.histories()
+                    .map_err(|e| format!("Read temporal producers: {e}"))?,
+            )
+        } else {
+            None
+        };
+        if let Some(history) = &mut self.last_histories {
+            let rendered = frame.ok_or("Temporal validation requires a scene")?;
+            let cards = &rendered
+                .base_pass
+                .ok_or("Missing surface cache pass")?
+                .card_capture;
+            let table = rendered
+                .layout
+                .parameter_table(rendered.scene, cards.page_table)
+                .map_err(|e| format!("Read resident page table: {e}"))?;
+            history
+                .record_pages(table)
+                .map_err(|e| format!("Validate surface cache residency: {e}"))?;
+        }
         dump.finish(external, labels)
             .map_err(|e| format!("Save GPU frame: {e}"))?;
         drop(allocator);

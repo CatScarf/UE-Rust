@@ -422,8 +422,58 @@ pub fn component() {
     assert!(UDirectionalLightComponent::from_fields(&[bad], 0, rotation).is_err());
 }
 
+/// Require all temporal producers and reject page churn even with constant scene color.
+fn check_temporal_preflight() -> Result<(), String> {
+    use render_core::dump_gpu::{FCaptureStability, FTemporalHistorySample};
+    let mut check = FCaptureStability::parse("2,1,2,0.5,0.01")
+        .map_err(|e| format!("Configure history window: {e}"))?;
+    let mut sample = FTemporalHistorySample::default();
+    assert!(check.observe_history(sample.clone()).is_err());
+    let packed = (0x3c0u32 | (0x3c0 << 11) | (0x1e0 << 22)).to_le_bytes();
+    let mut eye = [0u8; 52];
+    eye[40..52].copy_from_slice(&1f32.to_le_bytes().repeat(3));
+    let color = 0x3c00u16.to_le_bytes().repeat(16);
+    let records: [(&str, &str, &[u8]); 7] = [
+        ("Lumen.SceneIndirectLighting", "PF_FloatR11G11B10", &packed),
+        (
+            "Lumen.RadianceCache.FinalRadianceAtlas",
+            "PF_FloatR11G11B10",
+            &packed,
+        ),
+        ("Lumen.Radiosity.NumFramesAccumulatedAtlas", "PF_G8", &[8]),
+        ("GatherHistory", "GatherHistory", &color),
+        ("ReflectionTemporal", "ReflectionHistory", &color[..24]),
+        ("EyeAdaptationBuffer", "EyeHistory", &eye),
+        ("SceneColor", "PF_FloatRGBA", &color[..8]),
+    ];
+    for (name, format, data) in records {
+        sample
+            .record(name, format, [1, 1], data)
+            .map_err(|e| format!("Record test {name}: {e}"))?;
+    }
+    let frame = [0u8; 4];
+    sample
+        .record_pages(&[1; 8])
+        .map_err(|e| format!("Initialize mapping: {e}"))?;
+    assert_eq!(sample.means().next().map(|v| v.1), Some([1.; 4]));
+    assert_eq!(check.observe_history(sample.clone()), Ok([0.; 2]));
+    assert!(check.observe(&frame, [1, 1], [0, 0, 1, 1]).is_ok());
+    let mut changed = sample.clone();
+    changed
+        .record_pages(&[2; 8])
+        .map_err(|e| format!("Replace mapping: {e}"))?;
+    assert!(check.observe_history(changed).is_err());
+    assert_eq!(check.observe_history(sample), Ok([0.; 2]));
+    assert!(check.observe(&frame, [1, 1], [0, 0, 1, 1]).is_ok());
+    assert!(check.ready());
+    Ok(())
+}
+
 /// Verify GPU frame decoding across native packed data and uncompressed D3D12 targets.
 pub fn dump_gpu() {
+    if let Err(error) = check_temporal_preflight() {
+        panic!("{error}")
+    }
     use render_core::dump_gpu::{FCaptureClock, FCaptureStability, pixel};
     let Ok(mut stability) = FCaptureStability::parse("3,1,2,0.75") else {
         panic!("Invalid presentation limits")

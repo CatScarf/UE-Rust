@@ -3548,7 +3548,7 @@ impl FSurfaceCacheAtlas {
         stage: rhi::ERHIRadiosityPass,
         state: D3D12_RESOURCE_STATES,
     ) -> Result<(), String> {
-        if !dump.active() {
+        if !dump.active() && !dump.checking_histories() {
             return Ok(());
         }
         for &layer in stage.outputs(self.hit_distance.is_some()) {

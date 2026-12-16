@@ -106,6 +106,8 @@ struct FPrimaryViewState {
 pub struct FD3D12DynamicRHI {
     pub adapter: FD3D12AdapterDesc,
     dump_path: Option<std::path::PathBuf>,
+    sample_histories: bool,
+    last_histories: Option<render_core::dump_gpu::FTemporalHistorySample>,
     profile_gpu: bool,
     graph_allocator: render_core::render_graph_allocator::FRDGAllocator,
     exposure_allocator: render_core::render_graph_allocator::FRDGAllocator,
@@ -399,6 +401,8 @@ impl FD3D12DynamicRHI {
             probe_resolution: Default::default(),
             primary: None,
             dump_path: None,
+            sample_histories: false,
+            last_histories: None,
             profile_gpu: false,
             graph_allocator: Default::default(),
             exposure_allocator: Default::default(),

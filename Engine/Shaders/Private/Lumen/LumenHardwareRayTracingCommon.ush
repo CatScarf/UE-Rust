@@ -1,17 +1,22 @@
 #if UE_INLINE_RAY_TRACING
 RaytracingAccelerationStructure LumenAccelerationStructure : register(t15);
 StructuredBuffer<uint2> LumenTriangleMap : register(t16);
-static const uint LUMEN_INSTANCE_SHADOW=0x10000000u;
-static const uint LUMEN_INSTANCE_INDIRECT=0x20000000u;
-static const uint LUMEN_INSTANCE_REFLECTION=0x40000000u;
-static const uint LUMEN_INSTANCE_NO_CULL=0x80000000u;
+static const uint LUMEN_INSTANCE_SHADOW=0x04u;
+static const uint LUMEN_INSTANCE_INDIRECT=0x10u;
+static const uint LUMEN_INSTANCE_REFLECTION=0x20u;
+
+// Each geometry is indexed locally; the prefix table follows TLAS descriptor order.
+uint LumenFaceIndex(uint instanceIndex,uint primitiveIndex)
+{
+    return LumenTriangleMap[instanceIndex].x+primitiveIndex;
+}
 
 // Reuse the original scene material and triangle attributes after hardware traversal.
 uint LumenTriangleAddress(uint first,uint triangleIndex,out uint primitive)
 {
     uint2 record=LumenTriangleMap[triangleIndex];
     primitive=first+5*(record.x&0x07ffffffu);
-    return asuint(Scene[primitive+2].x)+(record.y&0x0fffffffu);
+    return asuint(Scene[primitive+2].x)+record.y;
 }
 
 // Recover interpolants from the original uncompressed vertex-instance stream.
@@ -40,12 +45,7 @@ bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 po
     if(optics.x!=1)return true;
     return TestMaterialMask(program,optics,position,LumenFaceNormal(face,direction),LumenHitUV(face,primitive,bary));
 }
-// Test shadow participation independently of the diffuse and reflection instance masks.
-bool LumenCastsShadow(uint triangleIndex)
-{
-    uint2 record=LumenTriangleMap[triangleIndex];
-    return (record.x&0x20000000u)!=0 && (record.y&LUMEN_INSTANCE_SHADOW)!=0;
-}
+
 
 // Lumen minimal payloads test segment flags without fetching alpha textures.
 bool LumenMinimalRayAnyHitShader(uint userData,bool shadowRay)
@@ -71,13 +71,13 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
         ray.Direction=segment/ray.TMax;
     }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH|RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_SHADOW,ray);
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        if(!LumenCastsShadow(query.CandidatePrimitiveIndex()))continue;
+        uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
         float3 candidatePosition=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
-        if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
+        if(AcceptLumenIntersection(first,index,
             query.CandidateTriangleBarycentrics(),candidatePosition,ray.Direction))
             query.CommitNonOpaqueTriangleHit();
     }
@@ -98,20 +98,21 @@ uint TraceLumenHardware(uint first,float3 origin,float3 direction,float minimum,
     ray.TMin=minimum;
     ray.TMax=limit;
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,LUMEN_INSTANCE_INDIRECT,ray);
     while(query.Proceed())
     {
         if(query.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
         {
-            if((LumenTriangleMap[query.CandidatePrimitiveIndex()].y&LUMEN_INSTANCE_INDIRECT)==0)continue;
+            uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
             float3 p=origin+direction*query.CandidateTriangleRayT();
-            if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),query.CandidateTriangleBarycentrics(),p,direction))
+            if(AcceptLumenIntersection(first,index,query.CandidateTriangleBarycentrics(),p,direction))
                 query.CommitNonOpaqueTriangleHit();
         }
     }
     if(query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return 0;
     uint primitive;
-    face=LumenTriangleAddress(first,query.CommittedPrimitiveIndex(),primitive);
+    uint index=LumenFaceIndex(query.CommittedInstanceIndex(),query.CommittedPrimitiveIndex());
+    face=LumenTriangleAddress(first,index,primitive);
     float2 bary=query.CommittedTriangleBarycentrics();
     uv=LumenHitUV(face,primitive,bary);
     position=origin+direction*query.CommittedRayT();
@@ -181,12 +182,9 @@ bool AcceptLumenReceiverHit(uint userData,float distanceToHit,bool frontFace)
 bool AcceptLumenMinimalHit(uint triangleIndex,bool frontFace,float distanceToHit,uint policy)
 {
     uint2 record=LumenTriangleMap[triangleIndex];
-    uint mask=policy==LUMEN_CULL_BACK_FACES?LUMEN_INSTANCE_REFLECTION:LUMEN_INSTANCE_INDIRECT;
-    if((record.y&mask)==0 || !LumenMinimalRayAnyHitShader(record.x,false))return false;
-    uint mode=LumenSelfIntersectionMode(policy);
-    if(mode==LUMEN_SELF_ANY_HIT)return AcceptLumenReceiverHit(record.x,distanceToHit,frontFace);
-    if(mode==LUMEN_SELF_RETRACE || policy==LUMEN_KEEP_BACK_FACES)return true;
-    return frontFace || (record.y&LUMEN_INSTANCE_NO_CULL)!=0;
+    if(!LumenMinimalRayAnyHitShader(record.x,false))return false;
+    return LumenSelfIntersectionMode(policy)!=LUMEN_SELF_ANY_HIT ||
+        AcceptLumenReceiverHit(record.x,distanceToHit,frontFace);
 }
 
 // Trace a minimal payload while preserving geometric orientation independently of shading normals.
@@ -200,7 +198,14 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
         return result;
     }
     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-    query.TraceRayInline(LumenAccelerationStructure,RAY_FLAG_NONE,255,ray);
+    uint mode=LumenSelfIntersectionMode(policy);
+    uint flags=RAY_FLAG_NONE;
+    if(mode==LUMEN_SELF_DISABLED && policy!=LUMEN_KEEP_BACK_FACES)
+        flags|=RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+    if(mode==LUMEN_SELF_ANY_HIT && ray.TMin<max(ExposureLuminance.x,ExposureLuminance.y))
+        flags|=RAY_FLAG_FORCE_NON_OPAQUE;
+    uint mask=policy==LUMEN_CULL_BACK_FACES?LUMEN_INSTANCE_REFLECTION:LUMEN_INSTANCE_INDIRECT;
+    query.TraceRayInline(LumenAccelerationStructure,flags,mask,ray);
     uint maxIterations=asuint(ExposurePercentiles.y)&0x3fffffffu;
     uint iterations=0;
     while(query.Proceed())
@@ -211,7 +216,8 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
             break;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        if(AcceptLumenMinimalHit(query.CandidatePrimitiveIndex(),query.CandidateTriangleFrontFace(),
+        uint index=LumenFaceIndex(query.CandidateInstanceIndex(),query.CandidatePrimitiveIndex());
+        if(AcceptLumenMinimalHit(index,query.CandidateTriangleFrontFace(),
                                  query.CandidateTriangleRayT(),policy))
             query.CommitNonOpaqueTriangleHit();
     }
@@ -219,11 +225,12 @@ FLumenMinimalRayResult TraceLumenMinimalRay(uint first,RayDesc ray,uint policy)
     if(query.CommittedStatus()==COMMITTED_TRIANGLE_HIT)
     {
         uint primitive;
-        result.face=LumenTriangleAddress(first,query.CommittedPrimitiveIndex(),primitive);
+        uint index=LumenFaceIndex(query.CommittedInstanceIndex(),query.CommittedPrimitiveIndex());
+        result.face=LumenTriangleAddress(first,index,primitive);
         result.primitive=primitive;
         result.distance=query.CommittedRayT();
         result.frontFace=query.CommittedTriangleFrontFace();
-        result.twoSided=LumenTwoSided(query.CommittedPrimitiveIndex());
+        result.twoSided=LumenTwoSided(index);
     }
     return result;
 }

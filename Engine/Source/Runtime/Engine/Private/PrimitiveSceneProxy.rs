@@ -8,6 +8,8 @@ pub struct FPrimitiveSceneProxy {
     pub visible_in_ray_tracing: bool,
     pub visible_in_reflections: bool,
     pub cast_hidden_shadow: bool,
+    pub reverse_culling: bool,
+    pub first_person_world_space_representation: bool,
     pub emissive_light_source: bool,
     pub affect_dynamic_indirect_lighting: bool,
     pub affect_indirect_lighting_while_hidden: bool,
@@ -31,13 +33,17 @@ pub struct FLumenPrimitiveTracing {
 impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
     /// Snapshot flags before a component can change on the game thread.
     fn from(source: UPrimitiveComponent) -> Self {
+        let world_space = source.first_person_primitive_type
+            == crate::primitive_component::EFirstPersonPrimitiveType::WorldSpaceRepresentation;
         Self {
             bounds_scale: source.bounds_scale,
             min_draw_distance: source.min_draw_distance,
             draw_in_game: source.visible && !source.hidden_in_game,
             visible_in_ray_tracing: source.visible_in_ray_tracing,
             visible_in_reflections: source.visible_in_reflections,
-            cast_hidden_shadow: source.cast_hidden_shadow,
+            cast_hidden_shadow: source.cast_hidden_shadow && !world_space,
+            reverse_culling: source.reverse_culling,
+            first_person_world_space_representation: world_space,
             emissive_light_source: source.emissive_light_source,
             affect_dynamic_indirect_lighting: source.affect_dynamic_indirect_lighting,
             affect_indirect_lighting_while_hidden: source.affect_dynamic_indirect_lighting

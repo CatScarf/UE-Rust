@@ -63,9 +63,248 @@ impl FFrameDelta {
     }
 }
 
+/// Reduced history statistics read after a presentation fence without exporting a frame.
+#[derive(Default, Debug, Clone)]
+pub struct FTemporalHistorySample {
+    pages: std::sync::Arc<[u8]>,
+    planes: [Option<FHistoryPlane>; 7],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FHistoryPlane {
+    extent: [u32; 2],
+    values: [f64; 4],
+}
+
+impl FTemporalHistorySample {
+    const NAMES: [&'static str; 7] = [
+        "Lumen.SceneIndirectLighting",
+        "Lumen.Radiosity.NumFramesAccumulatedAtlas",
+        "Lumen.RadianceCache.FinalRadianceAtlas",
+        "GatherHistory",
+        "ReflectionTemporal",
+        "EyeAdaptationBuffer",
+        "SceneColor",
+    ];
+
+    /// Limit the preflight to persistent producers and the integrated scene.
+    pub fn requires(name: &str) -> bool {
+        Self::NAMES.contains(&name)
+    }
+
+    /// Accumulate positive packed atlas values without including row padding.
+    fn packed(bytes: &[u8], count: usize) -> Result<[f64; 4], String> {
+        let (words, tail) = bytes.as_chunks::<4>();
+        if !tail.is_empty() || words.len() != count {
+            return Err("Invalid packed atlas length".into());
+        }
+        let mut sums = [0.; 4];
+        for &bytes in words {
+            let word = u32::from_le_bytes(bytes);
+            if word == 0 {
+                continue;
+            }
+            let channels = [
+                ((word & 2047) << 4) as u16,
+                (((word >> 11) & 2047) << 4) as u16,
+                ((word >> 22) << 5) as u16,
+            ];
+            for (sum, channel) in sums.iter_mut().zip(channels) {
+                *sum += f64::from(half(channel))
+            }
+            sums[3] += 1.;
+        }
+        Ok(sums)
+    }
+
+    /// Read the stored floating point channels in a temporal history row.
+    fn color(row: &[u8]) -> [f64; 3] {
+        std::array::from_fn(|i| f64::from(half(u16::from_le_bytes([row[i * 2], row[i * 2 + 1]]))))
+    }
+
+    /// Keep age separate from radiance so stable brightness cannot mask a history reset.
+    fn history(name: &str, bytes: &[u8], count: usize) -> Result<[f64; 4], String> {
+        let stride = match name {
+            "GatherHistory" => 32,
+            "ReflectionTemporal" => 16,
+            _ => 8,
+        };
+        let size = count
+            .checked_mul(stride)
+            .ok_or("History byte count overflow")?;
+        let records = bytes
+            .get(..size)
+            .ok_or_else(|| format!("Missing {name} records"))?;
+        let mut sums = [0.; 4];
+        for record in records.chunks_exact(stride) {
+            let age = match stride {
+                32 => f64::from(record[14]),
+                16 => f64::from(half(u16::from_le_bytes([record[6], record[7]]))),
+                _ => 1.,
+            };
+            if stride == 16 && age <= 0. {
+                continue;
+            }
+            for (sum, c) in sums.iter_mut().zip(Self::color(record)) {
+                *sum += c;
+            }
+            sums[3] += age;
+        }
+        Ok(sums)
+    }
+
+    /// Validate producer formats before interpreting a staging allocation.
+    pub fn record(
+        &mut self,
+        name: &str,
+        format: &str,
+        extent: [u32; 2],
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let index = Self::NAMES
+            .iter()
+            .position(|&n| n == name)
+            .ok_or_else(|| format!("Unknown history {name}"))?;
+        let count = (extent[0] as usize)
+            .checked_mul(extent[1] as usize)
+            .filter(|&n| n != 0)
+            .ok_or_else(|| format!("Empty or overflowing history {extent:?}"))?;
+        let mut values = match (name, format) {
+            (
+                "Lumen.SceneIndirectLighting" | "Lumen.RadianceCache.FinalRadianceAtlas",
+                "PF_FloatR11G11B10",
+            ) => Self::packed(bytes, count).map_err(|e| format!("Reduce {name}: {e}"))?,
+            ("Lumen.Radiosity.NumFramesAccumulatedAtlas", "PF_G8") if bytes.len() == count => {
+                let sum = bytes.iter().map(|&n| u64::from(n)).sum::<u64>();
+                [
+                    sum as f64,
+                    bytes.iter().filter(|&&n| n != 0).count() as f64,
+                    0.,
+                    0.,
+                ]
+            }
+            ("EyeAdaptationBuffer", "EyeHistory") => {
+                let [current, target, luminance] = bytes
+                    .get(40..52)
+                    .and_then(|row| row.as_chunks::<4>().0.first_chunk::<3>())
+                    .ok_or("Missing exposure ring")?
+                    .map(f32::from_le_bytes);
+                if current <= 0. || target <= 0. {
+                    return Err("Uninitialized eye adaptation".into());
+                }
+                [current, target, luminance, 0.].map(|x| f64::from(x) * count as f64)
+            }
+            ("GatherHistory", "GatherHistory")
+            | ("ReflectionTemporal", "ReflectionHistory")
+            | ("SceneColor", "PF_FloatRGBA") => {
+                Self::history(name, bytes, count).map_err(|e| format!("Reduce {name}: {e}"))?
+            }
+            _ => {
+                return Err(format!(
+                    "Unexpected history layout {name} {format} {extent:?}"
+                ));
+            }
+        };
+        for v in &mut values {
+            *v /= count as f64;
+            if !v.is_finite() {
+                return Err(format!("Non-finite history {name}"));
+            }
+        }
+        if self.planes[index]
+            .replace(FHistoryPlane { extent, values })
+            .is_some()
+        {
+            return Err(format!("Ambiguous history output {name}"));
+        }
+        Ok(())
+    }
+
+    /// Freeze the virtual-to-physical map independently from lighting age.
+    pub fn record_pages(&mut self, table: &[u8]) -> Result<(), String> {
+        if table.is_empty() || !table.len().is_multiple_of(8) || table.iter().all(|&byte| byte == 0)
+        {
+            return Err(format!(
+                "Inactive surface cache page table ({} bytes)",
+                table.len()
+            ));
+        }
+        self.pages = table.into();
+        Ok(())
+    }
+
+    /// Report the monitored mean channels without exposing resource contents.
+    pub fn means(&self) -> impl Iterator<Item = (&'static str, [f64; 4])> + '_ {
+        Self::NAMES
+            .into_iter()
+            .zip(self.planes)
+            .filter_map(|(name, plane)| plane.map(|p| (name, p.values)))
+    }
+
+    /// Require initialized resources and a consistent viewport throughout the sampling window.
+    fn validate(&self) -> Result<(), String> {
+        if self.pages.is_empty() {
+            return Err("No resident surface cache pages".into());
+        }
+        for (name, plane) in Self::NAMES.into_iter().zip(&self.planes) {
+            let plane = plane.ok_or_else(|| format!("Missing temporal producer {name}"))?;
+            if plane.values.iter().all(|&v| v == 0.) {
+                return Err(format!("No active history in {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compare like-for-like channel means relative to the earlier sample.
+    pub fn check(&self, earlier: &Self, limit: f64) -> Result<f64, String> {
+        if self.pages != earlier.pages {
+            let changed = self
+                .pages
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(earlier.pages.as_chunks::<8>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            return Err(format!(
+                "Unsettled surface cache mapping: {} -> {} entries, {changed} changed",
+                earlier.pages.len() / 8,
+                self.pages.len() / 8
+            ));
+        }
+        self.validate()
+            .map_err(|e| format!("Check history sample: {e}"))?;
+        let mut peak = 0f64;
+        for (index, name) in Self::NAMES.iter().enumerate() {
+            let a = earlier.planes[index].ok_or_else(|| format!("Missing previous {name}"))?;
+            let b = self.planes[index].ok_or_else(|| format!("Missing current {name}"))?;
+            if a.extent != b.extent {
+                return Err(format!("Changed history dimensions for {name}"));
+            }
+            for (lane, (before, now)) in a.values.into_iter().zip(b.values).enumerate() {
+                if before == now {
+                    continue;
+                }
+                let drift = ((now - before) / before).abs();
+                if !drift.is_finite() || drift > limit {
+                    return Err(format!(
+                        "Unsettled {name}[{lane}] {before} -> {now}, drift {drift}, limit {limit}"
+                    ));
+                }
+                peak = peak.max(drift);
+            }
+        }
+        Ok(peak)
+    }
+}
+
 /// Validate a terminal sequence of real presentations before starting a GPU capture.
 pub struct FCaptureStability {
     frames: u64,
+    history_limit: Option<f64>,
+    initial_history: Option<FTemporalHistorySample>,
+    last_history: Option<FTemporalHistorySample>,
+    history_samples: u64,
     limits: [f64; 3],
     extent: Option<([u32; 2], [u32; 4])>,
     first: Vec<[u8; 4]>,
@@ -78,8 +317,21 @@ impl FCaptureStability {
     /// Parse the preflight length and explicit MAE, RMS and per-channel drift budgets.
     pub fn parse(input: &str) -> Result<Self, String> {
         let fields: Vec<_> = input.split(',').collect();
-        let [length, mae, rms, drift] = fields.as_slice() else {
-            return Err("Expected frames,mae,rmse,drift for GPU stability".into());
+        let [length, mae, rms, drift, extra @ ..] = fields.as_slice() else {
+            return Err("Expected frames,mae,rmse,drift[,history] for GPU stability".into());
+        };
+        let history_limit = match extra {
+            [] => None,
+            [value] => {
+                let limit = value
+                    .parse::<f64>()
+                    .map_err(|e| format!("Parse history drift budget: {e}"))?;
+                if !limit.is_finite() || !(0.0..1.0).contains(&limit) {
+                    return Err(format!("Invalid relative history drift {limit}"));
+                }
+                Some(limit)
+            }
+            _ => return Err("Too many GPU stability fields".into()),
         };
         let frames = length
             .parse::<u64>()
@@ -99,6 +351,10 @@ impl FCaptureStability {
         Ok(Self {
             frames,
             limits,
+            history_limit,
+            initial_history: None,
+            last_history: None,
+            history_samples: 0,
             extent: None,
             first: Vec::new(),
             previous: Vec::new(),
@@ -176,9 +432,35 @@ impl FCaptureStability {
         Ok(measured)
     }
 
+    /// Select internal history checks only for captures that explicitly request them.
+    pub fn requires_history(&self) -> bool {
+        self.history_limit.is_some()
+    }
+
+    /// Compare both adjacent samples and total drift before admitting another presentation.
+    pub fn observe_history(&mut self, next: FTemporalHistorySample) -> Result<[f64; 2], String> {
+        let limit = self.history_limit.ok_or("No relative history budget")?;
+        if self.samples != self.history_samples {
+            return Err("History and presentation windows are out of step".into());
+        }
+        next.validate()
+            .map_err(|e| format!("Validate temporal producers: {e}"))?;
+        let initial = self.initial_history.get_or_insert_with(|| next.clone());
+        let span = next
+            .check(initial, limit)
+            .map_err(|e| format!("History since first frame: {e}"))?;
+        let step = next
+            .check(self.last_history.as_ref().unwrap_or(initial), limit)
+            .map_err(|e| format!("Consecutive histories: {e}"))?;
+        self.last_history = Some(next);
+        self.history_samples += 1;
+        Ok([step, span])
+    }
+
     /// Do not accept a partial preflight after an interrupted render loop.
     pub fn ready(&self) -> bool {
         self.samples == self.frames
+            && (!self.requires_history() || self.history_samples == self.frames)
     }
 }
 

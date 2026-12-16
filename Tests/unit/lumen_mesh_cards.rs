@@ -368,6 +368,49 @@ fn check_clip_history() {
     }
 }
 
+/// Verify interleaved owners, hidden faces, material visibility and local hardware indices.
+fn check_instance_ranges() -> Result<(), String> {
+    use rhi::{FRayTracingInstanceMaskAndFlags as Mask, FRayTracingSceneBuildParams};
+    let mut data = render_core::FShaderParameters::default();
+    data.push([0.; 3], 0.);
+    data.push([1.; 3], 4.);
+    for (index, owner) in [1u32, 0, 1, 2].into_iter().enumerate() {
+        data.push([index as f32, 0., 0.], 0.);
+        data.push([1., 0., 0.], 0.);
+        data.push([0., 1., 0.], 0.);
+        data.push([0.; 3], 0.);
+        data.push([0., 0., f32::from_bits(owner)], 0.);
+    }
+    let mut double = Mask::new(true, true, true, true);
+    double.disable_triangle_culling = true;
+    let source = rhi::FRHIRayTracingGeometry {
+        source: &data,
+        user_data: 1 << 29,
+        instance_masks: [
+            Mask::new(false, false, true, false),
+            double,
+            Mask::default(),
+        ]
+        .into(),
+        stride: 5,
+    };
+    let result = FRayTracingSceneBuildParams::collect(&[source])
+        .map_err(|e| format!("Gather interleaved instances: {e}"))?;
+    assert_eq!(result.segments.len(), 2);
+    assert_eq!(result.segments[0].mask, 0x35);
+    assert!(result.segments[0].disable_triangle_culling);
+    assert_eq!(result.segments[1].mask, 0x10);
+    assert_eq!(result.vertices[1][1], [3., 0., 0.]);
+    let rows = result
+        .shader_table()
+        .map_err(|e| format!("Read local triangle offsets: {e}"))?;
+    assert_eq!(
+        rows,
+        [[2, 2], [4, 1], [1 << 29, 2], [1 << 29, 12], [1 << 29, 7]]
+    );
+    Ok(())
+}
+
 /// Check legacy records, asymmetric component bounds and derived mesh box precision.
 fn check_render_bounds() -> Result<(), String> {
     use ue_core::box_sphere_bounds::{FBoxSphereBounds, FBoxSphereBoundsBuilder};
@@ -412,7 +455,8 @@ fn check_render_bounds() -> Result<(), String> {
         inherited.cast_shadow,
         true,
     );
-    assert_eq!(policy.visibility(15), 14);
+    let visible = rhi::FRayTracingInstanceMaskAndFlags::new(true, true, true, true);
+    assert_eq!(visible.section(policy, 1 << 29), 0x31);
     assert!(policy.force_opaque());
     let mut mesh = ue_engine::mesh::FMeshDescription {
         positions: vec![[0.; 3], [2., 0., 0.], [0., 1., 0.], [500.; 3]],
@@ -439,6 +483,7 @@ fn check_render_bounds() -> Result<(), String> {
 
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
+    check_instance_ranges().map_err(|e| format!("Verify DXR instance rows: {e}"))?;
     check_render_bounds().map_err(|e| format!("Verify derived bounds: {e}"))?;
     check_clip_history();
     check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;
@@ -800,6 +845,16 @@ fn check_trace_visibility(view: &ue_engine::FSceneView) {
             ..component
         }));
     assert!(shadow.visible_to_shadow && !shadow.visible_to_reflections);
+    let world_proxy = FPrimitiveSceneProxy::from(UPrimitiveComponent {
+        first_person_primitive_type:
+            ue_engine::primitive_component::EFirstPersonPrimitiveType::WorldSpaceRepresentation,
+        cast_hidden_shadow: true,
+        ..Default::default()
+    });
+    assert!(!world_proxy.cast_hidden_shadow);
+    let world = FSceneProxyRayTracingMaskInfo::from(world_proxy).query_mask();
+    assert_eq!(world.section(Default::default(), 1 << 29), 0x80);
+    assert_eq!(world.section(Default::default(), 1 << 31), 0);
     assert!(proxy.visible_in_lumen_scene(tracing));
     assert_eq!(proxy.lighting_channel_mask, 1);
     let disabled = FPrimitiveSceneProxy::from(UPrimitiveComponent {

@@ -30,15 +30,14 @@ impl FRayTracingGeometrySegmentFlags {
         Ok(Self(bits))
     }
 
-    /// Retain camera and indirect visibility when only shadow casting is disabled.
-    pub fn visibility(self, mask: u32) -> u32 {
-        if self.0 & Self::HIDDEN != 0 {
-            0
-        } else if self.0 & Self::DISABLE_SHADOW != 0 {
-            mask & !1
-        } else {
-            mask
-        }
+    /// Exclude hidden segments from hardware instance visibility.
+    pub fn visible(self) -> bool {
+        self.0 & Self::HIDDEN == 0
+    }
+
+    /// Keep non-shadow visibility independent of the per-section shadow bit.
+    pub fn casts_shadow(self) -> bool {
+        self.0 & Self::DISABLE_SHADOW == 0
     }
 
     /// Bypass masked material rejection for explicitly opaque sections.

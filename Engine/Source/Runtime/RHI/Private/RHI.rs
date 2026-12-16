@@ -9,6 +9,9 @@ pub use command_list::{
 };
 pub use command_list::{FRHIExternalImage, FRHIRayTracingGeometry, FRHISceneLayout, FRHIScenePart};
 pub use resources::{FRHICopyTextureInfo, FRHITextureDesc, FUpdateTextureRegion2D};
+pub use resources::{
+    FRayTracingGeometrySegment, FRayTracingInstanceMaskAndFlags, FRayTracingSceneBuildParams,
+};
 
 /// Screen selection geometry in camera-relative coordinates.
 pub struct FRHIHitProxyPass<'a> {
@@ -1768,6 +1771,12 @@ pub trait FDynamicRHI {
     fn request_temporal_update(&mut self) -> Result<(), String> {
         Err("Temporal refresh is unavailable on this backend".into())
     }
+
+    /// Arm a validation-only readback for the next presentation.
+    fn request_history_sample(&mut self) -> Result<(), String>;
+
+    /// Consume the history measurements once after the frame fence.
+    fn take_history_sample(&mut self) -> Option<render_core::dump_gpu::FTemporalHistorySample>;
 
     /// Request GPU resource readback for the next submitted frame.
     fn dump_gpu(&mut self, _directory: std::path::PathBuf) -> Result<(), String> {

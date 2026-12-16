@@ -519,6 +519,17 @@ impl<'w> EditorWindow<'w> {
         } else {
             false
         };
+        if checking
+            && options
+                .stability
+                .as_ref()
+                .is_some_and(FCaptureStability::requires_history)
+        {
+            self.scene
+                .backend
+                .request_history_sample()
+                .map_err(|e| format!("Request temporal measurements: {e}"))?;
+        }
         if warming {
             self.scene
                 .backend
@@ -565,6 +576,37 @@ impl<'w> EditorWindow<'w> {
                 .stability
                 .as_mut()
                 .ok_or("Missing GPU stability state")?;
+            if check.requires_history() {
+                let sample = self
+                    .scene
+                    .backend
+                    .take_history_sample()
+                    .ok_or("Missing GPU history readback")?;
+                if options
+                    .dump_frame
+                    .is_some_and(|n| n.get() == self.presented_frames + 1)
+                {
+                    for (resource, channels) in sample.means() {
+                        tracing::info!(
+                            frame = self.presented_frames,
+                            resource,
+                            ?channels,
+                            "Terminal GPU history"
+                        );
+                    }
+                }
+                let delta = check.observe_history(sample).map_err(|e| {
+                    format!(
+                        "Check temporal histories at frame {}: {e}",
+                        self.presented_frames
+                    )
+                })?;
+                tracing::info!(
+                    frame = self.presented_frames,
+                    ?delta,
+                    "GPU history stability"
+                );
+            }
             let view = views
                 .iter()
                 .find(|v| !v.parallel)

@@ -4,7 +4,16 @@ use std::path::PathBuf;
 
 const QUERIES: u32 = 4096;
 
-pub(super) struct FDump(Option<FFrame>);
+use render_core::dump_gpu::FTemporalHistorySample;
+
+pub(super) struct FDump(Option<FFrame>, Option<FHistoryReadback>);
+
+/// Keep validation readbacks separate from pass recording, timestamps and disk output.
+struct FHistoryReadback {
+    device: ID3D12Device,
+    list: ID3D12GraphicsCommandList,
+    copies: Vec<FReadback>,
+}
 
 enum FCopySource {
     Texture(DXGI_FORMAT),
@@ -45,6 +54,62 @@ struct FReadback {
 }
 
 impl FDump {
+    /// Only read history planes during the presentation preflight.
+    pub(super) fn checking_histories(&self) -> bool {
+        self.1.is_some()
+    }
+
+    /// Route a producer to the selected frame or to the non-exporting stability window.
+    fn capture_plane(
+        &mut self,
+        src: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+        info: FResource,
+        row: usize,
+        pitch: usize,
+        source: FCopySource,
+    ) -> Result<(), String> {
+        if let Some(frame) = &mut self.0 {
+            frame
+                .copy(src, state, info, row, pitch, source)
+                .map_err(|e| format!("Record GPU resource: {e}"))?;
+        } else if let Some(check) = &mut self.1 {
+            let copy = FReadback::record(
+                &check.device,
+                &check.list,
+                src,
+                state,
+                info,
+                (row, pitch),
+                source,
+            )
+            .map_err(|e| format!("Stage temporal producer: {e}"))?;
+            check.copies.push(copy);
+        }
+        Ok(())
+    }
+
+    /// Reuse the selected frame's existing readbacks when it closes the stability window.
+    pub(super) fn histories(&self) -> Result<FTemporalHistorySample, String> {
+        let copies = if let Some(frame) = &self.0 {
+            &frame.copies
+        } else {
+            &self.1.as_ref().ok_or("Missing validation copies")?.copies
+        };
+        let mut result = FTemporalHistorySample::default();
+        for plane in copies {
+            let info = &plane.info;
+            if !FTemporalHistorySample::requires(&info.name) {
+                continue;
+            }
+            let data = read_rows(&plane.resource, plane.pitch, plane.row, plane.height)
+                .map_err(|e| format!("Read {} after frame fence: {e}", info.name))?;
+            result
+                .record(&info.name, &info.format, info.extent, &data)
+                .map_err(|e| format!("Observe {}: {e}", info.name))?;
+        }
+        Ok(result)
+    }
     /// Serialize graph metadata only when a capture owns this frame.
     pub(super) fn graph_pass(
         &mut self,
@@ -63,7 +128,12 @@ impl FDump {
         path: Option<PathBuf>,
     ) -> Result<Self, String> {
         let Some(path) = path else {
-            return Ok(Self(None));
+            let history = rhi.sample_histories.then(|| FHistoryReadback {
+                device: rhi.device.clone(),
+                list: list.clone(),
+                copies: Vec::new(),
+            });
+            return Ok(Self(None, history));
         };
         let output = FCapture::open(&path).map_err(|e| format!("Open GPU dump: {e}"))?;
         let mut heap = None;
@@ -88,24 +158,27 @@ impl FDump {
         let times = rhi
             .buffer(QUERIES as usize * 8, D3D12_HEAP_TYPE_READBACK)
             .map_err(|e| format!("Dump timestamps: {e}"))?;
-        Ok(Self(Some(FFrame {
-            staging: Vec::new(),
-            staging_views: Vec::new(),
-            device: rhi.device.clone(),
-            list: list.clone(),
-            heap: heap.ok_or("Missing dump timestamp heap")?,
-            times,
-            frequency,
-            metering: None,
-            card_tables: None,
-            lighting: Default::default(),
-            direct_lights: [0; 2],
+        Ok(Self(
+            Some(FFrame {
+                staging: Vec::new(),
+                staging_views: Vec::new(),
+                device: rhi.device.clone(),
+                list: list.clone(),
+                heap: heap.ok_or("Missing dump timestamp heap")?,
+                times,
+                frequency,
+                metering: None,
+                card_tables: None,
+                lighting: Default::default(),
+                direct_lights: [0; 2],
 
-            used: 0,
-            passes: Vec::new(),
-            copies: Vec::new(),
-            output,
-        })))
+                used: 0,
+                passes: Vec::new(),
+                copies: Vec::new(),
+                output,
+            }),
+            None,
+        ))
     }
 
     /// Keep the exact histogram constants with the selected GPU frame.
@@ -227,9 +300,9 @@ impl FDump {
         source: &ID3D12Resource,
         state: D3D12_RESOURCE_STATES,
     ) -> Result<(), String> {
-        let Some(frame) = &mut self.0 else {
+        if !(self.active() || self.checking_histories() && FTemporalHistorySample::requires(name)) {
             return Ok(());
-        };
+        }
         #[allow(unsafe_code)]
         // SAFETY: The texture is retained by the current viewport.
         let d = unsafe { source.GetDesc() };
@@ -271,16 +344,15 @@ impl FDump {
         if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
             info.depth = u32::from(d.DepthOrArraySize);
         }
-        frame
-            .copy(
-                source,
-                state,
-                info,
-                row,
-                row.next_multiple_of(256),
-                FCopySource::Texture(d.Format),
-            )
-            .map_err(|e| format!("Capture texture {name}: {e}"))
+        self.capture_plane(
+            source,
+            state,
+            info,
+            row,
+            row.next_multiple_of(256),
+            FCopySource::Texture(d.Format),
+        )
+        .map_err(|e| format!("Capture texture {name}: {e}"))
     }
 
     /// Export the half-precision compensation samples as a single-row image.
@@ -599,9 +671,9 @@ impl FDump {
         format: &str,
         extent: [u32; 2],
     ) -> Result<(), String> {
-        let Some(frame) = &mut self.0 else {
+        if !(self.active() || self.checking_histories() && FTemporalHistorySample::requires(name)) {
             return Ok(());
-        };
+        }
         #[allow(unsafe_code)]
         // SAFETY: The dispatch owns the buffer through completion of this frame.
         let desc = unsafe { source.GetDesc() };
@@ -638,16 +710,15 @@ impl FDump {
         if desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER {
             return Err(format!("{name} is not a buffer"));
         }
-        frame
-            .copy(
-                source,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                FResource::new(name, format, extent),
-                bytes,
-                bytes,
-                FCopySource::Buffer(0),
-            )
-            .map_err(|e| format!("Capture buffer {name}: {e}"))
+        self.capture_plane(
+            source,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            FResource::new(name, format, extent),
+            bytes,
+            bytes,
+            FCopySource::Buffer(0),
+        )
+        .map_err(|e| format!("Capture buffer {name}: {e}"))
     }
 
     /// Resolve all timestamp pairs before the viewport command list closes.
@@ -793,6 +864,35 @@ impl FFrame {
         pitch: usize,
         source: FCopySource,
     ) -> Result<(), String> {
+        info.pass = self.passes.len();
+        let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
+        pass.outputs.push(info.name.clone());
+        let readback = FReadback::record(
+            &self.device,
+            &self.list,
+            src,
+            state,
+            info,
+            (row, pitch),
+            source,
+        )
+        .map_err(|e| format!("Stage pass output: {e}"))?;
+        self.copies.push(readback);
+        Ok(())
+    }
+}
+
+impl FReadback {
+    /// Record one copy and restore its source for subsequent consumers.
+    fn record(
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        src: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+        info: FResource,
+        (row, pitch): (usize, usize),
+        source: FCopySource,
+    ) -> Result<Self, String> {
         let height = if !matches!(source, FCopySource::Buffer(_)) {
             (info.extent[1] as usize)
                 .checked_mul(info.depth as usize)
@@ -802,25 +902,22 @@ impl FFrame {
         };
         let size = pitch.checked_mul(height).ok_or("Readback size overflow")?;
         let resource = FD3D12DynamicRHI::commit_buffer(
-            &self.device,
+            device,
             size,
             D3D12_HEAP_TYPE_READBACK,
             D3D12_RESOURCE_FLAG_NONE,
             D3D12_RESOURCE_STATE_COPY_DEST,
         )
         .map_err(|e| format!("Readback storage: {e}"))?;
-        info.pass = self.passes.len();
-        let pass = self.passes.last_mut().ok_or("Missing dump pass")?;
-        pass.outputs.push(info.name.clone());
         let transition = !matches!(source, FCopySource::SkyCube { .. })
             && state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0;
         if transition {
-            FD3D12DynamicRHI::transition(&self.list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            FD3D12DynamicRHI::transition(list, src, state, D3D12_RESOURCE_STATE_COPY_SOURCE);
         }
         match source {
             FCopySource::SkyCube { mip, levels } => {
                 FD3D12DynamicRHI::copy_cube_mip(
-                    &self.list,
+                    list,
                     src,
                     &resource,
                     info.extent[0],
@@ -831,7 +928,7 @@ impl FFrame {
             }
             FCopySource::Texture(format) => {
                 FD3D12DynamicRHI::copy_format(
-                    &self.list,
+                    list,
                     src,
                     &resource,
                     [info.extent[0], info.extent[1], info.depth],
@@ -843,22 +940,20 @@ impl FFrame {
                 #[allow(unsafe_code)]
                 // SAFETY: The validated source range fits both the producer and readback allocations.
                 unsafe {
-                    self.list
-                        .CopyBufferRegion(&resource, 0, src, offset, size as u64);
+                    list.CopyBufferRegion(&resource, 0, src, offset, size as u64);
                 }
             }
         }
         if transition {
-            FD3D12DynamicRHI::transition(&self.list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
+            FD3D12DynamicRHI::transition(list, src, D3D12_RESOURCE_STATE_COPY_SOURCE, state);
         }
-        self.copies.push(FReadback {
+        Ok(Self {
             resource,
             pitch,
             row,
             height,
             info,
-        });
-        Ok(())
+        })
     }
 }
 

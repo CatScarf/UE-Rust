@@ -27,8 +27,12 @@ pub mod audio_mixer_cvars;
 pub mod audio_mixer_engine_subsystem;
 #[path = "AudioMixerGeneratorSource.rs"]
 pub mod audio_mixer_generator_source;
+#[path = "AudioMixerModule.rs"]
+pub mod audio_mixer_module;
 #[path = "AudioOutputWatchdog.rs"]
 pub mod audio_output_watchdog;
+#[path = "AudioRenderSchedulerTester.rs"]
+pub mod audio_render_scheduler_tester;
 #[path = "AudioMixerBus.rs"]
 pub mod bus;
 #[path = "AudioMixerChannelMaps.rs"]
@@ -51,6 +55,8 @@ pub mod loudness_monitor_subsystem;
 pub mod mixer_device;
 #[path = "Quartz/QuartzClockHandleErrors.rs"]
 pub mod quartz_clock_handle_errors;
+#[path = "Quartz/QuartzCommandImpl.rs"]
+pub mod quartz_command_impl;
 #[path = "Quartz/QuartzMetronome.rs"]
 pub mod quartz_metronome;
 #[path = "Quartz/AudioMixerQuantizedCommands.rs"]

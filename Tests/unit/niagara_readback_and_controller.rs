@@ -190,5 +190,9 @@ pub fn run() -> Result<(), String> {
     test_int_rt_and_component_renderer_properties()?;
     test_system_instance_controller()?;
     test_renderer_readback_and_stateless_compute_manager()?;
+    niagara_types_compile_and_common::run()?;
     Ok(())
 }
+
+#[path = "niagara_types_compile_and_common.rs"]
+mod niagara_types_compile_and_common;

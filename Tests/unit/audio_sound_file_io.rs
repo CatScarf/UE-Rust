@@ -1,5 +1,7 @@
 #[path = "audio_decoders_and_synth.rs"]
 mod audio_decoders_and_synth;
+#[path = "audio_module_vorbis_quartz_and_scheduler_tester.rs"]
+mod audio_module_vorbis_quartz_and_scheduler_tester;
 
 use audio_mixer::audio_mixer_blueprint_library as bp;
 use audio_mixer::audio_mixer_buffer::{EBufferType, EDecompressionType, FMixerBuffer};
@@ -558,5 +560,6 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Blueprint library & recording: {e}"))?;
     verify_scrubber_and_mixer_buffer().map_err(|e| format!("Scrubber & mixer buffer: {e}"))?;
     audio_decoders_and_synth::run().map_err(|e| format!("Opus/Decoders/Synth: {e}"))?;
+    audio_module_vorbis_quartz_and_scheduler_tester::run()?;
     Ok(())
 }

@@ -1,3 +1,5 @@
+#[path = "niagara_ue6_automation_parity.rs"]
+mod niagara_ue6_automation_parity;
 use crate::integration::sim_oracle;
 use niagara::compiled_data as compiled;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
@@ -897,5 +899,6 @@ pub fn run() -> Result<(), String> {
     renderer_layout_and_cache_ue6_parity()?;
     renderer_sort_and_cull_ue6_parity()?;
     ribbon_shape_ue6_parity();
+    niagara_ue6_automation_parity::run()?;
     Ok(())
 }

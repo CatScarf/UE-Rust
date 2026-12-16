@@ -36,7 +36,7 @@ cargo ubt launch editor
 | | Material Graph & Material Compilation | 5.7% | `MID` overrides, layered materials, WPO & HLSL |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
 | | **Nanite** | 1.1% | `NaniteBuilder` & raster routing; DAG/VisBuffer pending |
-| | **Lumen** | 21.8% | Surface Cache, probes/reflections, DXR shadows & radiosity |
+| | **Lumen** | 22.8% | Surface Cache, RDG radiosity, HWRT materials & reflections |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` + `UMG` | 15.2% | FreeType2 + NanoSVG UI (`0.06` MAE) & `UMG` |
 | | `LevelEditor` + `UnrealEd` | 11.9% | Home screen, menus, details, PIE, viewports & Undo |
@@ -49,6 +49,6 @@ cargo ubt launch editor
 | | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 6.5% | `LevelSequence`, PIE, cameras, `AI`/`Nav` & UMG HUDs |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 21.4% | 1:1 rigid/cloth/softs, BVH, GJK/EPA, joints & CCD |
 | | Animation / `SkeletalMesh` / `ControlRig` | 9.8% | `RigVM`, `ControlRig`, `PBIK`, `AnimInstance` & `BlendSpace` |
-| | Niagara & Cascade (VFX) | 49.2% | 1:1 `VectorVM`, Niagara runtime/stateless/DIs & Cascade |
-| | Audio / MetaSounds | 49.5% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~10.06%** | **283.2k engine LOC (333.9k total)**; M1.1–1.2 done, M1.3 active |
+| | Niagara & Cascade (VFX) | 71.5% | 1:1 `VectorVM`, Niagara runtime/stateless/DIs & Cascade |
+| | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
+| **Total** | **UE-Rust Overall** | **~11.03%** | **310.4k engine LOC (367.4k total)**; M1.1–1.2 done, M1.3 active |

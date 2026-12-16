@@ -150,6 +150,8 @@ pub mod multichannel_buffer;
 pub mod multithreaded_patching;
 #[path = "Noise.rs"]
 pub mod noise;
+#[path = "../OggVorbisEncoder.rs"]
+pub mod ogg_vorbis_encoder;
 #[path = "OnePole.rs"]
 pub mod one_pole;
 #[path = "Encoders/OpusEncoder.rs"]
@@ -182,6 +184,8 @@ pub mod sample_buffer;
 pub mod sample_buffer_reader;
 #[path = "SampleRateConverter.rs"]
 pub mod sample_rate_converter;
+#[path = "../SignalProcessingModule.rs"]
+pub mod signal_processing_module;
 #[path = "SinOsc.rs"]
 pub mod sin_osc;
 #[path = "SineWaveTableOsc.rs"]

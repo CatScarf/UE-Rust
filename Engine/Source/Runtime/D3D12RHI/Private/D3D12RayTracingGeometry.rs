@@ -95,6 +95,19 @@ impl FBuildGeometry {
                 return Err(format!("Invalid leaf size {n} at row {row}"));
             }
             for _ in 0..n as usize {
+                let flags = if stride == 5 {
+                    let (words, _) = rows[row + 4].as_chunks::<4>();
+                    render_core::vertex::FRayTracingGeometrySegmentFlags::from_bits(
+                        u32::from_le_bytes(words[3]),
+                    )
+                    .map_err(|e| format!("Read triangle policy at {row}: {e}"))?
+                } else {
+                    Default::default()
+                };
+                let mask = flags.visibility(
+                    Self::triangle_mask(source, rows, row)
+                        .map_err(|e| format!("Read instance mask for triangle {row}: {e}"))?,
+                );
                 let xyz = |index: usize| -> [f32; 3] {
                     let (v, _) = rows[index].as_chunks::<4>();
                     [
@@ -114,9 +127,12 @@ impl FBuildGeometry {
                     }
                     self.positions.extend_from_slice(&value.to_le_bytes());
                 }
-                self.triangles
-                    .extend_from_slice(&source.user_data.to_le_bytes());
-                let mask = Self::triangle_mask(source, rows, row)?;
+                let user_data = if flags.force_opaque() {
+                    source.user_data & !(1 << 28)
+                } else {
+                    source.user_data
+                };
+                self.triangles.extend_from_slice(&user_data.to_le_bytes());
                 let address = row as u32 | (mask << 28);
                 self.triangles.extend_from_slice(&address.to_le_bytes());
                 row += stride;

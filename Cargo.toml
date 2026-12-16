@@ -59,6 +59,7 @@ members = [
     "Engine/Source/Runtime/RenderCore",
     "Engine/Source/Runtime/RenderCore/Private",
     "Engine/Source/Runtime/Renderer",
+    "Engine/Source/Developer/MeshBuilder",
     "Engine/Source/Developer/MeshUtilities",
     "Engine/Source/Developer/NaniteBuilder",
     "Engine/Source/Developer/TextureCompressor",

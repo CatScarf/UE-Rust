@@ -70,16 +70,22 @@ impl Default for FMeshNaniteSettings {
 impl FMeshNaniteSettings {
     /// Read the build settings from the owning static mesh, independent of the source payload.
     pub fn read(bytes: &[u8], package: &FPackage) -> Result<Self, String> {
-        let mut settings = Self::default();
         let Some(mesh) = package
             .exports
             .iter()
             .find(|item| item.asset && package.object(item.class) == Ok("StaticMesh"))
         else {
-            return Ok(settings);
+            return Ok(Self::default());
         };
         let tags = FPropertyTag::read(bytes, package, mesh)
             .map_err(|e| format!("Read mesh properties: {e}"))?;
+        Self::from_tags(&tags, package)
+            .map_err(|e| format!("Decode static mesh Nanite settings: {e}"))
+    }
+
+    /// Reuse the asset property stream when loading geometry and materials together.
+    pub(crate) fn from_tags(tags: &[FPropertyTag<'_>], package: &FPackage) -> Result<Self, String> {
+        let mut settings = Self::default();
         let Some(tag) = tags.iter().find(|field| field.name == "NaniteSettings") else {
             return Ok(settings);
         };
@@ -110,6 +116,9 @@ impl FMeshNaniteSettings {
 }
 
 pub struct FMeshBuildSettings {
+    pub build_scale: [f64; 3],
+    pub legacy_tangent_scaling: bool,
+    pub remove_degenerates: bool,
     pub max_lumen_mesh_cards: usize,
     pub generate_distance_field_as_if_two_sided: bool,
     pub distance_field_resolution_scale: f32,
@@ -125,6 +134,9 @@ impl Default for FMeshBuildSettings {
     fn default() -> Self {
         Self {
             max_lumen_mesh_cards: 12,
+            build_scale: [1.; 3],
+            legacy_tangent_scaling: false,
+            remove_degenerates: true,
             generate_distance_field_as_if_two_sided: false,
             distance_field_resolution_scale: 1.,
             recompute_normals: true,
@@ -137,6 +149,15 @@ impl Default for FMeshBuildSettings {
 }
 
 impl FMeshBuildSettings {
+    /// Convert source settings into the static mesh builder's single-precision transform.
+    pub fn vertex_builder(&self) -> mesh_builder::FStaticMeshBuilder {
+        mesh_builder::FStaticMeshBuilder {
+            scale: self.build_scale.map(|v| v as f32),
+            legacy_tangent_scaling: self.legacy_tangent_scaling,
+            remove_degenerates: self.remove_degenerates,
+        }
+    }
+
     /// Read the LOD zero build flags from the native static mesh source model array.
     pub fn base_lod(bytes: &[u8], package: &FPackage) -> Result<Option<Self>, String> {
         let Some(mesh) = package
@@ -148,6 +169,14 @@ impl FMeshBuildSettings {
         };
         let tags = FPropertyTag::read(bytes, package, mesh)
             .map_err(|e| format!("Read source properties: {e}"))?;
+        Self::from_tags(&tags, package).map_err(|e| format!("Decode base build settings: {e}"))
+    }
+
+    /// Read the base LOD from the already decoded asset properties.
+    pub(crate) fn from_tags(
+        tags: &[FPropertyTag<'_>],
+        package: &FPackage,
+    ) -> Result<Option<Self>, String> {
         let Some(models) = tags.iter().find(|t| t.name == "SourceModels") else {
             return Ok(None);
         };
@@ -155,18 +184,62 @@ impl FMeshBuildSettings {
         let lods = models
             .structures(&package.names, version, "StaticMeshSourceModel")
             .map_err(|e| format!("Read source LODs: {e}"))?;
-        let Some(build) = lods
-            .first()
-            .and_then(|fields| fields.iter().find(|p| p.name == "BuildSettings"))
+        let Some(record) = lods.first() else {
+            return Ok(None);
+        };
+        let Some(mut settings) = Self::from_model(record, package)
+            .map_err(|e| format!("Read LOD zero build settings: {e}"))?
         else {
             return Ok(None);
         };
-        let fields = FPropertyTag::fields(&mut FArchive::new(build.data), &package.names, version)
-            .map_err(|e| format!("Read build settings: {e}"))?;
+        if package.summary.fortnite_main.is_none_or(|v| v < 127) {
+            settings.legacy_tangent_scaling = settings.nonuniform_scale();
+            for record in lods.iter().skip(1) {
+                if settings.legacy_tangent_scaling {
+                    break;
+                }
+                settings.legacy_tangent_scaling = Self::from_model(record, package)
+                    .map_err(|e| format!("Resolve legacy tangent scaling: {e}"))?
+                    .is_some_and(|s| s.nonuniform_scale());
+            }
+        } else {
+            settings.legacy_tangent_scaling = tags
+                .iter()
+                .any(|f| f.name == "bUseLegacyTangentScaling" && f.flags & 16 != 0);
+        }
+        Ok(Some(settings))
+    }
+
+    /// Use the source model's double precision comparison before casting positions.
+    fn nonuniform_scale(&self) -> bool {
+        let [x, y, z] = self.build_scale;
+        (x - y).abs() > 1e-4 || (y - z).abs() > 1e-4 || (x - z).abs() > 1e-4
+    }
+
+    /// Read the build metadata for one authored LOD.
+    pub(crate) fn from_model(
+        model: &[FPropertyTag<'_>],
+        package: &FPackage,
+    ) -> Result<Option<Self>, String> {
+        let Some(build) = model.iter().find(|p| p.name == "BuildSettings") else {
+            return Ok(None);
+        };
+        let fields = FPropertyTag::fields(
+            &mut FArchive::new(build.data),
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("Read build settings: {e}"))?;
         let mut result = Self::default();
         for field in fields {
             let value = field.flags & 16 != 0;
             match field.name.as_str() {
+                "BuildScale3D" => {
+                    result.build_scale =
+                        ue_core::box_sphere_bounds::FBoxSphereBounds::read_extension(field.data)
+                            .map_err(|e| format!("Decode source build scale: {e}"))?
+                }
+                "bRemoveDegenerates" => result.remove_degenerates = value,
                 "MaxLumenMeshCards" => {
                     let budget = FArchive::new(field.data)
                         .i32("MaxLumenMeshCards")

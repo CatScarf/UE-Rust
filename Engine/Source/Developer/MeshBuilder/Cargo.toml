@@ -1,0 +1,19 @@
+[package]
+name = "mesh-builder"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+autotests = false
+
+[lib]
+path = "Private/StaticMeshBuilder.rs"
+test = false
+doctest = false
+
+[dependencies]
+mesh-description = { path = "../../Runtime/MeshDescription" }
+ue-core = { path = "../../Runtime/Core" }
+
+[lints]
+workspace = true

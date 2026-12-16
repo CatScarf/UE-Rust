@@ -40,6 +40,16 @@ pub enum EMeshView {
     Source,
 }
 
+/// Keep derived-data inputs independent of the position grid used for rendering.
+#[derive(Default)]
+pub(crate) struct FStaticMeshRenderData {
+    pub build: crate::engine_types::FMeshBuildSettings,
+    pub bounds: Option<[ue_core::box_sphere_bounds::FBoxSphereBounds; 2]>,
+    pub source_positions: Option<Box<[[f32; 3]]>>,
+    pub sections: crate::static_material::FMeshSectionInfoMap,
+    pub high_resolution: Option<Box<FMeshDescription>>,
+}
+
 enum Geometry {
     Collision(UBodySetup),
     Source(
@@ -47,7 +57,7 @@ enum Geometry {
         Vec<FStaticMaterial>,
         UBodySetup,
         bool,
-        crate::engine_types::FMeshBuildSettings,
+        Box<FStaticMeshRenderData>,
     ),
 }
 
@@ -57,7 +67,13 @@ impl Geometry {
         let body = UBodySetup::read(bytes, package).map_err(|e| format!("Source body: {e}"))?;
         let (mesh, slots, nanite, settings) = render_model_with_settings(bytes, package)
             .map_err(|e| format!("Static mesh render data: {e}"))?;
-        Ok(Self::Source(Box::new(mesh), slots, body, nanite, settings))
+        Ok(Self::Source(
+            Box::new(mesh),
+            slots,
+            body,
+            nanite,
+            Box::new(settings),
+        ))
     }
 }
 
@@ -76,7 +92,13 @@ pub fn load_source_lod(
     package: &core_uobject::package::FPackage,
     lod: FStaticMeshLODIndex,
 ) -> Result<(FMeshDescription, Vec<FStaticMaterial>), String> {
-    source_with_edges(bytes, package, lod, None)
+    if package.summary.ue5 == 0 {
+        return legacy_source(bytes, package, lod)
+            .map_err(|e| format!("Load legacy LOD {}: {e}", lod.0));
+    }
+    let source = source_data::FStaticMeshSourceData::read(bytes, package)
+        .map_err(|e| format!("Load source model header: {e}"))?;
+    source_with_edges(&source, bytes, package, lod, None)
         .map_err(|e| format!("Load static mesh LOD {}: {e}", lod.0))
 }
 
@@ -94,7 +116,7 @@ type FRenderModel = (
     FMeshDescription,
     Vec<FStaticMaterial>,
     bool,
-    crate::engine_types::FMeshBuildSettings,
+    FStaticMeshRenderData,
 );
 
 /// Preserve LOD build metadata independently of Nanite's vertex packing path.
@@ -103,12 +125,14 @@ fn render_model_with_settings(
     package: &core_uobject::package::FPackage,
 ) -> Result<FRenderModel, String> {
     use crate::engine_types::{FMeshBuildSettings, FMeshNaniteSettings};
-    let nanite = FMeshNaniteSettings::read(bytes, package)
+    let source = source_data::FStaticMeshSourceData::read(bytes, package)
+        .map_err(|e| format!("Read render model header: {e}"))?;
+    let nanite = FMeshNaniteSettings::from_tags(&source.fields, package)
         .map_err(|e| format!("Read Nanite geometry flags: {e}"))?;
     let settings = if package.summary.ue5 == 0 {
         None
     } else {
-        FMeshBuildSettings::base_lod(bytes, package)
+        FMeshBuildSettings::from_tags(&source.fields, package)
             .map_err(|e| format!("Read render LOD settings: {e}"))?
     };
     let mut hard = std::collections::BTreeSet::new();
@@ -116,8 +140,39 @@ fn render_model_with_settings(
         .as_ref()
         .is_some_and(|s| !nanite.enabled && s.recompute_normals)
         .then_some(&mut hard);
-    let (mut mesh, slots) = source_with_edges(bytes, package, FStaticMeshLODIndex::BASE, edges)
-        .map_err(|e| format!("Decode LOD geometry: {e}"))?;
+    let has_settings = settings.is_some();
+    let (mut mesh, slots) =
+        source_with_edges(&source, bytes, package, FStaticMeshLODIndex::BASE, edges)
+            .map_err(|e| format!("Decode LOD geometry: {e}"))?;
+    let build = settings.unwrap_or_default();
+    if !nanite.enabled && has_settings && build.recompute_normals {
+        static_mesh_description::FStaticMeshOperations::recompute_normals(
+            &mut mesh,
+            &hard,
+            build.weighted_normals,
+        )
+        .map_err(|e| format!("Rebuild smooth normals: {e}"))?;
+    }
+    let base = build
+        .vertex_builder()
+        .build_vertex_buffer(&mut mesh, true)
+        .map_err(|e| format!("Build source vertex buffer: {e}"))?
+        .unwrap_or_default();
+    let mut render = FStaticMeshRenderData {
+        build,
+        ..Default::default()
+    };
+    render.bounds = Some(
+        source_data::FStaticMeshSourceModel::render_bounds(
+            bytes,
+            package,
+            &source,
+            base,
+            &mut render,
+            nanite.enabled,
+        )
+        .map_err(|e| format!("Build static mesh render bounds: {e}"))?,
+    );
     if nanite.enabled {
         // Larger meshes need the partitioner's leaf bounds to choose the grid.
         if (1..=nanite_builder::FPositionGrid::MAX_TRIANGLES).contains(&mesh.triangles.len()) {
@@ -127,26 +182,23 @@ fn render_model_with_settings(
                 nanite.position_precision,
             )
             .map_err(|e| format!("Build single-cluster Nanite position grid: {e}"))?;
+            if render.high_resolution.is_none() {
+                render.source_positions = Some(mesh.positions.clone().into_boxed_slice());
+            }
             grid.apply(&mut mesh.positions);
         }
         nanite_builder::FNormalEncoding::new(nanite.normal_precision).build(&mut mesh.normals);
-    } else if let Some(settings) = &settings {
-        if settings.recompute_normals {
-            static_mesh_description::FStaticMeshOperations::recompute_normals(
-                &mut mesh,
-                &hard,
-                settings.weighted_normals,
-            )
-            .map_err(|e| format!("Rebuild smooth normals: {e}"))?;
-        }
+    } else if has_settings {
+        let settings = &render.build;
         settings.pack_basis(&mut mesh);
         settings.pack_uvs(&mut mesh);
     }
-    Ok((mesh, slots, nanite.enabled, settings.unwrap_or_default()))
+    Ok((mesh, slots, nanite.enabled, render))
 }
 
 /// Decode source data and optionally retain the edge constraints for the mesh builder.
 fn source_with_edges(
+    header: &source_data::FStaticMeshSourceData<'_>,
     bytes: &[u8],
     package: &core_uobject::package::FPackage,
     lod: FStaticMeshLODIndex,
@@ -156,12 +208,12 @@ fn source_with_edges(
         return legacy_source(bytes, package, lod)
             .map_err(|e| format!("Read legacy mesh source: {e}"));
     }
-    let buffer = source_data::FStaticMeshSourceModel::payload(bytes, package, lod)
+    let buffer = source_data::FStaticMeshSourceModel::payload(header, bytes, package, lod)
         .map_err(|e| format!("Source lookup failed: {e}"))?;
     let raw = buffer
         .decompress(256 << 20)
         .map_err(|e| format!("Source decompression failed: {e}"))?;
-    let slots = FStaticMaterial::read(bytes, package)
+    let slots = FStaticMaterial::from_tags(&header.fields, package)
         .map_err(|e| format!("Material bindings failed: {e}"))?;
     FMeshDescription::read_with_edges(&raw, package.summary.fortnite_main, hard)
         .map(|mesh| (mesh, slots))
@@ -432,9 +484,16 @@ impl FStaticMeshInstance {
                 data.push_vertex(std::array::from_fn(|axis| c[axis] - a[axis]), nc);
                 if stride == 5 {
                     let [p, q, r] = self.uv0.get(face).copied().unwrap_or_default();
-                    let owner = self.card_instance(face).map_or(u32::MAX, |id| id as u32);
+                    let id = self.card_instance(face);
+                    let owner = id.map_or(u32::MAX, |id| id as u32);
+                    let segment = id
+                        .map(|id| self.card_segment_flags(id, face))
+                        .unwrap_or_default();
                     data.push([p[0], p[1], q[0]], q[1]);
-                    data.push([r[0], r[1], f32::from_bits(owner)], 0.);
+                    data.push(
+                        [r[0], r[1], f32::from_bits(owner)],
+                        f32::from_bits(segment.bits()),
+                    );
                 }
             }
         }

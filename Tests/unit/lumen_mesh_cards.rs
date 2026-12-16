@@ -368,8 +368,78 @@ fn check_clip_history() {
     }
 }
 
+/// Check legacy records, asymmetric component bounds and derived mesh box precision.
+fn check_render_bounds() -> Result<(), String> {
+    use ue_core::box_sphere_bounds::{FBoxSphereBounds, FBoxSphereBoundsBuilder};
+    let bytes = [30f32, 0., 0., 10., 2., 3., 11.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let first = FBoxSphereBounds::from_property(&bytes)
+        .map_err(|e| format!("Decode legacy render bounds: {e}"))?;
+    let large = [50f64, 0., 0., 5., 2., 3., 6.]
+        .into_iter()
+        .flat_map(f64::to_le_bytes)
+        .collect::<Vec<_>>();
+    let second = FBoxSphereBounds::from_property(&large)
+        .map_err(|e| format!("Decode large-world bounds: {e}"))?;
+    let mut builder = FBoxSphereBoundsBuilder::default();
+    builder.append(first);
+    builder.append(second);
+    let bounds = builder.finish().ok_or("Missing combined LOD bounds")?;
+    assert_eq!(bounds.mesh_data_box(), [[20., -2., -3.], [55., 2., 3.]]);
+    let component = bounds
+        .extended([1., 0., 0.], [3., 0., 0.])
+        .map_err(|e| format!("Apply extension: {e}"))?;
+    assert_eq!(component.mesh_data_box(), [[19., -2., -3.], [58., 2., 3.]]);
+    assert!(FBoxSphereBounds::from_property(&bytes[..27]).is_err());
+    use ue_engine::static_material::{FMeshMaterialKey, FMeshSectionInfo, FMeshSectionInfoMap};
+    let mut sections = FMeshSectionInfoMap::default();
+    sections.set(
+        FMeshMaterialKey::new(0, 3),
+        FMeshSectionInfo {
+            cast_shadow: false,
+            material_index: 5,
+            ..Default::default()
+        },
+    );
+    let inherited = sections.get(FMeshMaterialKey::new(1, 3));
+    assert!(!inherited.cast_shadow);
+    assert_eq!(inherited.material_index, 5);
+    assert_eq!(sections.get(FMeshMaterialKey::new(1, 4)).material_index, 4);
+    let policy = render_core::vertex::FRayTracingGeometrySegmentFlags::new(
+        true,
+        inherited.cast_shadow,
+        true,
+    );
+    assert_eq!(policy.visibility(15), 14);
+    assert!(policy.force_opaque());
+    let mut mesh = ue_engine::mesh::FMeshDescription {
+        positions: vec![[0.; 3], [2., 0., 0.], [0., 1., 0.], [500.; 3]],
+        triangles: vec![[0, 0, 1], [0, 1, 2]],
+        polygon_groups: vec![0, 1],
+        normals: vec![[[0., 0., 1.]; 3]; 2],
+        tangents: vec![[[1., 0., 0., 1.]; 3]; 2],
+        ..Default::default()
+    };
+    let build = ue_engine::engine_types::FMeshBuildSettings {
+        build_scale: [-2., 3., 1.],
+        ..Default::default()
+    };
+    let bounds = build
+        .vertex_builder()
+        .build_vertex_buffer(&mut mesh, true)
+        .map_err(|e| format!("Apply reflected mesh scale: {e}"))?
+        .ok_or("No surviving mesh bounds")?;
+    assert_eq!(bounds.mesh_data_box(), [[-4., 0., 0.], [0., 3., 0.]]);
+    assert_eq!(mesh.polygon_groups, [1]);
+    assert_eq!(mesh.tangents[0][0], [-1., 0., 0., -1.]);
+    Ok(())
+}
+
 /// Project a mirrored, two-sided plane through card fitting, locked capture and mip fallback.
 pub fn run() -> Result<(), String> {
+    check_render_bounds().map_err(|e| format!("Verify derived bounds: {e}"))?;
     check_clip_history();
     check_hit_group_bindings().map_err(|e| format!("Validate ray tracing hit groups: {e}"))?;
     propagate_global_lighting_changes();
@@ -396,6 +466,28 @@ pub fn run() -> Result<(), String> {
     let x = 20. + 40. / 7. + 1.;
     let z = 1. + 2. / 7. + 1.;
     assert_eq!(bounds, [[-x, -x, -z], [x, x, z]]);
+    let authored = params
+        .build_with_render_bounds(
+            &[[a, b, c], [a, c, d]],
+            &[true; 2],
+            None,
+            [[-24., -20., -2.], [22., 20., 3.]],
+        )
+        .map_err(|e| format!("Fit plane inside multiple source LODs: {e}"))?;
+    assert_eq!(
+        authored.mesh_cards_build_data.bounds,
+        [[-25., -21., -3.], [23., 21., 4.]]
+    );
+    let excluded = params
+        .build_with_sections(
+            &[[a, b, c], [a, c, d]],
+            &[true; 2],
+            &[false; 2],
+            None,
+            [a, c],
+        )
+        .map_err(|e| format!("Filter disabled distance field sections: {e}"))?;
+    assert!(excluded.mesh_cards_build_data.card_build_data.is_empty());
     let disabled = mesh_utilities::FDistanceFieldBuildSettings {
         resolution_scale: 0.,
         ..field

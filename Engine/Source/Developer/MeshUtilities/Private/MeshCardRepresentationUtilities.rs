@@ -483,7 +483,52 @@ impl FClusteringParams {
                 max[i] = max[i].max(point[i]);
             }
         }
-        let scene = FEmbreeScene::new(faces, two_sided);
+        self.build_with_render_bounds(faces, two_sided, field, [min, max])
+            .map_err(|e| format!("Build cards from face extents: {e}"))
+    }
+
+    /// Keep mesh bounds shared by distance fields and cards even when the LOD geometry differs.
+    pub fn build_with_render_bounds(
+        self,
+        faces: &[Face],
+        two_sided: &[bool],
+        field: Option<FDistanceFieldBuildSettings>,
+        bounds: [Vector; 2],
+    ) -> Result<FCardRepresentationData, String> {
+        self.build_with_sections(faces, two_sided, &[], field, bounds)
+            .map_err(|e| format!("Build unfiltered mesh cards: {e}"))
+    }
+
+    /// Apply section visibility without changing primitive identities or sidedness counts.
+    pub fn build_with_sections(
+        self,
+        faces: &[Face],
+        two_sided: &[bool],
+        included: &[bool],
+        field: Option<FDistanceFieldBuildSettings>,
+        [mut min, mut max]: [Vector; 2],
+    ) -> Result<FCardRepresentationData, String> {
+        if !included.is_empty() && included.len() != faces.len() {
+            return Err(format!(
+                "Expected {} section flags, got {}",
+                faces.len(),
+                included.len()
+            ));
+        }
+        if faces.is_empty() || (!two_sided.is_empty() && two_sided.len() != faces.len()) {
+            return Err(format!(
+                "Invalid card mesh with {} faces and {} flags",
+                faces.len(),
+                two_sided.len()
+            ));
+        }
+        if (0..3).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i])
+            || faces.iter().flatten().flatten().any(|v| !v.is_finite())
+        {
+            return Err("Invalid card geometry or render bounds".into());
+        }
+        let mut scene = FEmbreeScene::new(faces, two_sided);
+        let has_geometry = scene.retain_distance_field_triangles(included);
         if let Some(settings) = field
             && let Some(volume) = settings
                 .build_bounds([min, max], scene.mostly_two_sided)
@@ -511,7 +556,7 @@ impl FClusteringParams {
             params: self,
             directions,
         };
-        let card_build_data = if self.max_lumen_mesh_cards == 0 {
+        let card_build_data = if self.max_lumen_mesh_cards == 0 || !has_geometry {
             Vec::new()
         } else {
             FSurfelScene::generate(&context, center, extent).cards(bounds, &context)

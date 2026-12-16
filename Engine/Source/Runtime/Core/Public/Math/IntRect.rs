@@ -8,6 +8,8 @@ pub mod basic_math;
 pub mod binary_heap;
 #[path = "BoxSphereBounds.rs"]
 pub mod box_sphere_bounds;
+#[path = "../../Private/Math/BoxSphereBoundsSerialization.rs"]
+mod box_sphere_bounds_serialization;
 #[path = "../../Private/Math/Color.rs"]
 pub mod color;
 #[path = "../../Private/Serialization/CompactBinary.rs"]

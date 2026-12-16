@@ -92,13 +92,18 @@ fn home_screen() -> Result<(), String> {
 pub fn run() -> Result<(), String> {
     std::thread::scope(|scope| {
         type Fixture = fn() -> Result<(), String>;
-        let fixtures: [(&str, Fixture); 3] = [
+        let fixtures: &[(&str, Fixture)] = &[
             ("partition-preview", partition::run),
             ("editor-drawers", run_drawers),
             ("content-browser", browser),
+            ("material-preview", material::run),
+            ("browser-navigation", paths::run),
+            ("viewport", viewport::run),
+            ("docking", docking::run),
+            ("reference-suites", run_references),
         ];
         let mut workers = Vec::with_capacity(fixtures.len());
-        for (name, run) in fixtures {
+        for &(name, run) in fixtures {
             let worker = std::thread::Builder::new()
                 .name(name.into())
                 .stack_size(8 * 1024 * 1024)
@@ -114,7 +119,12 @@ pub fn run() -> Result<(), String> {
             }
         }
         editor.map_err(|e| format!("Editor integration: {e}"))
-    })?;
+    })
+    .map_err(|e| format!("Run integration fixtures: {e}"))
+}
+
+/// Keep reference consumers in order while independent editors exercise their own state.
+fn run_references() -> Result<(), String> {
     chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
     audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
     audio_ue6_reference::run().map_err(|e| format!("Audio UE6 reference: {e}"))?;
@@ -235,10 +245,7 @@ fn run_editor() -> Result<(), String> {
     assert!(editor.preview);
     let full = editor.paint(960, 600, point);
     assert!(full.at(FIntPoint { x: 25, y: 20 }) == Some(Action::Preview));
-    material::run().map_err(|e| format!("Material preview: {e}"))?;
-    paths::run().map_err(|e| format!("Browser navigation: {e}"))?;
-    viewport::run().map_err(|e| format!("Viewport: {e}"))?;
-    docking::run().map_err(|e| format!("Docking: {e}"))
+    Ok(())
 }
 
 /// Select a configured startup asset, scroll through the registry and switch to actor editing.

@@ -7,7 +7,84 @@ pub struct FBoxSphereBounds {
     pub sphere_radius: f64,
 }
 
+/// Accumulate render bounds without adding the origin to the first source model.
+#[derive(Default)]
+pub struct FBoxSphereBoundsBuilder(Option<FBoxSphereBounds>);
+
+impl FBoxSphereBoundsBuilder {
+    /// Add a source model in build order.
+    pub fn append(&mut self, next: FBoxSphereBounds) {
+        self.0 = Some(match self.0 {
+            Some(current) => current.union(next),
+            None => next,
+        });
+    }
+
+    /// Distinguish empty input from a point at the origin.
+    pub fn finish(self) -> Option<FBoxSphereBounds> {
+        self.0
+    }
+}
+
 impl FBoxSphereBounds {
+    /// Enclose two spheres around the common box center and cap the radius by its diagonal.
+    pub fn union(self, other: Self) -> Self {
+        let low: [f64; 3] = std::array::from_fn(|i| {
+            (self.origin[i] - self.box_extent[i]).min(other.origin[i] - other.box_extent[i])
+        });
+        let high: [f64; 3] = std::array::from_fn(|i| {
+            (self.origin[i] + self.box_extent[i]).max(other.origin[i] + other.box_extent[i])
+        });
+        let origin = std::array::from_fn(|i| (low[i] + high[i]) * 0.5);
+        let box_extent = std::array::from_fn(|i| (high[i] - low[i]) * 0.5);
+        let radius = |bounds: Self| {
+            let offset: [f64; 3] = std::array::from_fn(|i| origin[i] - bounds.origin[i]);
+            Self::length(offset) + bounds.sphere_radius
+        };
+        Self {
+            origin,
+            box_extent,
+            sphere_radius: Self::length(box_extent).min(radius(self).max(radius(other))),
+        }
+    }
+
+    /// Measure a box diagonal or center displacement in local double precision.
+    fn length([x, y, z]: [f64; 3]) -> f64 {
+        (x * x + y * y + z * z).sqrt()
+    }
+
+    /// Recenter an asymmetric extension using the expanded box for its sphere.
+    pub fn extended(self, negative: [f64; 3], positive: [f64; 3]) -> Result<Self, String> {
+        if negative == [0.; 3] && positive == [0.; 3] {
+            return Ok(self);
+        }
+        let min: [f64; 3] =
+            std::array::from_fn(|i| self.origin[i] - self.box_extent[i] - negative[i]);
+        let max: [f64; 3] =
+            std::array::from_fn(|i| self.origin[i] + self.box_extent[i] + positive[i]);
+        let origin = std::array::from_fn(|i| (min[i] + max[i]) * 0.5);
+        let box_extent = std::array::from_fn(|i| (max[i] - min[i]) * 0.5);
+        let sphere_radius = Self::length(box_extent);
+        if !sphere_radius.is_finite()
+            || !origin.iter().all(|v| v.is_finite())
+            || box_extent.iter().any(|v| *v < 0.)
+        {
+            return Err(format!("Invalid extended box {min:?} to {max:?}"));
+        }
+        Ok(Self {
+            origin,
+            box_extent,
+            sphere_radius,
+        })
+    }
+
+    /// Cast the bounds before taking the corners for a single-precision derived-data task.
+    pub fn mesh_data_box(self) -> [[f32; 3]; 2] {
+        let center = self.origin.map(|v| v as f32);
+        let extent = self.box_extent.map(|v| v as f32);
+        [-1., 1.].map(|sign| std::array::from_fn(|i| center[i] + sign * extent[i]))
+    }
+
     /// Enclose the points in a box and a concentric sphere.
     pub fn from_points(points: &[[f32; 3]]) -> Self {
         if points.is_empty() {

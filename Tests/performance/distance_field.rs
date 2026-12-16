@@ -93,12 +93,84 @@ pub fn measure() -> Result<(), String> {
     if actual != expected || scene.resident_mips(id) != Some(3) {
         return Err(format!("Streamed cube differs: {actual} vs {expected}"));
     }
+    let (build, steady, hits, pages) = measure_global_field(&scene, params, id)
+        .map_err(|e| format!("Measure global field: {e}"))?;
     let (resident, streamed) = volume.payloads();
     eprintln!(
-        "Sparse mesh field resident={} streamed={} elapsed={:?}",
+        "Sparse mesh field resident={} streamed={} elapsed={:?} global_build={build:?} steady={steady:?} hits={hits} pages={pages}",
         resident.len(),
         streamed.len(),
         start.elapsed()
     );
     Ok(())
+}
+
+/// Compare one full global field build to repeated stationary frames and sparse scene queries.
+fn measure_global_field(
+    scene: &renderer::distance_field_streaming::FDistanceFieldSceneExtension,
+    mut params: renderer::distance_field_object_management::FDistanceFieldObjectParameters,
+    asset: renderer::distance_field_streaming::FDistanceFieldAssetId,
+) -> Result<(std::time::Duration, std::time::Duration, u32, u32), String> {
+    use renderer::global_distance_field as gdf;
+    params.flags.visible = true;
+    params.transform.scale = [-200., 300., 100.];
+    let object = scene
+        .object_data(asset, params)
+        .map_err(|e| format!("Pack field benchmark: {e}"))?
+        .ok_or("Global field benchmark rejected its mesh")?;
+    let mut state = gdf::FPersistentGlobalDistanceFieldData::default();
+    let mut atlas = gdf::FGlobalDistanceFieldAtlas::default();
+    let mut input = gdf::FGlobalDistanceFieldUpdate {
+        frame: 1,
+        scene: gdf::FGlobalDistanceFieldSceneId(1),
+        settings: Default::default(),
+        distance: 20000.,
+        origin: params.transform.translation,
+        time: 0.,
+        modified: [&[], &[]],
+        pending_heightfields: &[],
+        pending_mesh_streaming: false,
+        force_full: false,
+        force_streaming: false,
+    };
+    let start = std::time::Instant::now();
+    state
+        .update(input)
+        .map_err(|e| format!("Prepare benchmark clipmaps: {e}"))?;
+    let stats = atlas
+        .update(&state, scene, &[object])
+        .map_err(|e| format!("Build benchmark pages: {e}"))?;
+    if stats.composed_pages == 0 || stats.overflow != 0 {
+        return Err(format!("Invalid benchmark residency {stats:?}"));
+    }
+    let build = start.elapsed();
+    let start = std::time::Instant::now();
+    let mut hits = 0;
+    for frame in 2..=65 {
+        input.frame = frame;
+        input.time = frame as f32 / 60.;
+        state
+            .update(input)
+            .map_err(|e| format!("Advance field benchmark {frame}: {e}"))?;
+        let delta = atlas
+            .update(&state, scene, &[object])
+            .map_err(|e| format!("Reuse field pages {frame}: {e}"))?;
+        if delta.tested_pages != 0 || delta.returned != 0 {
+            return Err(format!("Unchanged scene rebuilt pages: {delta:?}"));
+        }
+        let settings = gdf::FGlobalSDFTraceSettings::new(input.settings, frame as u32, true);
+        for row in 0..64 {
+            let mut origin = input.origin;
+            origin[0] -= 800.;
+            origin[1] += f64::from(row - 32);
+            let ray = gdf::FGlobalSDFTraceInput::new(origin, [1., 0., 0.], 0.0..1600., 1., 1.);
+            let result = atlas.ray_trace_global_distance_field(&ray, &settings);
+            hits += u32::from(result.hit.is_some());
+            std::hint::black_box(result);
+        }
+    }
+    if hits == 0 {
+        return Err("Global field rays missed the cube".into());
+    }
+    Ok((build, start.elapsed(), hits, stats.composed_pages))
 }

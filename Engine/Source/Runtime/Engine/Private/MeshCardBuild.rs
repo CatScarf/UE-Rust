@@ -645,6 +645,15 @@ impl FStaticMeshInstance {
             .map(|build| (build.task.bounds, build.transform))
     }
 
+    /// Identify the distance field object representation independently of material sharing.
+    pub fn is_nanite_card_instance(&self, index: usize) -> bool {
+        self.card_build.get(index).is_some_and(|build| {
+            self.nanite_ranges
+                .iter()
+                .any(|range| range.start <= build.range.start && build.range.end <= range.end)
+        })
+    }
+
     /// Resolve the Nanite resource and ordered capture materials independently of draw batching.
     pub fn lumen_card_sharing_key(&self, index: usize) -> Option<(Arc<str>, Vec<String>)> {
         let source = self.card_build.get(index)?;

@@ -208,3 +208,330 @@ impl FDistanceFieldSceneExtension {
             .map_err(|e| format!("Encode distance field {:?}: {e}", params.instance))
     }
 }
+
+impl FDistanceFieldSceneExtension {
+    /// Test the oriented box before resolving a resident sparse mip for the nearest surface.
+    pub fn distance_to_nearest_surface_for_object(
+        &self,
+        object: &FDistanceFieldObjectData,
+        point: Position,
+        limit: f32,
+    ) -> Result<f32, String> {
+        let local = object.world_to_volume(point);
+        let extent = object.data[4];
+        let scales = object.data[9];
+        let gap: Vector = from_fn(|i| (local[i].abs() - extent[i]) * scales[i]);
+        let outside = gap
+            .into_iter()
+            .map(|x| x.max(0.).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        let inside = gap[0].max(gap[1]).max(gap[2]).min(0.);
+        let bounds_distance = outside + inside;
+        if bounds_distance >= limit {
+            return Ok(limit);
+        }
+        let sample = from_fn(|i| local[i].clamp(-extent[i], extent[i]));
+        let distance = self
+            .distance_to_mesh_surface(object.asset, sample)
+            .map_err(|e| format!("Sample mesh field {:?} at {sample:?}: {e}", object.asset))?;
+        let scale = scales[0].min(scales[1]).min(scales[2]);
+        Ok((distance * scale + bounds_distance.max(0.)).max(bounds_distance))
+    }
+}
+
+use crate::distance_field_streaming::FDistanceFieldStreamingView;
+use crate::global_distance_field as gdf;
+use ue_engine::mesh::FStaticMeshBatch;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+struct FDistanceFieldPrimitiveId(u64);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FDistanceFieldPrimitiveKey {
+    primitive: FDistanceFieldPrimitiveId,
+    revision: u64,
+    cast_shadow: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FDistanceFieldInstanceId {
+    primitive: FDistanceFieldPrimitiveId,
+    local: u32,
+}
+
+struct FRegisteredDistanceFieldObject {
+    id: FDistanceFieldInstanceId,
+    data: FDistanceFieldObjectData,
+}
+
+impl FDistanceFieldObjectData {
+    /// Reconstruct the precise dirty volume from the split center and extent records.
+    fn invalidation(self) -> gdf::FClipmapUpdateBounds {
+        gdf::FClipmapUpdateBounds {
+            center: from_fn(|axis| {
+                f64::from(self.bounds[0][axis]) + f64::from(self.bounds[1][axis])
+            }),
+            extent: from_fn(|axis| f64::from(self.bounds[2][axis])),
+            extend_by_influence: true,
+        }
+    }
+
+    /// Invalidate the layer corresponding to the object's own mobility.
+    fn dirty(self, changes: &mut [Vec<gdf::FClipmapUpdateBounds>; 2]) {
+        let layer = (self.bounds[2][3].to_bits() & 1) as usize;
+        changes[layer].push(self.invalidation());
+    }
+
+    /// Compare packed data bitwise so integer fields encoded as NaNs stay stable.
+    fn same_geometry(&self, other: &Self) -> bool {
+        self.asset == other.asset
+            && self
+                .bounds
+                .iter()
+                .chain(&self.data)
+                .zip(other.bounds.iter().chain(&other.data))
+                .all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits))
+    }
+}
+
+pub struct FDistanceFieldSceneData {
+    scene: gdf::FGlobalDistanceFieldSceneId,
+    fields: FDistanceFieldSceneExtension,
+    primitives: Vec<FDistanceFieldPrimitiveKey>,
+    instances: Vec<FDistanceFieldInstanceId>,
+    objects: Vec<FDistanceFieldObjectData>,
+    dirty: [Vec<gdf::FClipmapUpdateBounds>; 2],
+    pub atlas: gdf::FGlobalDistanceFieldAtlas,
+    pub stats: gdf::FGlobalDistanceFieldStats,
+}
+
+impl FDistanceFieldSceneData {
+    /// Start with an empty resident prefix and no virtual page mappings.
+    fn new(scene: gdf::FGlobalDistanceFieldSceneId) -> Result<Self, String> {
+        let fields = FDistanceFieldSceneExtension::new(Default::default())
+            .map_err(|e| format!("Initialize mesh field registry: {e}"))?;
+        Ok(Self {
+            scene,
+            fields,
+            primitives: Vec::new(),
+            instances: Vec::new(),
+            objects: Vec::new(),
+            dirty: Default::default(),
+            atlas: Default::default(),
+            stats: Default::default(),
+        })
+    }
+
+    /// Resolve each source component once even if it contributes multiple material batches.
+    fn register(
+        &mut self,
+        mesh: &ue_engine::mesh::FStaticMeshInstance,
+        key: FDistanceFieldPrimitiveKey,
+        ordinal: &mut u32,
+        output: &mut Vec<FRegisteredDistanceFieldObject>,
+    ) -> Result<(), String> {
+        let sources = mesh.mesh_card_proxies().zip(mesh.mesh_card_bounds());
+        for (index, ((proxy, opaque), (_, transform))) in sources.enumerate() {
+            let instance = FGPUSceneInstanceIndex(*ordinal);
+            *ordinal = ordinal
+                .checked_add(1)
+                .ok_or("Distance field instance overflow")?;
+            if !opaque
+                || !proxy.affect_distance_field_lighting
+                || !(key.cast_shadow || proxy.affect_dynamic_indirect_lighting)
+            {
+                continue;
+            }
+            let Some(asset) = self
+                .fields
+                .add_instance(mesh, index)
+                .map_err(|e| format!("Register {} object {index}: {e}", mesh.package))?
+            else {
+                continue;
+            };
+            let mut params = FDistanceFieldObjectParameters::new(instance, transform);
+            params.min_draw_distance = proxy.min_draw_distance;
+            params.flags = FDistanceFieldObjectFlags {
+                often_moving: proxy.often_moving,
+                visible: proxy.draw_in_game,
+                emissive: proxy.emissive_light_source,
+                affect_indirect_while_hidden: proxy.affect_indirect_lighting_while_hidden,
+                cast_shadow: key.cast_shadow || proxy.cast_hidden_shadow,
+                nanite: mesh.is_nanite_card_instance(index),
+            };
+            let Some(data) = self
+                .fields
+                .object_data(asset, params)
+                .map_err(|e| format!("Bind object {index} of {}: {e}", mesh.package))?
+            else {
+                self.fields
+                    .remove(asset)
+                    .map_err(|e| format!("Release singular instance: {e}"))?;
+                continue;
+            };
+            let local =
+                u32::try_from(index).map_err(|e| format!("Mesh field slot {index}: {e}"))?;
+            output.push(FRegisteredDistanceFieldObject {
+                id: FDistanceFieldInstanceId {
+                    primitive: key.primitive,
+                    local,
+                },
+                data,
+            });
+        }
+        Ok(())
+    }
+
+    /// Keep old asset references alive until the replacement set has acquired its handles.
+    fn gather<'a>(
+        &mut self,
+        batches: impl Iterator<Item = (FStaticMeshBatch<'a>, bool)>,
+    ) -> Result<(), String> {
+        let mut selected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (batch, cast_shadow) in batches {
+            if batch.is_empty() || batch.is_transient() {
+                continue;
+            }
+            let primitive = FDistanceFieldPrimitiveId(batch.mesh.render_id());
+            if seen.insert(primitive) {
+                let key = FDistanceFieldPrimitiveKey {
+                    primitive,
+                    revision: batch.mesh.position_revision(),
+                    cast_shadow,
+                };
+                selected.push((key, batch.mesh));
+            }
+        }
+        if selected.iter().map(|(k, _)| k).eq(&self.primitives) {
+            return Ok(());
+        }
+        let mut next = Vec::new();
+        let mut ordinal = 0;
+        for &(key, mesh) in &selected {
+            self.register(mesh, key, &mut ordinal, &mut next)
+                .map_err(|e| format!("Collect distance field geometry: {e}"))?;
+        }
+        let mut previous = self
+            .instances
+            .iter()
+            .copied()
+            .zip(self.objects.iter().copied())
+            .collect::<std::collections::HashMap<_, _>>();
+        let old_order = std::mem::take(&mut self.instances);
+        self.instances.reserve(next.len());
+        self.objects.clear();
+        self.primitives.clear();
+        self.primitives
+            .extend(selected.into_iter().map(|(key, _)| key));
+        for entry in next {
+            if let Some(old) = previous.remove(&entry.id) {
+                if !old.same_geometry(&entry.data) {
+                    old.dirty(&mut self.dirty);
+                    entry.data.dirty(&mut self.dirty);
+                }
+                self.fields
+                    .remove(old.asset)
+                    .map_err(|e| format!("Release previous object: {e}"))?;
+            } else {
+                entry.data.dirty(&mut self.dirty);
+            }
+            self.instances.push(entry.id);
+            self.objects.push(entry.data);
+        }
+        for id in old_order {
+            let Some(old) = previous.remove(&id) else {
+                continue;
+            };
+            old.dirty(&mut self.dirty);
+            self.fields
+                .remove(old.asset)
+                .map_err(|e| format!("Retire removed object: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Dirty all instances of a mesh when the resident mip prefix changes.
+    fn stream(&mut self, view: FDistanceFieldStreamingView) -> Result<bool, String> {
+        let requests = self
+            .fields
+            .generate_streaming_requests(&[view], &self.objects);
+        let changes = self
+            .fields
+            .update_distance_field_atlas(&requests)
+            .map_err(|e| format!("Update sparse distance field atlas: {e}"))?;
+        if !changes.assets.is_empty() {
+            let changed = changes
+                .assets
+                .iter()
+                .map(|(base, _)| base / render_assets::distance_field_volume_data::NUM_MIPS as u32)
+                .collect::<std::collections::HashSet<_>>();
+            for object in &self.objects {
+                if changed.contains(&object.asset.index()) {
+                    object.dirty(&mut self.dirty)
+                }
+            }
+        }
+        Ok(self.fields.has_pending_streaming())
+    }
+
+    /// Advance the mesh stream and both global cache layers as a single view update.
+    pub(crate) fn update<'a>(
+        storage: &mut Option<Box<Self>>,
+        state: &mut gdf::FPersistentGlobalDistanceFieldData,
+        input: gdf::FGlobalDistanceFieldUpdate<'_>,
+        batches: impl Iterator<Item = (FStaticMeshBatch<'a>, bool)>,
+    ) -> Result<(), String> {
+        if storage
+            .as_ref()
+            .is_some_and(|data| data.scene == input.scene)
+            && state.has_updated(input.frame)
+            && !input.force_full
+            && !input.force_streaming
+        {
+            return Ok(());
+        }
+        let previous = storage.take().filter(|data| data.scene == input.scene);
+        let force_full = previous.is_none() || input.force_full;
+        let mut data = match previous {
+            Some(data) => data,
+            None => Box::new(
+                Self::new(input.scene).map_err(|e| format!("Create distance field scene: {e}"))?,
+            ),
+        };
+        for changes in &mut data.dirty {
+            changes.clear()
+        }
+        data.gather(batches)
+            .map_err(|e| format!("Refresh field objects: {e}"))?;
+        let view = FDistanceFieldStreamingView::lumen(input.origin, input.settings);
+        let pending_mesh_streaming = data
+            .stream(view)
+            .map_err(|e| format!("Stream mesh fields: {e}"))?;
+        let modified = data.dirty.each_ref().map(Vec::as_slice);
+        state
+            .update(gdf::FGlobalDistanceFieldUpdate {
+                modified,
+                pending_mesh_streaming,
+                force_full,
+                ..input
+            })
+            .map_err(|e| format!("Schedule global clipmaps: {e}"))?;
+        data.stats = data
+            .atlas
+            .update(state, &data.fields, &data.objects)
+            .map_err(|e| format!("Composite global clipmaps: {e}"))?;
+        let mut pending = data.stats.streaming_mask;
+        while pending != 0 {
+            let level = pending.trailing_zeros();
+            state
+                .notify_mesh_streaming(level, true)
+                .map_err(|e| format!("Flag streamed field {level}: {e}"))?;
+            pending &= pending - 1;
+        }
+        *storage = Some(data);
+        Ok(())
+    }
+}

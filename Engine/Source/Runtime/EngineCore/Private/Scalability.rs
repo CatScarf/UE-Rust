@@ -90,10 +90,220 @@ impl FEyeAdaptationSettings {
     }
 }
 
+/// Clipmap allocation and update controls shared across views at a quality level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FGlobalDistanceFieldSettings {
+    pub resolution: u32,
+    pub mip_factor: u32,
+    pub updates_per_frame: u32,
+    pub average_objects_per_cell: u32,
+    pub separate_static: bool,
+    pub partial_updates: bool,
+    pub staggered_updates: bool,
+    pub update: bool,
+    pub force_full: bool,
+    pub recache_streaming: bool,
+    pub simple_coverage: bool,
+    streaming_min_radius: u32,
+    trace: [u32; 5],
+    occupancy_ratio: u32,
+    min_radius: u32,
+    min_voxel_radius: u32,
+}
+
+impl Default for FGlobalDistanceFieldSettings {
+    /// Initialize the renderer's global distance field console variables.
+    fn default() -> Self {
+        Self {
+            resolution: 252,
+            mip_factor: 4,
+            updates_per_frame: 2,
+            average_objects_per_cell: 512,
+            separate_static: true,
+            partial_updates: true,
+            staggered_updates: true,
+            update: true,
+            force_full: false,
+            recache_streaming: true,
+            simple_coverage: false,
+            streaming_min_radius: 4f32.to_bits(),
+            trace: [1f32, 0.6, 4., 0.5, 0.9].map(f32::to_bits),
+            occupancy_ratio: 0.3f32.to_bits(),
+            min_radius: 20.0f32.to_bits(),
+            min_voxel_radius: 0.5f32.to_bits(),
+        }
+    }
+}
+
+impl FGlobalDistanceFieldSettings {
+    /// Return the radius in voxels for detecting outstanding sparse mip transfers.
+    pub fn streaming_min_radius(self) -> f32 {
+        f32::from_bits(self.streaming_min_radius)
+    }
+
+    /// Layer project and device profile overrides before allocating page resources.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let mut trace = self.trace;
+        for (value, name) in trace.iter_mut().zip([
+            "CoveredExpandSurfaceScale",
+            "NotCoveredExpandSurfaceScale",
+            "NotCoveredMinStepScale",
+            "DitheredTransparencyStepThreshold",
+            "DitheredTransparencyTraceThreshold",
+        ]) {
+            let key = format!("r.LumenScene.GlobalSDF.{name}");
+            *value = FQualityLevels::scalar(config, section, &key, *value)
+                .map_err(|e| format!("Read {key}: {e}"))?;
+        }
+        let result = Self {
+            trace,
+            streaming_min_radius: FQualityLevels::scalar(
+                config,
+                section,
+                "r.AOGlobalDistanceField.RecacheClipmapsWithPendingStreaming.MinRadiusInVoxels",
+                self.streaming_min_radius,
+            )
+            .map_err(|e| format!("Read global field streaming radius: {e}"))?,
+            simple_coverage: FQualityLevels::number(
+                config,
+                section,
+                "r.LumenScene.GlobalSDF.SimpleCoverageBasedExpand",
+                u32::from(self.simple_coverage),
+            )
+            .map_err(|e| format!("Read coverage permutation: {e}"))?
+                != 0,
+            resolution: FQualityLevels::number(
+                config,
+                section,
+                "r.LumenScene.GlobalSDF.Resolution",
+                self.resolution,
+            )
+            .map_err(|e| format!("Read r.LumenScene.GlobalSDF.Resolution: {e}"))?,
+            mip_factor: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceField.MipFactor",
+                self.mip_factor,
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceField.MipFactor: {e}"))?,
+            updates_per_frame: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceFieldClipmapUpdatesPerFrame",
+                self.updates_per_frame,
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceFieldClipmapUpdatesPerFrame: {e}"))?,
+            average_objects_per_cell: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceField.AverageCulledObjectsPerCell",
+                self.average_objects_per_cell,
+            )
+            .map_err(|e| {
+                format!("Read r.AOGlobalDistanceField.AverageCulledObjectsPerCell: {e}")
+            })?,
+            separate_static: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceFieldCacheMostlyStaticSeparately",
+                u32::from(self.separate_static),
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceFieldCacheMostlyStaticSeparately: {e}"))?
+                != 0,
+            partial_updates: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceFieldPartialUpdates",
+                u32::from(self.partial_updates),
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceFieldPartialUpdates: {e}"))?
+                != 0,
+            staggered_updates: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceFieldStaggeredUpdates",
+                u32::from(self.staggered_updates),
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceFieldStaggeredUpdates: {e}"))?
+                != 0,
+            update: FQualityLevels::number(
+                config,
+                section,
+                "r.AOUpdateGlobalDistanceField",
+                u32::from(self.update),
+            )
+            .map_err(|e| format!("Read r.AOUpdateGlobalDistanceField: {e}"))?
+                != 0,
+            force_full: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceFieldForceFullUpdate",
+                u32::from(self.force_full),
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceFieldForceFullUpdate: {e}"))?
+                != 0,
+            recache_streaming: FQualityLevels::number(
+                config,
+                section,
+                "r.AOGlobalDistanceField.RecacheClipmapsWithPendingStreaming",
+                u32::from(self.recache_streaming),
+            )
+            .map_err(|e| {
+                format!("Read r.AOGlobalDistanceField.RecacheClipmapsWithPendingStreaming: {e}")
+            })? != 0,
+            occupancy_ratio: FQualityLevels::scalar(
+                config,
+                section,
+                "r.AOGlobalDistanceField.OccupancyRatio",
+                self.occupancy_ratio,
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceField.OccupancyRatio: {e}"))?,
+            min_radius: FQualityLevels::scalar(
+                config,
+                section,
+                "r.AOGlobalDistanceField.MinMeshSDFRadius",
+                self.min_radius,
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceField.MinMeshSDFRadius: {e}"))?,
+            min_voxel_radius: FQualityLevels::scalar(
+                config,
+                section,
+                "r.AOGlobalDistanceField.MinMeshSDFRadiusInVoxels",
+                self.min_voxel_radius,
+            )
+            .map_err(|e| format!("Read r.AOGlobalDistanceField.MinMeshSDFRadiusInVoxels: {e}"))?,
+        };
+        if result.updates_per_frame == 0 || result.resolution == 0 {
+            return Err(format!(
+                "Zero global distance field resolution or update count in [{section}]"
+            ));
+        }
+        Ok(result)
+    }
+
+    /// Decode the five coverage and transparency controls in shader binding order.
+    pub fn trace_parameters(self) -> [f32; 5] {
+        self.trace.map(f32::from_bits)
+    }
+
+    /// Bound the atlas occupancy fraction independently from the number of virtual pages.
+    pub fn occupancy_ratio(self) -> f32 {
+        f32::from_bits(self.occupancy_ratio).clamp(0.1, 1.)
+    }
+
+    /// Combine the world-space and voxel-relative object cutoffs for this clipmap.
+    pub fn min_mesh_sdf_radius(self, voxel_size: f32, fast: bool) -> f32 {
+        let world = f32::from_bits(self.min_radius) * if fast { 10. } else { 1. };
+        let voxel = f32::from_bits(self.min_voxel_radius) * voxel_size * if fast { 5. } else { 1. };
+        world.max(voxel)
+    }
+}
+
 /// Registered settings shared by ray tracing and Lumen card culling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FLumenSceneViewSettings {
     pub num_clipmaps: u32,
+    pub global_distance_field: FGlobalDistanceFieldSettings,
     pub fast_camera: bool,
     pub update_view_origin: bool,
     pub culling_mode: u32,
@@ -110,6 +320,7 @@ impl Default for FLumenSceneViewSettings {
     fn default() -> Self {
         Self {
             num_clipmaps: 4,
+            global_distance_field: Default::default(),
             fast_camera: false,
             update_view_origin: true,
             culling_mode: 3,
@@ -157,6 +368,10 @@ impl FLumenSceneViewSettings {
         };
         let result = Self {
             num_clipmaps: count("r.AOGlobalDistanceField.NumClipmaps", self.num_clipmaps)?,
+            global_distance_field: self
+                .global_distance_field
+                .layered(config, section)
+                .map_err(|e| format!("Read global distance field settings: {e}"))?,
             fast_camera: flag("r.AOGlobalDistanceField.FastCameraMode", self.fast_camera)?,
             update_view_origin: flag("r.LumenScene.UpdateViewOrigin", self.update_view_origin)?,
             culling_mode: count("r.RayTracing.Culling", self.culling_mode)?.min(3),

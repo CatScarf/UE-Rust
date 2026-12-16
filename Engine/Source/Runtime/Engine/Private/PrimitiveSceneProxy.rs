@@ -4,6 +4,7 @@ use crate::primitive_component::UPrimitiveComponent;
 pub struct FPrimitiveSceneProxy {
     pub bounds_scale: f32,
     pub min_draw_distance: f32,
+    pub often_moving: bool,
     pub draw_in_game: bool,
     pub visible_in_ray_tracing: bool,
     pub visible_in_reflections: bool,
@@ -38,6 +39,7 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
         Self {
             bounds_scale: source.bounds_scale,
             min_draw_distance: source.min_draw_distance,
+            often_moving: source.mobility == crate::scene_component::EComponentMobility::Movable,
             draw_in_game: source.visible && !source.hidden_in_game,
             visible_in_ray_tracing: source.visible_in_ray_tracing,
             visible_in_reflections: source.visible_in_reflections,

@@ -530,6 +530,9 @@ impl FSceneRenderer {
                     .iter()
                     .any(|face| face.cascade.is_some() && face.light == index)
         });
+        let scene_id =
+            state.distance_field_scene(world.map_package.as_deref().or(world.map_name.as_deref()));
+        let field_frame = u64::from(state.next_frame_index(view));
         let shadow_lights = if projected { &[][..] } else { lights };
         let coverage = (
             size.0.max(view.rect.max.x.max(0) as u32),
@@ -580,15 +583,50 @@ impl FSceneRenderer {
         {
             state.surface_cache = None;
         }
+        if start == 0 {
+            let update = global_distance_field::FGlobalDistanceFieldUpdate {
+                frame: field_frame,
+                scene: scene_id,
+                settings: surface_cache.scene_view,
+                origin: view.origin.map(f64::from),
+                time: clock[0],
+                distance: view.post_process.lumen_scene_view_distance,
+                modified: [&[], &[]],
+                pending_heightfields: &[],
+                pending_mesh_streaming: false,
+                force_full: false,
+                force_streaming: false,
+            };
+            if view.post_process.lumen_gi
+                && !view.post_process.lumen_hardware_ray_tracing
+                && !opaque
+            {
+                let batches = draws
+                    .iter()
+                    .filter_map(|(_, _, batch, shadow)| batch.map(|b| (b, *shadow)));
+                distance_field_object_management::FDistanceFieldSceneData::update(
+                    &mut state.distance_field_scene_data,
+                    &mut state.global_distance_field,
+                    update,
+                    batches,
+                )
+                .map_err(|e| format!("Prepare mesh fields for {scene_id:?}: {e}"))?;
+            } else {
+                state.distance_field_scene_data = None;
+                if ray_scene.row_count() != 0 {
+                    state
+                        .global_distance_field
+                        .update(update)
+                        .map_err(|e| format!("Update global field for scene {scene_id:?}: {e}"))?;
+                }
+            }
+        }
         if ray_scene.row_count() != 0 && view.post_process.lumen_hardware_ray_tracing && start == 0
         {
-            let card_view = state.global_distance_field.update(
-                surface_cache.scene_view,
-                view.origin.map(f64::from),
-                clock[0],
-                view.post_process.lumen_scene_view_distance,
-                ray_culling.mode != ray_tracing_instance_culling::ECullingMode::Disabled,
-            );
+            let card_view = state
+                .global_distance_field
+                .card_view(ray_culling.mode != ray_tracing_instance_culling::ECullingMode::Disabled)
+                .ok_or("No clipmap camera for Lumen cards")?;
             let scene = lumen_mesh_cards::FLumenSceneFrameTemporaries::prepare(
                 &mut state.surface_cache,
                 draws.iter().map(|(_, _, batch, _)| *batch),

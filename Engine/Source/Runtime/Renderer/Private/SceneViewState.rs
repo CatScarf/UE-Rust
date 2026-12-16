@@ -22,7 +22,11 @@ struct History {
 pub struct FSceneViewState {
     frame_index: u32,
     pub(crate) global_distance_field:
-        crate::global_distance_field::FGlobalDistanceFieldViewStateData,
+        crate::global_distance_field::FPersistentGlobalDistanceFieldData,
+    field_map: Option<Box<str>>,
+    field_revision: u64,
+    pub(crate) distance_field_scene_data:
+        Option<Box<crate::distance_field_object_management::FDistanceFieldSceneData>>,
     pub(crate) prev_frame_view_info: Option<FPreviousViewInfo>,
     pub(crate) surface_cache: Option<crate::lumen_mesh_cards::FLumenSceneFrameTemporaries>,
     pub ray_scene: crate::ray_tracing_scene::FRayTracingScene,
@@ -98,8 +102,27 @@ impl FPreviousViewInfo {
         }
     }
 }
-
 impl FSceneViewState {
+    /// Expose only resident software tracing resources after scene preparation completes.
+    pub fn distance_fields(
+        &self,
+    ) -> Option<&crate::distance_field_object_management::FDistanceFieldSceneData> {
+        self.distance_field_scene_data.as_deref()
+    }
+
+    /// Invalidate clipmap residency when switching worlds in the same editor viewport.
+    /// Invalidate clipmap residency when switching worlds in the same editor viewport.
+    pub(crate) fn distance_field_scene(
+        &mut self,
+        map: Option<&str>,
+    ) -> crate::global_distance_field::FGlobalDistanceFieldSceneId {
+        if self.field_map.as_deref() != map {
+            self.field_map = map.map(Box::from);
+            self.field_revision = self.field_revision.wrapping_add(1);
+        }
+        crate::global_distance_field::FGlobalDistanceFieldSceneId(self.field_revision)
+    }
+
     /// Advance the view sequence before shader setup unless histories are read-only.
     pub(crate) fn next_frame_index(&self, view: &FSceneView) -> u32 {
         self.frame_index

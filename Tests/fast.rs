@@ -12,10 +12,19 @@ pub mod vvm_test_values;
 fn main() -> Result<(), String> {
     let mode = std::env::args().nth(1);
     match mode.as_deref() {
-        None => {
-            unit::run().map_err(|e| format!("Unit suite failed: {e}"))?;
-            integration::run().map_err(|e| format!("Integration suite failed: {e}"))
-        }
+        None => std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("fast-unit".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, unit::run)
+                .map_err(|e| format!("Launch unit suite: {e}"))?;
+            let integration = integration::run();
+            match worker.join() {
+                Ok(result) => result.map_err(|e| format!("Unit suite failed: {e}"))?,
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+            integration.map_err(|e| format!("Integration suite failed: {e}"))
+        }),
         Some("--unit") => unit::run().map_err(|e| format!("Unit suite failed: {e}")),
         Some("--integration") => {
             integration::run().map_err(|e| format!("Integration suite failed: {e}"))

@@ -22,27 +22,39 @@ impl USceneComponent {
         properties: &[FPropertyTag<'_>],
     ) -> Result<Self, String> {
         let mobility = if let Some(field) = properties.iter().find(|tag| tag.name == "Mobility") {
-            match field.data {
-                [0] => EComponentMobility::Static,
-                [1] => EComponentMobility::Stationary,
-                [2] => EComponentMobility::Movable,
-                bytes if bytes.len() == 8 => {
-                    let value = package
-                        .names
-                        .resolve(&mut FArchive::new(bytes))
-                        .map_err(|e| format!("Read {name} mobility: {e}"))?;
-                    match value.rsplit("::").next() {
-                        Some("Static") => EComponentMobility::Static,
-                        Some("Stationary") => EComponentMobility::Stationary,
-                        Some("Movable") => EComponentMobility::Movable,
-                        _ => return Err(format!("Unknown {name} mobility {value}")),
-                    }
-                }
-                bytes => return Err(format!("Invalid {name} mobility bytes {bytes:?}")),
-            }
+            EComponentMobility::from_property(package, field, &name)
+                .map_err(|e| format!("Read scene component mobility: {e}"))?
         } else {
             EComponentMobility::Static
         };
         Ok(Self { name, mobility })
+    }
+}
+
+impl EComponentMobility {
+    /// Decode both byte and named mobility properties before proxy construction.
+    pub fn from_property(
+        package: &FPackage,
+        field: &FPropertyTag<'_>,
+        name: &str,
+    ) -> Result<Self, String> {
+        Ok(match field.data {
+            [0] => EComponentMobility::Static,
+            [1] => EComponentMobility::Stationary,
+            [2] => EComponentMobility::Movable,
+            bytes if bytes.len() == 8 => {
+                let value = package
+                    .names
+                    .resolve(&mut FArchive::new(bytes))
+                    .map_err(|e| format!("Read {name} mobility: {e}"))?;
+                match value.rsplit("::").next() {
+                    Some("Static") => EComponentMobility::Static,
+                    Some("Stationary") => EComponentMobility::Stationary,
+                    Some("Movable") => EComponentMobility::Movable,
+                    _ => return Err(format!("Unknown {name} mobility {value}")),
+                }
+            }
+            bytes => return Err(format!("Invalid {name} mobility bytes {bytes:?}")),
+        })
     }
 }

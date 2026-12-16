@@ -237,6 +237,11 @@ pub struct FDistanceFieldSceneExtension {
 }
 
 impl FDistanceFieldSceneExtension {
+    /// Report outstanding bulk transfers while a clipmap awaits its finer mips.
+    pub fn has_pending_streaming(&self) -> bool {
+        !self.reads.is_empty() || !self.pending.is_empty()
+    }
+
     /// Initialize an empty scene without reserving the full physical atlas.
     pub fn new(settings: FDistanceFieldAtlasSettings) -> Result<Self, String> {
         settings

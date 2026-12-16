@@ -36,6 +36,7 @@ impl EFirstPersonPrimitiveType {
 pub struct UPrimitiveComponent {
     pub bounds_scale: f32,
     pub min_draw_distance: f32,
+    pub mobility: crate::scene_component::EComponentMobility,
     pub visible: bool,
     pub hidden_in_game: bool,
     pub visible_in_ray_tracing: bool,
@@ -57,6 +58,7 @@ impl Default for UPrimitiveComponent {
         Self {
             bounds_scale: 1.,
             min_draw_distance: 0.,
+            mobility: crate::scene_component::EComponentMobility::Static,
             visible: true,
             hidden_in_game: false,
             visible_in_ray_tracing: true,
@@ -92,6 +94,15 @@ impl UPrimitiveComponent {
     ) -> Result<(), String> {
         for tag in fields {
             let target = match tag.name.as_str() {
+                "Mobility" => {
+                    self.mobility = crate::scene_component::EComponentMobility::from_property(
+                        package,
+                        tag,
+                        "primitive",
+                    )
+                    .map_err(|e| format!("Apply primitive mobility: {e}"))?;
+                    continue;
+                }
                 "MinDrawDistance" | "BoundsScale" => {
                     let value = f32::from_le_bytes(
                         tag.data

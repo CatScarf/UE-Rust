@@ -100,6 +100,7 @@ fn streaming() -> Result<(), String> {
     if first.brick_coordinates != [[0; 4]] || first.assets[0].1[0][0] >> 30 != 1 {
         return Err("Wrong initial field address".into());
     }
+    global_field(&scene, id).map_err(|e| format!("Build global field: {e}"))?;
     let snapshot = scene.asset_snapshot();
     let mut ring = renderer::distance_field_streaming::FDistanceFieldStreamingReadbacks::default();
     for fence in 1..=5 {
@@ -157,6 +158,124 @@ fn streaming() -> Result<(), String> {
         || scene.resident_mips(id).is_some()
     {
         return Err("Stale mip update reached a different mesh".into());
+    }
+    Ok(())
+}
+
+/// Exercise static inheritance, movable allocation, sparse retirement and clipmap scrolling.
+fn global_field(
+    fields: &FDistanceFieldSceneExtension,
+    id: renderer::distance_field_streaming::FDistanceFieldAssetId,
+) -> Result<(), String> {
+    use renderer::distance_field_object_management::{
+        FDistanceFieldObjectParameters, FGPUSceneInstanceIndex,
+    };
+    use renderer::global_distance_field as gdf;
+    let mut settings = ue_engine::scalability::FLumenSceneViewSettings::default();
+    settings.num_clipmaps = 1;
+    settings.global_distance_field.resolution = 28;
+    let mut view = gdf::FPersistentGlobalDistanceFieldData::default();
+    let mut atlas = gdf::FGlobalDistanceFieldAtlas::default();
+    let mut params = FDistanceFieldObjectParameters::new(
+        FGPUSceneInstanceIndex(1),
+        ue_core::transform::FTransform::identity(),
+    );
+    params.transform.scale = [100.; 3];
+    params.flags.visible = true;
+    let fixed = fields
+        .object_data(id, params)
+        .map_err(|e| format!("Encode static object: {e}"))?
+        .ok_or("Invalid fixed mesh")?;
+    params.flags.often_moving = true;
+    params.instance = FGPUSceneInstanceIndex(2);
+    let moving = fields
+        .object_data(id, params)
+        .map_err(|e| format!("Encode movable object: {e}"))?
+        .ok_or("Invalid dynamic mesh")?;
+    let changed = [gdf::FClipmapUpdateBounds {
+        center: [0.; 3],
+        extent: [100.; 3],
+        extend_by_influence: true,
+    }];
+    let mut input = gdf::FGlobalDistanceFieldUpdate {
+        frame: 1,
+        scene: gdf::FGlobalDistanceFieldSceneId(1),
+        settings,
+        distance: 2500.,
+        origin: [0.; 3],
+        time: 0.,
+        modified: [&[], &changed],
+        pending_heightfields: &[],
+        pending_mesh_streaming: false,
+        force_streaming: false,
+        force_full: false,
+    };
+    view.update(input)
+        .map_err(|e| format!("Initialize clipmaps: {e}"))?;
+    let initial = atlas
+        .update(&view, fields, &[fixed, moving])
+        .map_err(|e| format!("Compose fields: {e}"))?;
+    let key = atlas
+        .page(0, [0.5; 3])
+        .and_then(|p| p.id())
+        .ok_or("Missing composited page")?;
+    if initial.allocated == 0 || initial.overflow != 0 || atlas.payload(key).is_none() {
+        return Err(format!("Initial page update {initial:?}"));
+    }
+    input.frame += 1;
+    view.update(input)
+        .map_err(|e| format!("Invalidate moving bounds: {e}"))?;
+    let next = atlas
+        .update(&view, fields, &[fixed])
+        .map_err(|e| format!("Retire moving pages: {e}"))?;
+    let parent = atlas
+        .page(0, [0.5; 3])
+        .and_then(|p| p.id())
+        .ok_or("Lost static page")?;
+    if parent == key || atlas.payload(key).is_some() || next.returned == 0 || next.allocated != 0 {
+        return Err(format!("Static page inheritance {next:?}"));
+    }
+    if atlas.distance_to_nearest_surface([0.; 3]).abs() > 4.
+        || !atlas
+            .coarse_mip(0)
+            .is_some_and(|v| v.len() == 343 && v.iter().any(|&n| n < 255))
+    {
+        return Err("Global field lost its center or coarse distance".into());
+    }
+    let mut ray =
+        gdf::FGlobalSDFTraceInput::new([-1000., 0., 0.], [1., 0., 0.], 0.0..5000., 1., 1.);
+    let tracing = gdf::FGlobalSDFTraceSettings::new(settings, 1, true);
+    let result = atlas.ray_trace_global_distance_field(&ray, &tracing);
+    if !result
+        .hit
+        .is_some_and(|hit| hit.clipmap.index() == 0 && hit.time > 0. && hit.time < 1000.)
+    {
+        return Err(format!("Missed resident field {result:?}"));
+    }
+    let hit = result.hit.ok_or("No global field intersection")?;
+    let cell = atlas
+        .object_grid_cell(hit.clipmap, [0.; 3])
+        .ok_or("Missing center grid cell")?;
+    if !cell.instances().map(|id| id.0).eq([1]) {
+        return Err(format!("Unexpected grid owners {cell:?}"));
+    }
+    atlas.clip_ray_to_start_outside(&mut ray);
+    if ray.origin[0] <= 0. || ray.max_trace_distance >= 5000. {
+        return Err("Failed to split distant ray".into());
+    }
+    input.modified = [&[], &[]];
+    input.frame += 1;
+    input.origin[0] = 1250.;
+    view.update(input)
+        .map_err(|e| format!("Scroll clipmaps: {e}"))?;
+    let scroll = atlas
+        .update(&view, fields, &[fixed])
+        .map_err(|e| format!("Refresh exposed slab: {e}"))?;
+    if scroll.tested_pages == 0
+        || scroll.tested_pages >= initial.tested_pages
+        || atlas.page(0, [0.5; 3]).and_then(|p| p.id()) != Some(parent)
+    {
+        return Err(format!("Unexpected clipmap scroll {scroll:?}"));
     }
     Ok(())
 }

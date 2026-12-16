@@ -940,6 +940,12 @@ pub struct FQualityLevels {
     pub surface_cache: FSurfaceCacheSettings,
     pub hardware_ray_tracing: FLumenHardwareRayTracingSettings,
     pub keep_cached_probes: u32,
+    pub radiance_cache_force_full_update: bool,
+    pub temporary_atlas_downsample_factor: u32,
+    radiance_cache_downsample_distance: u32,
+    force_uniform_trace_tile_level: i32,
+    clipmap_world_extent: u32,
+    reprojection_radius_scale: u32,
     pub spatial_filter_probes: bool,
     spatial_filter_max_radiance_hit_angle: u32,
     radiance_cache_max_frames_accumulated: u32,
@@ -971,6 +977,12 @@ impl Default for FQualityLevels {
             surface_cache: FSurfaceCacheSettings::default(),
             hardware_ray_tracing: Default::default(),
             keep_cached_probes: 8,
+            radiance_cache_force_full_update: false,
+            temporary_atlas_downsample_factor: 6,
+            radiance_cache_downsample_distance: 4000f32.to_bits(),
+            force_uniform_trace_tile_level: -1,
+            clipmap_world_extent: 2500f32.to_bits(),
+            reprojection_radius_scale: 1.5f32.to_bits(),
             spatial_filter_probes: true,
             spatial_filter_max_radiance_hit_angle: 0.2f32.to_bits(),
             radiance_cache_max_frames_accumulated: 4f32.to_bits(),
@@ -1266,6 +1278,26 @@ impl FScreenProbeGatherSettings {
 }
 
 impl FQualityLevels {
+    /// Return the radius of the innermost radiance lattice in world units.
+    pub fn clipmap_world_extent(self) -> f32 {
+        f32::from_bits(self.clipmap_world_extent)
+    }
+
+    /// Return the parallax sphere radius relative to the minimum probe trace distance.
+    pub fn reprojection_radius_scale(self) -> f32 {
+        f32::from_bits(self.reprojection_radius_scale)
+    }
+
+    /// Decode the world-space distance used to classify probe trace cost.
+    pub fn radiance_cache_downsample_distance(self) -> f32 {
+        f32::from_bits(self.radiance_cache_downsample_distance)
+    }
+
+    /// Select the uniform trace resolution for non-adaptive cache updates.
+    pub fn uniform_trace_tile_level(self) -> u32 {
+        u32::from(self.force_uniform_trace_tile_level != 0)
+    }
+
     /// Return the angular width used for neighboring radiance hits.
     pub fn spatial_filter_max_radiance_hit_angle(self) -> f32 {
         f32::from_bits(self.spatial_filter_max_radiance_hit_angle)
@@ -1374,6 +1406,12 @@ impl FQualityLevels {
                 surface_cache: self.surface_cache,
                 hardware_ray_tracing: self.hardware_ray_tracing,
                 keep_cached_probes: self.keep_cached_probes,
+                radiance_cache_force_full_update: self.radiance_cache_force_full_update,
+                temporary_atlas_downsample_factor: self.temporary_atlas_downsample_factor,
+                radiance_cache_downsample_distance: self.radiance_cache_downsample_distance,
+                force_uniform_trace_tile_level: self.force_uniform_trace_tile_level,
+                clipmap_world_extent: self.clipmap_world_extent,
+                reprojection_radius_scale: self.reprojection_radius_scale,
                 spatial_filter_probes: self.spatial_filter_probes,
                 spatial_filter_max_radiance_hit_angle: self.spatial_filter_max_radiance_hit_angle,
                 radiance_cache_max_frames_accumulated: self.radiance_cache_max_frames_accumulated,
@@ -1418,6 +1456,52 @@ impl FQualityLevels {
             .volumetric_fog
             .layered(config, section)
             .map_err(|e| format!("Resolve fog settings: {e}"))?;
+        self.radiance_cache_force_full_update = read(
+            "r.Lumen.RadianceCache.ForceFullUpdate",
+            u32::from(self.radiance_cache_force_full_update),
+        )
+        .map_err(|e| format!("Resolve full probe refresh: {e}"))?
+            != 0;
+        self.temporary_atlas_downsample_factor = read(
+            "r.Lumen.RadianceCache.TemporaryAtlasDownsampleFactor",
+            self.temporary_atlas_downsample_factor,
+        )
+        .map_err(|e| format!("Resolve temporary probe allocation: {e}"))?
+        .clamp(1, 1024);
+        self.clipmap_world_extent = Self::scalar(
+            config,
+            section,
+            "r.Lumen.ScreenProbeGather.RadianceCache.ClipmapWorldExtent",
+            self.clipmap_world_extent,
+        )
+        .map_err(|e| format!("Resolve radiance clipmap extent: {e}"))?;
+        self.reprojection_radius_scale = Self::scalar(
+            config,
+            section,
+            "r.Lumen.ScreenProbeGather.RadianceCache.ReprojectionRadiusScale",
+            self.reprojection_radius_scale,
+        )
+        .map_err(|e| format!("Resolve probe reprojection radius: {e}"))?;
+        if self.clipmap_world_extent() <= 0. || self.reprojection_radius_scale() <= 0. {
+            return Err(format!("Invalid radiance cache geometry in {section}"));
+        }
+        self.radiance_cache_downsample_distance = Self::scalar(
+            config,
+            section,
+            "r.Lumen.RadianceCache.DownsampleDistanceFromCamera",
+            self.radiance_cache_downsample_distance,
+        )
+        .map_err(|e| format!("Resolve probe downsampling distance: {e}"))?;
+        let key = "r.Lumen.RadianceCache.ForceUniformTraceTileLevel";
+        if let Some(raw) = config.values(section, key).last() {
+            self.force_uniform_trace_tile_level = raw
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .parse::<i32>()
+                .map_err(|e| format!("Parse [{section}] {key}={raw}: {e}"))?;
+        }
         self.keep_cached_probes = read(
             "r.Lumen.ScreenProbeGather.RadianceCache.NumFramesToKeepCachedProbes",
             self.keep_cached_probes,

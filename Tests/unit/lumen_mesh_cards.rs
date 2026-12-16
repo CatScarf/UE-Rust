@@ -144,6 +144,12 @@ r.LumenScene.Radiosity.SpatialFilterProbes=1
 r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
 r.Lumen.HardwareRayTracing.AvoidSelfIntersections=2
 r.Lumen.HardwareRayTracing.MaxIterations=12288
+r.Lumen.ScreenProbeGather.RadianceCache.ClipmapWorldExtent=3000
+r.Lumen.ScreenProbeGather.RadianceCache.ReprojectionRadiusScale=2
+r.Lumen.RadianceCache.ForceFullUpdate=1
+r.Lumen.RadianceCache.TemporaryAtlasDownsampleFactor=8
+r.Lumen.RadianceCache.DownsampleDistanceFromCamera=3250
+r.Lumen.RadianceCache.ForceUniformTraceTileLevel=0
 r.Lumen.HardwareRayTracing.SkipBackFaceHitDistance=2.5
 r.Lumen.HardwareRayTracing.SkipTwoSidedHitDistance=0.375
 r.Lumen.HardwareRayTracing.MinTraceDistanceToSampleSurfaceCache=15
@@ -167,9 +173,49 @@ r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias=-0.25
     assert_eq!(reflections.distant_max_trace_distance, 163840.);
     assert_eq!(reflections.distant_step_offset_bias, -0.25);
     let mut quality = ue_engine::scalability::FQualityLevels::default();
+    assert_eq!(quality.uniform_trace_tile_level(), 1);
+    let history =
+        rhi::FRHIRadianceCacheHistory::reproject([-1., 0., 5000.], [105., -105., 0.], 2500., false);
+    assert_eq!(
+        history.clipmap_shift,
+        [[-2, 2, 48], [-1, 1, 24], [-1, 1, 12], [-1, 1, 6]]
+    );
+    assert_eq!(
+        history.packed_shifts(),
+        [0xfffffffe, 0x01010102, 0x060c1830]
+    );
     quality
         .apply_section(&config, "Quality")
         .map_err(|e| format!("Read surface profile: {e}"))?;
+    assert!(quality.radiance_cache_force_full_update);
+    assert_eq!(quality.temporary_atlas_downsample_factor, 8);
+    assert_eq!(quality.radiance_cache_downsample_distance(), 3250.);
+    assert_eq!(quality.uniform_trace_tile_level(), 0);
+    assert_eq!(quality.clipmap_world_extent(), 3000.);
+    assert_eq!(quality.reprojection_radius_scale(), 2.);
+    let grid = rhi::FRHIRadianceCacheHistory::translated_clipmaps(
+        [125., -1., 0.],
+        quality.clipmap_world_extent(),
+    );
+    assert_eq!(grid[0], [-3062.5, -3186.5, -3062.5, 125.]);
+    let mut probes = rhi::FRHIRadianceCacheParameters::default();
+    assert_eq!(
+        probes.temporary_atlas_size_in_probes(150, false, false),
+        [64, 43]
+    );
+    assert_eq!(
+        probes.temporary_atlas_size_in_probes(150, true, false),
+        [128; 2]
+    );
+    assert_eq!(
+        probes.temporary_atlas_size_in_probes(150, false, true),
+        [128; 2]
+    );
+    probes.force_full_update = true;
+    assert_eq!(
+        probes.temporary_atlas_size_in_probes(150, false, false),
+        [128; 2]
+    );
     let trace = renderer::lumen_hardware_ray_tracing_materials::traversal_settings(
         quality.hardware_ray_tracing,
     );

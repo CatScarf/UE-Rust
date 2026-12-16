@@ -1377,6 +1377,8 @@ impl FSceneRenderer {
         let view_frame_index = self.states[0].next_frame_index(view);
         let prev_transforms_reset = self.states[0].prev_transforms_reset(view, real_time);
         let history = &mut self.states[0].probes;
+        let clipmap_extent = self.quality.clipmap_world_extent();
+        let radiance_cache_history = history.radiance_cache_history(view, clipmap_extent);
         if prev_transforms_reset && !view.state_prev_view_info_is_read_only {
             history.invalidate();
         }
@@ -1438,7 +1440,7 @@ impl FSceneRenderer {
                     let clamp = f32::from(u8::from(gather.fast_clamp()));
                     rhi::FRHIProbeFilter {
                         stochastic: self.quality.stochastic_interpolation,
-                        ordered_cache: self.game_time.is_some(),
+
                         history_fix: self.quality.history_fix && repair.is_some(),
                         history_frames,
                         spatial_constants: gather.spatial_filter().map(f32::to_bits),
@@ -1473,6 +1475,18 @@ impl FSceneRenderer {
                 radiance_cache: rhi::FRHIRadianceCacheParameters {
                     traversal,
                     keep_frames: self.quality.keep_cached_probes,
+                    history: radiance_cache_history,
+                    clipmaps: rhi::FRHIRadianceCacheHistory::translated_clipmaps(
+                        view.origin.map(f64::from),
+                        clipmap_extent,
+                    ),
+                    reprojection_radius_scale: self.quality.reprojection_radius_scale(),
+                    force_full_update: self.quality.radiance_cache_force_full_update,
+                    temporary_atlas_downsample_factor: self
+                        .quality
+                        .temporary_atlas_downsample_factor,
+                    downsample_distance: self.quality.radiance_cache_downsample_distance(),
+                    uniform_trace_tile_level: self.quality.uniform_trace_tile_level(),
                     spatial_filter: self.quality.spatial_filter_probes,
                     max_hit_angle: self.quality.spatial_filter_max_radiance_hit_angle(),
                     new_data_weight: self.quality.radiance_cache_new_data_weight(),

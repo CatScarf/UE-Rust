@@ -2,21 +2,25 @@
 static const uint CacheLevels=4;
 static const uint CacheGrid=48;
 static const uint CacheCells=CacheLevels*CacheGrid*CacheGrid*CacheGrid;
-static const uint CacheSlots=4096;
+static const uint CacheSlots=128*128;
 static const uint CacheSide=32;
 static const uint CacheMetadata=2+CacheCells;
 static const uint CacheBuckets=16;
-static const uint CacheLit=256;
+
 static const uint CacheAge=CacheMetadata+2*CacheSlots;
 static const uint CacheWork=CacheAge+CacheSlots;
 static const uint CacheFree=CacheWork+CacheSlots;
 static const uint CacheHistogram=CacheFree+CacheSlots;
 static const uint CacheSelection=CacheHistogram+CacheBuckets;
-static const uint CacheAtlas=CacheSelection+2;
-static const uint CacheFiltered=CacheAtlas+CacheSlots*CacheSide*CacheSide;
-static const uint ProbeTraceAllocator=CacheFiltered+CacheSlots*CacheSide*CacheSide;
+static const uint CacheClipmaps=CacheSelection+2;
+static const uint CacheInterpolation=CacheClipmaps+2*CacheLevels;
+static const uint ProbeTraceAllocator=CacheInterpolation+1;
 static const uint ProbeTraceData=ProbeTraceAllocator+1;
-static const uint PlacementBase=ProbeTraceData+CacheSlots;
+static const uint ProbeTraceTileAllocator=ProbeTraceData+2*CacheSlots;
+static const uint ProbeTraceTileData=ProbeTraceTileAllocator+1;
+static const uint CacheTraceTilesPerAxis=(CacheSide+7)/8;
+static const uint CacheAtlas=ProbeTraceTileData+CacheSlots*CacheTraceTilesPerAxis*CacheTraceTilesPerAxis;
+static const uint PlacementBase=CacheAtlas+CacheSlots*CacheSide*CacheSide;
 
 struct FCacheCoverage
 {
@@ -26,21 +30,24 @@ struct FCacheCoverage
     float cell;
 };
 
-// Keep world grid centers fixed while the camera moves inside one cell.
-float CacheSpacing(uint level)
+// Read a translated corner and its cell size from the allocation UAV or the completed atlas.
+float4 CacheClipmap(uint level,bool updating)
 {
-    return (5000./CacheGrid)*(1u<<level);
+    uint address=CacheClipmaps+2*level;
+    if(updating)return asfloat(uint4(SceneOutput[address],SceneOutput[address+1]));
+    return asfloat(uint4(ReflectionSceneColor[address],ReflectionSceneColor[address+1]));
 }
 
 // Locate the first clipmap offering the complete trilinear interpolation footprint.
-FCacheCoverage CacheCoverage(float3 position)
+FCacheCoverage CacheCoverage(float3 position,bool updating)
 {
     FCacheCoverage result=(FCacheCoverage)0;
     result.level=CacheLevels;
     [loop]for(uint level=0;level<CacheLevels;level++)
     {
-        float cell=CacheSpacing(level);
-        float3 coord=position/cell-floor(Scene[0].xyz/cell)+CacheGrid/2;
+        float4 lattice=CacheClipmap(level,updating);
+        float cell=lattice.w;
+        float3 coord=((position-Scene[0].xyz)-lattice.xyz)/cell-0.5;
         if(all(coord>0) && all(coord<CacheGrid-1))
         {
             result.level=level;
@@ -66,12 +73,12 @@ uint CacheCellID(uint level,uint3 cell)
 }
 
 // Decode the center relative to the current view's world origin.
-float3 CacheCenter(uint id)
+float3 CacheTranslatedCenter(uint id,bool updating)
 {
     uint level=(id/CacheGrid)%CacheLevels;
     uint3 cell=uint3(id%CacheGrid,(id/(CacheGrid*CacheLevels))%CacheGrid,id/(CacheGrid*CacheGrid*CacheLevels));
-    float spacing=CacheSpacing(level);
-    return (float3(cell)-CacheGrid/2+floor(Scene[0].xyz/spacing))*spacing;
+    float4 lattice=CacheClipmap(level,updating);
+    return lattice.xyz+(float3(cell)+0.5)*lattice.w;
 }
 
 Texture2D<float3> RadianceCacheFinalRadianceAtlas : register(t43);
@@ -157,9 +164,10 @@ bool SampleCacheColumn(FCacheCoverage grid,uint2 xy,float3 position,float3 direc
     uint upper=CacheCellID(grid.level,coord+uint3(0,0,1));
     uint2 pair=uint2(ReflectionSceneColor[2+lower].x,ReflectionSceneColor[2+upper].x);
     if(any(pair==0) || any(pair>CacheSlots))return false;
-    float radius=1.5*sqrt(3.)*grid.cell;
-    float4 a=LookupCacheCorner(pair.x-1,position-CacheCenter(lower),direction,radius);
-    float4 b=LookupCacheCorner(pair.y-1,position-CacheCenter(upper),direction,radius);
+    float radius=asfloat(ReflectionSceneColor[CacheInterpolation].x)*(sqrt(3.)*grid.cell);
+    float3 translated=position-Scene[0].xyz;
+    float4 a=LookupCacheCorner(pair.x-1,translated-CacheTranslatedCenter(lower,false),direction,radius);
+    float4 b=LookupCacheCorner(pair.y-1,translated-CacheTranslatedCenter(upper,false),direction,radius);
     value=lerp(a,b,grid.blend.z);
     return true;
 }

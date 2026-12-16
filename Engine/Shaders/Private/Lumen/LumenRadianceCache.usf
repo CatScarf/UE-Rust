@@ -27,20 +27,16 @@ uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale,bool filt
 }
 
 // Trace one equal-area directional tile starting beyond the cell diagonal.
-void TraceRadianceCache(uint slot,uint ray)
+void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
 {
+    uint slot=traceData.ProbeIndex;
     if(slot>=min(CacheSlots,SceneOutput[0].y))return;
-    uint flags=SceneOutput[CacheWork+slot].y;
-    uint cost=flags&255;
-    if(cost==0)return;
-    uint scale=cost==1?2:1;
-    uint side=CacheSide/scale;
-    if(ray>=side*side)return;
-    uint cell=SceneOutput[CacheMetadata+2*slot+1].y;
-    float3 origin=CacheCenter(cell);
-    uint level=(cell/CacheGrid)%CacheLevels;
-    float minimum=sqrt(3.)*CacheSpacing(level);
-    uint2 coord=uint2(ray%side,ray/side);
+    uint side=(CacheSide/2)<<tileLevel;
+    uint scale=CacheSide/side;
+    float3 origin=traceData.ProbeTranslatedWorldCenter+Scene[0].xyz;
+    uint level=traceData.ClipmapIndex;
+    float minimum=sqrt(3.)*CacheClipmap(level,true).w;
+
 #if UE_EXTERNAL_BRDF
     float2 offset=GetProbeTraceTexelOffset(coord,slot,side,CacheSide);
     float3 direction=ProbeToWorld((coord+offset)/float(side));
@@ -115,23 +111,31 @@ float3 CacheColor(uint2 record)
     return f16tof32(uint3(record.x&65535,record.x>>16,record.y&65535));
 }
 
-// Use both diagonal visibility tests to prevent neighboring cells from leaking through walls.
-void FilterRadianceCache(uint slot,uint ray)
+RWTexture2D<float3> RWFinalRadianceAtlasMip0 : register(u17);
+RWTexture2D<uint> RWDepthProbeAtlasTexture : register(u18);
+
+// Map the compact dispatch order into the temporary power-of-two row pitch.
+uint2 TempProbeAtlasBase(uint traceIndex,uint width)
 {
-    uint count=min(SceneOutput[0].y,CacheSlots);
-    if(slot>=count)return;
-    uint flags=SceneOutput[CacheWork+slot].y;
-    if((flags&255)==0)return;
+    uint columns=width/CacheSide;
+    return uint2(traceIndex&(columns-1),traceIndex>>firstbithigh(columns))*CacheSide;
+}
+
+// Apply the visibility-weighted gather before blending a reprojected probe.
+void FilterRadianceCache(FProbeTraceData traceData,uint traceIndex,uint ray)
+{
+    uint slot=traceData.ProbeIndex;
+    if(slot>=min(SceneOutput[0].y,CacheSlots))return;
     uint cell=SceneOutput[CacheMetadata+slot*2+1].y;
-    uint level=(cell/CacheGrid)%CacheLevels;
+    uint level=traceData.ClipmapIndex;
     int3 coord=int3(cell%CacheGrid,(cell/(CacheGrid*CacheLevels))%CacheGrid,cell/(CacheGrid*CacheGrid*CacheLevels));
-    float spacing=CacheSpacing(level);
+    float spacing=CacheClipmap(level,true).w;
     float minimum=spacing*sqrt(3.);
     uint index=slot*CacheSide*CacheSide+ray;
     uint2 record=SceneOutput[CacheAtlas+index];
     uint2 coordInProbe=uint2(ray%CacheSide,ray/CacheSide);
     float3 direction=ProbeToWorld((coordInProbe+0.5)/CacheSide);
-    float3 origin=CacheCenter(cell)-Scene[0].xyz;
+    float3 origin=traceData.ProbeTranslatedWorldCenter;
     float3 hit=origin+direction*ProbeDistance(record);
     float3 diagonal=2*minimum*direction;
     float4 sum=float4(CacheColor(record),1);
@@ -145,7 +149,7 @@ void FilterRadianceCache(uint slot,uint ray)
         uint otherCell=CacheCellID(level,uint3(other));
         uint key=SceneOutput[2+otherCell].x;
         if(key==0 || key>CacheSlots)continue;
-        float3 neighborOrigin=CacheCenter(otherCell)-Scene[0].xyz;
+        float3 neighborOrigin=CacheTranslatedCenter(otherCell,true);
         float3 toHit=hit-neighborOrigin;
         float distance=length(toHit);
         if(distance<=minimum)continue;
@@ -169,18 +173,19 @@ void FilterRadianceCache(uint slot,uint ray)
         sum+=float4(CacheColor(adjacent),1)*(1-saturate(angle/AdaptationSpeed.x));
     }
     float3 filtered=sum.rgb/sum.w;
-    if((flags&CacheLit)!=0 && AdaptationSpeed.y<1.)
+    if(!traceData.bFirstTrace && AdaptationSpeed.y<1.)
     {
-        float3 history=CacheColor(SceneOutput[CacheFiltered+index]);
+        uint2 historyTexel=CacheAtlasTile(slot)*FinalProbeSide+ProbeBorder+coordInProbe;
+        float3 history=RadianceCacheFinalRadianceAtlas.Load(int3(historyTexel,0))*16.;
         filtered=lerp(history,filtered,AdaptationSpeed.y);
     }
+    uint width,height;
+    RWFinalRadianceAtlasMip0.GetDimensions(width,height);
+    uint2 dst=TempProbeAtlasBase(traceIndex,width)+coordInProbe;
+    if(any(dst>=uint2(width,height)))return;
     uint2 value=StoreCacheLighting(filtered,slot,coordInProbe,1,true);
-    value.y|=record.y&0xffff0000u;
-    SceneOutput[CacheFiltered+index]=value;
+    RWFinalRadianceAtlasMip0[dst]=CacheColor(value)*(1./16.);
 }
-
-RWTexture2D<float3> RWFinalRadianceAtlasMip0 : register(u17);
-RWTexture2D<uint> RWDepthProbeAtlasTexture : register(u18);
 
 // Translate a padded texel into the canonical equal-area direction tile.
 uint2 WrapCacheBorder(uint2 pixel)
@@ -196,19 +201,22 @@ uint2 WrapCacheBorder(uint2 pixel)
 // Copy the filtered direction tile and its reflected seam to a native hardware texture.
 void FixupCacheBorders(uint3 group,uint lane)
 {
-    uint slot=SceneOutput[ProbeTraceData+group.z].x;
+    uint slot=LoadCacheTrace(group.z).ProbeIndex;
     if(slot>=min(CacheSlots,SceneOutput[0].y))return;
-    if(SceneOutput[CacheWork+slot].y==0)return;
+
     uint2 pixel=group.xy*8+uint2(lane&7,lane>>3);
     if(any(pixel>=FinalProbeSide))return;
     uint2 coord=WrapCacheBorder(pixel);
     uint index=slot*CacheSide*CacheSide+coord.y*CacheSide+coord.x;
     uint2 tile=CacheAtlasTile(slot);
-    uint2 record=SceneOutput[CacheFiltered+index];
-    RWFinalRadianceAtlasMip0[tile*FinalProbeSide+pixel]=CacheColor(record)*(1./16.);
+    uint width,height;
+    RadianceCacheFinalRadianceAtlas.GetDimensions(width,height);
+    uint2 source=TempProbeAtlasBase(group.z,width)+coord;
+    float3 filtered=RadianceCacheFinalRadianceAtlas.Load(int3(source,0));
+    RWFinalRadianceAtlasMip0[tile*FinalProbeSide+pixel]=filtered;
     if(all(pixel>=ProbeBorder)&&all(pixel<FinalProbeSide-ProbeBorder))
     {
-        RWDepthProbeAtlasTexture[tile*CacheSide+coord]=record.y>>16;
+        RWDepthProbeAtlasTexture[tile*CacheSide+coord]=SceneOutput[CacheAtlas+index].y>>16;
     }
 }
 
@@ -225,23 +233,44 @@ void WriteProbeDispatch(uint pass,uint2 groups,uint count)
 // Clamp the live allocator to physical capacity before issuing any indirect work.
 void SetupTraceFromProbesIndirectArgs()
 {
-    uint count=min(SceneOutput[ProbeTraceAllocator].x,CacheSlots);
+    SceneOutput[1].y=uint(clamp(asint(SceneOutput[1].y),0,int(CacheSlots)));
+    SceneOutput[0].y=min(SceneOutput[0].y,CacheSlots);
+    uint2 allocator=SceneOutput[ProbeTraceAllocator];
+    uint count=min(allocator.x,allocator.y);
     uint edge=(CacheSide+7)/8;
     uint padded=(FinalProbeSide+7)/8;
-    WriteProbeDispatch(0,uint2(edge,edge),count);
+    uint tiles=SceneOutput[ProbeTraceTileAllocator].x;
+    uint3 groups=uint3(tiles,1,1);
+    if(tiles>65535)
+    {
+        groups.x=64;
+        groups.y=(tiles+63)/64;
+    }
+    WriteProbeDispatch(0,groups.xy,groups.z);
     WriteProbeDispatch(1,uint2(edge,edge),count);
     WriteProbeDispatch(2,uint2(padded,padded),count);
 }
 
-// Recover an atlas slot and its directional texel from a compact trace dispatch.
-void DispatchProbeTile(uint3 group,uint lane,bool trace)
+// Map one wrapped indirect group to one directional tile.
+void DispatchTraceTile(uint3 group,uint lane)
 {
-    uint slot=SceneOutput[ProbeTraceData+group.z].x;
+    uint tileIndex=group.x+64*(group.y+group.z*64);
+    if(tileIndex>=SceneOutput[ProbeTraceTileAllocator].x)return;
+    uint2 tile=SceneOutput[ProbeTraceTileData+tileIndex];
+#if UE_EXTERNAL_BRDF
+    uint2 coord=UnpackTraceTileInfo(tile);
+#else
+    uint2 coord=uint2(tile.x&255,(tile.x>>8)&255);
+#endif
+    TraceRadianceCache(LoadCacheTrace(tile.y),coord*8+uint2(lane&7,lane>>3),(tile.x>>16)&255);
+}
+
+// Filter all full resolution texels after the sparse trace has expanded coarse samples.
+void DispatchFilterTile(uint3 group,uint lane)
+{
     uint2 coord=group.xy*8+uint2(lane&7,lane>>3);
     if(any(coord>=CacheSide))return;
-    uint index=coord.y*CacheSide+coord.x;
-    if(trace)TraceRadianceCache(slot,index);
-    else FilterRadianceCache(slot,index);
+    FilterRadianceCache(LoadCacheTrace(group.z),group.z,coord.y*CacheSide+coord.x);
 }
 
 // Execute separate reset, allocation and tracing dispatches with UAV ordering between them.
@@ -259,11 +288,11 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     else if(mode==13)CompactAdaptivePlacement(lane);
     else if(mode==1)MarkRadianceCache(group.xy,lane);
     else if(mode==2)UpdateCacheForUsedProbes(group.x*64+lane);
-    else if(mode==3)AllocateUsedProbes(group.x*64+lane);
-    else if(mode==4)BuildPriorityHistogram(group.x*64+lane);
+    else if(mode==3)AllocateUsedProbes(group,lane);
     else if(mode==5){if(lane==0)SelectMaxPriorityBucket();}
-    else if(mode==9)RankTraceBlock(group.x,lane);
-    else if(mode==10)ScanTraceBlocks(lane);
+
     else if(mode==6)AllocateProbeTraces(group.x*64+lane);
-    else DispatchProbeTile(group,lane,mode==7);
+    else if(mode==9)GenerateUniformProbeTraceTiles(group.x*64+lane);
+    else if(mode==7)DispatchTraceTile(group,lane);
+    else DispatchFilterTile(group,lane);
 }

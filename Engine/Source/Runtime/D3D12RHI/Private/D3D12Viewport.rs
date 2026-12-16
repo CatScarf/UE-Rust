@@ -215,6 +215,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         self.probe_history =
             previous_projection.filter(|history| !history.propagate_global_lighting_change);
         let reuse = !std::mem::take(&mut self.temporal_update)
+            && !frame.radiance_cache.force_full_update
+            && previous
+                .as_ref()
+                .is_some_and(|state| state.radiance_cache == frame.radiance_cache)
             && self.dump_path.is_none()
             && previous.as_ref().is_some_and(|state| {
                 unchanged
@@ -327,6 +331,17 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                             FScreenProbeAtlas::new([x, y], frame.probe_resolution),
                         )
                         .map_err(|e| format!("Prepare probe cache: {e}"))?;
+                    let extent = self
+                        .radiance_cache
+                        .temporary_extent(frame.radiance_cache, frame.radiance_probe_budget);
+                    if self.radiance_cache.needs_temporary_atlas(extent) {
+                        let texture = self
+                            .create_probe_atlas(extent, DXGI_FORMAT_R11G11B10_FLOAT)
+                            .map_err(|e| {
+                                format!("Allocate compact probe filtering atlas {extent:?}: {e}")
+                            })?;
+                        self.radiance_cache.install_temporary_atlas(texture);
+                    }
                     self.gather_temporal
                         .prepare(
                             &self.device,
@@ -425,6 +440,12 @@ impl FDynamicRHI for FD3D12DynamicRHI {
         if let Some(pass) = &mut self.base_pass {
             pass.complete();
         }
+        if !reuse {
+            self.radiance_cache.complete(
+                deferred && frame.screen_probes && frame.primary_view.is_some(),
+                frame.state_prev_view_info_is_read_only,
+            );
+        }
         for buffer in self.uploads.iter_mut().flatten() {
             buffer.complete();
         }
@@ -470,6 +491,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             probe_filter: frame.probe_filter,
             probe_primitives: frame.layout.primitive_labels.len(),
             probe_budget: frame.radiance_probe_budget,
+            radiance_cache: frame.radiance_cache,
             probe_resolution: frame.probe_resolution,
             reflections: frame.reflections,
             exposure: frame.eye_adaptation,
@@ -894,6 +916,8 @@ impl FD3D12DynamicRHI {
                                                 dimensions,
                                                 grid,
                                                 radiance_cache::FTraceSchedule {
+                                                    device: &self.device,
+                                                    projection: rows,
                                                     textures,
                                                     radiosity: self.base_pass.as_ref().zip(
                                                         inline.and_then(|p| p.radiosity.as_ref()),
@@ -915,9 +939,6 @@ impl FD3D12DynamicRHI {
                                                         .unwrap_or_default(),
                                                     budget: frame
                                                         .map_or(0, |f| f.radiance_probe_budget),
-                                                    ordered: frame.is_some_and(|f| {
-                                                        f.probe_filter.ordered_cache
-                                                    }),
                                                 },
                                                 &mut dump,
                                             )

@@ -3,18 +3,28 @@ void PrepareRadianceCache(uint cell)
 {
     if(cell==0)
     {
-        bool reuse=HasPreviousProjection();
+        bool reuse=asuint(AdaptationSpeed.y)!=0;
         uint count=reuse?min(SceneOutput[0].y,CacheSlots):0;
-        uint frame=LumenViewFrameIndex();
+        uint frame=asuint(ExposurePercentiles.y);
+        float4 levels[4]={PreviousEye,PreviousRight,PreviousUp,PreviousForward};
+        [unroll]for(uint level=0;level<CacheLevels;level++)
+        {
+            SceneOutput[CacheClipmaps+level*2]=asuint(levels[level].xy);
+            SceneOutput[CacheClipmaps+level*2+1]=asuint(levels[level].zw);
+        }
+        SceneOutput[CacheInterpolation]=uint2(asuint(ExposurePercentiles.x),uint(reuse));
         SceneOutput[0]=uint2(asuint(LightingPreExposure()),count);
-        SceneOutput[1]=uint2(frame,0);
+        uint freeCount=reuse?min(SceneOutput[1].y,count):0;
+        SceneOutput[1]=uint2(frame,freeCount);
         SceneOutput[ProbeTraceAllocator]=0;
+        SceneOutput[ProbeTraceTileAllocator]=0;
     }
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint count=size.x*size.y;
     if(cell<count/2)SceneOutput[PlacementBase+count+cell]=0;
     if(cell<CacheCells)SceneOutput[2+cell]=0;
     if(cell<CacheBuckets+2)SceneOutput[CacheHistogram+cell]=0;
+    if(cell<CacheSlots)SceneOutput[CacheWork+cell]=0;
 }
 
 // Mark requests independently of the previous frame's slot assignments.
@@ -34,7 +44,7 @@ void MarkRadianceCache(uint2 tile,uint lane)
     if(lane==0)PlaceScreenProbe(size,probe,SceneOutput[PlacementBase+probe]);
     GroupMemoryBarrierWithGroupSync();
     if(lane>=8 || ReceiverId==0)return;
-    FCacheCoverage grid=CacheCoverage(ProbePosition);
+    FCacheCoverage grid=CacheCoverage(ProbePosition,true);
     if(grid.level<CacheLevels)MarkCacheCell(CacheCellID(grid.level,uint3(grid.lower)+CacheCorner(lane)));
 }
 
@@ -43,9 +53,8 @@ uint ReprojectCacheCell(uint cell)
 {
     if(cell>=CacheCells)return CacheCells;
     uint level=(cell/CacheGrid)%CacheLevels;
-    float spacing=CacheSpacing(level);
-    float3 previousOrigin=float3(PreviousEye.w,PreviousRight.w,PreviousUp.w);
-    int3 shift=int3(floor(previousOrigin/spacing)-floor(Scene[0].xyz/spacing));
+    uint3 packed=asuint(float3(ExposurePercentiles.xy,ExposureLuminance.x));
+    int3 shift=asint(packed<<(24u-8u*level))>>24;
     int3 old=int3(cell%CacheGrid,cell/(CacheGrid*CacheLevels)%CacheGrid,cell/(CacheGrid*CacheGrid*CacheLevels));
     int3 coord=old+shift;
     if(any(coord<0)||any(coord>=int(CacheGrid)))return CacheCells;
@@ -56,20 +65,21 @@ uint ReprojectCacheCell(uint cell)
 void SetProbeCenter(uint slot,uint cell)
 {
     uint dst=CacheMetadata+slot*2;
-    float3 position=CacheCenter(cell)-Scene[0].xyz;
+    float3 position=CacheTranslatedCenter(cell,true);
     SceneOutput[dst]=asuint(position.xy);
     SceneOutput[dst+1]=uint2(asuint(position.z),cell);
 }
 
-// Retain recently visible probes and rebuild a compact free list for new requests.
+// Reproject each live slot exactly once, leaving earlier free entries in stack order.
 void UpdateCacheForUsedProbes(uint slot)
 {
     if(slot>=SceneOutput[0].y)return;
     uint meta=CacheMetadata+2*slot+1;
+    if(SceneOutput[meta].y>=CacheCells)return;
     uint cell=ReprojectCacheCell(SceneOutput[meta].y);
     uint frame=SceneOutput[1].x;
     uint2 age=SceneOutput[CacheAge+slot];
-    uint flags=SceneOutput[CacheWork+slot].y&CacheLit;
+
     if(cell<CacheCells)
     {
         bool marked=SceneOutput[2+cell].x!=0;
@@ -78,38 +88,18 @@ void UpdateCacheForUsedProbes(uint slot)
         {
             SetProbeCenter(slot,cell);
             SceneOutput[CacheAge+slot]=age;
-            SceneOutput[CacheWork+slot].y=flags;
-            SceneOutput[2+cell]=uint2(slot+1,flags);
+            SceneOutput[2+cell]=uint2(slot+1,0);
             return;
         }
     }
     SceneOutput[meta].y=CacheCells;
     SceneOutput[CacheAge+slot]=0;
-    SceneOutput[CacheWork+slot].y=0;
     uint freeIndex;
     InterlockedAdd(SceneOutput[1].y,1,freeIndex);
     SceneOutput[CacheFree+freeIndex].x=slot;
 }
 
-// Prefer reclaimed tiles to extending the high-water mark.
-void AllocateUsedProbes(uint cell)
-{
-    if(cell>=CacheCells || SceneOutput[2+cell].x!=0xffffffffu)return;
-    uint request;
-    InterlockedAdd(SceneOutput[CacheSelection].x,1,request);
-    uint slot;
-    if(request<SceneOutput[1].y)slot=SceneOutput[CacheFree+request].x;
-    else InterlockedAdd(SceneOutput[0].y,1,slot);
-    if(slot>=CacheSlots)
-    {
-        SceneOutput[2+cell]=0;
-        return;
-    }
-    SetProbeCenter(slot,cell);
-    SceneOutput[CacheAge+slot]=uint2(SceneOutput[1].x,0);
-    SceneOutput[CacheWork+slot].y=0;
-    SceneOutput[2+cell]=uint2(slot+1,0);
-}
+
 
 // Rank existing probes by the age of the last trace relative to their last use.
 uint CachePriority(uint2 age,uint level)
@@ -124,25 +114,60 @@ uint CachePriority(uint2 age,uint level)
 #endif
 }
 
-// Accumulate work in quarter-resolution units and reserve the minimum for new probes.
-void BuildPriorityHistogram(uint slot)
+// Accumulate the cost of both retained and newly assigned cells during allocation.
+void UpdatePriorityHistogram(uint slot,uint3 coord,uint level,float3 relative)
 {
-    if(slot>=min(CacheSlots,SceneOutput[0].y))return;
-    uint meta=CacheMetadata+slot*2;
-    uint2 tail=SceneOutput[meta+1];
-    if(tail.y>=CacheCells)return;
-    uint bucket=CachePriority(SceneOutput[CacheAge+slot],tail.y/CacheGrid%CacheLevels);
-    float3 relative=asfloat(uint3(SceneOutput[meta],tail.x));
-    uint cost=dot(relative,relative)>=4000.*4000.?1:4;
-    SceneOutput[CacheWork+slot].x=bucket|(cost<<8);
+    uint bucket=CachePriority(SceneOutput[CacheAge+slot],level);
+    float distanceToCamera=length(relative);
+    uint cost=distanceToCamera*distanceToCamera>=ExposureLogRange.x?1:4;
+    uint position=coord.x|(coord.y<<8)|(coord.z<<16)|(level<<24);
+    SceneOutput[CacheWork+slot]=uint2(position|0x80000000u,bucket|(uint(cost==4)<<4));
     InterlockedAdd(SceneOutput[CacheHistogram+bucket].x,cost);
     InterlockedAdd(SceneOutput[CacheHistogram+bucket].y,1);
+}
+
+// Pop one released slot before increasing the persistent high-water mark.
+uint AllocateProbeIndex()
+{
+    uint freeCount=0;
+    if(SceneOutput[CacheInterpolation].y!=0)
+        InterlockedAdd(SceneOutput[1].y,0xffffffffu,freeCount);
+    if(asint(freeCount)>0)return SceneOutput[CacheFree+freeCount-1].x;
+    uint slot;
+    InterlockedAdd(SceneOutput[0].y,1,slot);
+    return slot;
+}
+
+// Match the native 4x4x4 wave layout while sharing a 64-lane pipeline with linear passes.
+void AllocateUsedProbes(uint3 group,uint lane)
+{
+    uint3 voxel=4*group+uint3(lane&3,(lane>>2)&3,lane>>4);
+    uint level=voxel.x/CacheGrid;
+    uint3 coord=uint3(voxel.x%CacheGrid,voxel.yz);
+    if(level>=CacheLevels || any(coord>=CacheGrid))return;
+    uint cell=CacheCellID(level,coord);
+    uint encoded=SceneOutput[2+cell].x;
+    if(encoded==0)return;
+    uint slot=encoded-1;
+    if(encoded==0xffffffffu)
+    {
+        slot=AllocateProbeIndex();
+        if(slot>=CacheSlots)
+        {
+            SceneOutput[2+cell]=0;
+            return;
+        }
+        SetProbeCenter(slot,cell);
+        SceneOutput[CacheAge+slot]=uint2(SceneOutput[1].x,0);
+        SceneOutput[2+cell]=uint2(slot+1,0);
+    }
+    UpdatePriorityHistogram(slot,coord,level,CacheTranslatedCenter(cell,true));
 }
 
 // A newly allocated atlas has no lighting history to amortize across frames.
 uint CacheTraceBudget()
 {
-    return (HasPreviousProjection()?(IntegrateProbes>>20):CacheSlots)*4;
+    return asuint(ExposureLogRange.y);
 }
 
 // Find the last priority tier that fits the per-view budget.
@@ -157,15 +182,15 @@ void SelectMaxPriorityBucket()
         remaining-=cost;
         bucket++;
     }
-    SceneOutput[CacheSelection]=uint2(bucket,remaining);
+    SceneOutput[CacheSelection]=uint2(bucket,bucket<CacheBuckets?remaining:CacheTraceBudget());
     SceneOutput[CacheSelection+1]=uint2(SceneOutput[CacheHistogram].y,0);
+    SceneOutput[ProbeTraceAllocator].y=asuint(AdaptationSpeed.x);
 }
+// Prefix sums are only needed to compact the adaptive screen lattice.
 
-// The capture path resolves atomic ties in clipmap order, independent of wave scheduling.
-// Both counters fit in 16 bits even at full atlas occupancy.
 groupshared uint CacheSums[64];
 
-// Scan one block of packed new-probe upgrades and last-tier costs.
+// Accumulate placement counts within one thread group.
 uint CacheInclusiveSum(uint lane,uint value)
 {
     CacheSums[lane]=value;
@@ -210,84 +235,126 @@ void CompactAdaptivePlacement(uint lane)
     }
 }
 
-// Return a cost only for the two classes of traces that consume a contested budget.
-uint CacheCharge(uint cell,uint cutoff,out uint slot)
+
+// Preserve the profile-independent dispatch record when no shader mount is present.
+#if !UE_EXTERNAL_BRDF
+struct FProbeTraceData
 {
-    uint encoded=SceneOutput[2+cell].x;
-    slot=encoded-1;
-    if(slot>=CacheSlots)return 0;
-    uint work=SceneOutput[CacheWork+slot].x;
-    uint bucket=work&255;
-    uint cost=(work>>8)&255;
-    if(bucket==0)return cost-1;
-    return bucket==cutoff?cost<<16:0;
+    float3 ProbeTranslatedWorldCenter;
+    uint ClipmapIndex;
+    uint ProbeIndex;
+    bool bForceDownsample;
+    bool bFirstTrace;
+};
+#endif
+
+// Write the trace list in allocator order, independently of the persistent slot index.
+void StoreCacheTrace(uint index,uint slot,uint cell,bool forceHalf,bool first)
+{
+    uint address=ProbeTraceData+2*index;
+    uint meta=CacheMetadata+2*slot;
+    float3 center=asfloat(uint3(SceneOutput[meta],SceneOutput[meta+1].x));
+    uint level=cell/CacheGrid%CacheLevels;
+#if UE_EXTERNAL_BRDF
+    FProbeTraceData trace;
+    trace.ProbeTranslatedWorldCenter=center;
+    trace.ProbeIndex=slot;
+    trace.ClipmapIndex=level;
+    trace.bFirstTrace=first;
+    trace.bForceDownsample=forceHalf;
+    uint4 words=asuint(PackProbeTraceData(trace));
+#else
+    uint bits=slot|(level<<24)|(uint(forceHalf)<<31)|(uint(first)<<30);
+    uint4 words=uint4(asuint(center),bits);
+#endif
+    SceneOutput[address]=words.xy;
+    SceneOutput[address+1]=words.zw;
 }
 
-// Store a local prefix in spare work bits and reuse the expired free list for block totals.
-void RankTraceBlock(uint group,uint lane)
+// Decode the same payload for ray generation, neighboring taps and final border generation.
+FProbeTraceData LoadCacheTrace(uint index)
 {
-    uint cell=group*128+lane*2;
-    uint cutoff=SceneOutput[CacheSelection].x;
-    uint a,b;
-    uint first=CacheCharge(cell,cutoff,a);
-    uint second=CacheCharge(cell+1,cutoff,b);
-    uint end=CacheInclusiveSum(lane,first+second);
-    uint start=end-first-second;
-    if(first!=0)SceneOutput[CacheWork+a].x|=((first<65536?start&65535:start>>16)<<16);
-    start+=first;
-    if(second!=0)SceneOutput[CacheWork+b].x|=((second<65536?start&65535:start>>16)<<16);
-    if(lane==63)SceneOutput[CacheFree+group].x=end;
-}
-
-// Convert the block totals into exclusive prefixes with one bounded workgroup.
-void ScanTraceBlocks(uint lane)
-{
-    const uint span=CacheCells/(128*64);
-    uint base=CacheFree+lane*span;
-    uint sum=0;
-    [loop]for(uint i=0;i<span;i++)sum+=SceneOutput[base+i].x;
-    uint offset=CacheInclusiveSum(lane,sum)-sum;
-    [loop]for(uint j=0;j<span;j++)
-    {
-        uint total=SceneOutput[base+j].x;
-        SceneOutput[base+j].y=offset;
-        offset+=total;
-    }
+    uint address=ProbeTraceData+2*index;
+    uint4 words=uint4(SceneOutput[address],SceneOutput[address+1]);
+#if UE_EXTERNAL_BRDF
+    return GetProbeTraceDataNoOffset(asfloat(words));
+#else
+    FProbeTraceData trace;
+    trace.ProbeTranslatedWorldCenter=asfloat(words.xyz);
+    trace.ProbeIndex=words.w&0xffffffu;
+    trace.ClipmapIndex=(words.w>>24)&7;
+    trace.bFirstTrace=(words.w&0x40000000u)!=0;
+    trace.bForceDownsample=(words.w&0x80000000u)!=0;
+    return trace;
+#endif
 }
 
 // Select a single trace resolution per probe before dispatching its directional groups.
 void AllocateProbeTraces(uint slot)
 {
     if(slot>=min(CacheSlots,SceneOutput[0].y))return;
-    uint cell=SceneOutput[CacheMetadata+slot*2+1].y;
-    if(cell>=CacheCells)return;
+    uint2 allocation=SceneOutput[CacheWork+slot];
+    if((allocation.x&0x80000000u)==0)return;
+    uint3 coord=(allocation.xxx>>uint3(0,8,16))&255;
+    uint level=(allocation.x>>24)&7;
+    uint cell=CacheCellID(level,coord);
     uint2 selection=SceneOutput[CacheSelection];
-    uint work=SceneOutput[CacheWork+slot].x;
-    uint bucket=work&255;
-    uint cost=(work>>8)&255;
-    bool ordered=(IntegrateProbes&32768u)!=0;
-    uint prefix=0;
-    if(ordered)prefix=SceneOutput[CacheFree+cell/128].y;
+    uint bucket=allocation.y&15;
+    uint cost=(allocation.y&16)!=0?4:1;
+
     if(bucket>selection.x)return;
     uint previous;
+    bool forceHalf=false;
     if(bucket==0)
     {
-        if(ordered)previous=SceneOutput[CacheSelection+1].x+(prefix&65535)+(work>>16);
-        else InterlockedAdd(SceneOutput[CacheSelection+1].x,cost-1,previous);
-        if(previous+cost-1>CacheTraceBudget())cost=1;
+        InterlockedAdd(SceneOutput[CacheSelection+1].x,cost-1,previous);
+        forceHalf=previous+cost-1>CacheTraceBudget();
     }
     else if(bucket==selection.x)
     {
-        if(ordered)previous=(prefix>>16)+(work>>16);
-        else InterlockedAdd(SceneOutput[CacheSelection+1].y,cost,previous);
+        InterlockedAdd(SceneOutput[CacheSelection+1].y,cost,previous);
         if(previous+cost>selection.y)return;
     }
     uint traceIndex;
     InterlockedAdd(SceneOutput[ProbeTraceAllocator].x,1,traceIndex);
-    SceneOutput[ProbeTraceData+traceIndex]=uint2(slot,cost);
-    uint flags=cost;
-    if(bucket!=0)flags|=CacheLit;
-    SceneOutput[CacheWork+slot].y=flags;
+    if(traceIndex>=SceneOutput[ProbeTraceAllocator].y)
+    {
+        // Keep untraced allocations eligible for retry without exposing a recycled atlas tile.
+        if(bucket==0)SceneOutput[2+cell]=0;
+        return;
+    }
+    StoreCacheTrace(traceIndex,slot,cell,forceHalf,bucket==0);
+    if(forceHalf)cost=1;
     SceneOutput[CacheAge+slot].y=SceneOutput[1].x;
-    SceneOutput[2+cell].y=flags&CacheLit;
+    SceneOutput[2+cell].y=cost;
+}
+
+// Reserve contiguous 8x8 tiles for one allocated probe at its selected resolution.
+void GenerateUniformProbeTraceTiles(uint index)
+{
+    uint2 allocation=SceneOutput[ProbeTraceAllocator];
+    if(index>=min(allocation.x,allocation.y))return;
+    FProbeTraceData trace=LoadCacheTrace(index);
+    float3 origin=trace.ProbeTranslatedWorldCenter;
+    uint level=asuint(ExposurePercentiles.x);
+    if(trace.bForceDownsample || dot(origin,origin)>=ExposureLogRange.x)level=0;
+    uint edge=(CacheSide/16)<<level;
+    if(edge==0)
+    {
+        edge=1;
+        level=1;
+    }
+    uint count=edge*edge;
+    uint base;
+    InterlockedAdd(SceneOutput[ProbeTraceTileAllocator].x,count,base);
+    for(uint i=0;i<count;i++)
+    {
+        uint2 coord=uint2(i%edge,i/edge);
+#if UE_EXTERNAL_BRDF
+        uint2 tile=PackTraceTileInfo(coord,level,index);
+#else
+        uint2 tile=uint2(coord.x|(coord.y<<8)|(level<<16),index);
+#endif
+        SceneOutput[ProbeTraceTileData+base+i]=tile;
+    }
 }

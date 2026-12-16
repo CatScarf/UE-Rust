@@ -1270,7 +1270,7 @@ pub struct FRHIProbeFilter {
     pub stochastic: bool,
     pub history_fix: bool,
     pub history_frames: u32,
-    pub ordered_cache: bool,
+
     pub horizon_constants: [u32; 6],
     pub occlusion_constants: [u32; 4],
     pub rough_specular_constants: [u32; 3],
@@ -1382,13 +1382,110 @@ impl FRHILumenRayTracingSettings {
     }
 }
 
+/// Cell displacement of the four camera-aligned clipmaps after world origin rebasing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FRHIRadianceCacheHistory {
+    pub clipmap_shift: [[i8; 3]; 4],
+    pub global_lighting_change: bool,
+}
+
+impl FRHIRadianceCacheHistory {
+    pub const GRID_RESOLUTION: u32 = 48;
+    pub const NUM_CLIPMAPS: u32 = 4;
+
+    /// Widen the single-precision base spacing before snapping world coordinates.
+    fn cell_size(world_extent: f32, level: usize) -> f64 {
+        f64::from(world_extent * 2. / Self::GRID_RESOLUTION as f32) * f64::from(1u32 << level)
+    }
+
+    /// Translate the center-aligned corners before narrowing to the shader's scalar format.
+    pub fn translated_clipmaps(origin: [f64; 3], world_extent: f32) -> [[f32; 4]; 4] {
+        std::array::from_fn(|level| {
+            let spacing = Self::cell_size(world_extent, level);
+            let half_size = f64::from(Self::GRID_RESOLUTION) * spacing * 0.5;
+            let [x, y, z] = origin.map(|coordinate| {
+                let snapped = (coordinate / spacing).floor() * spacing;
+                (snapped - 0.5 * spacing - half_size - coordinate) as f32
+            });
+            [x, y, z, spacing as f32]
+        })
+    }
+
+    /// Snap both origins independently before subtracting, including on negative boundaries.
+    pub fn reproject(
+        previous: [f64; 3],
+        current: [f64; 3],
+        world_extent: f32,
+        global_lighting_change: bool,
+    ) -> Self {
+        let extent = Self::GRID_RESOLUTION as f64;
+        let clipmap_shift = std::array::from_fn(|level| {
+            let spacing = Self::cell_size(world_extent, level);
+            std::array::from_fn(|axis| {
+                let from = (previous[axis] / spacing).floor();
+                let to = (current[axis] / spacing).floor();
+                (from - to).clamp(-extent, extent) as i8
+            })
+        });
+        Self {
+            clipmap_shift,
+            global_lighting_change,
+        }
+    }
+
+    /// Transpose the signed cell shifts into one constant word per axis.
+    pub fn packed_shifts(self) -> [u32; 3] {
+        std::array::from_fn(|axis| {
+            u32::from_le_bytes(self.clipmap_shift.map(|level| level[axis] as u8))
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIRadianceCacheParameters {
+    pub history: Option<FRHIRadianceCacheHistory>,
+    pub clipmaps: [[f32; 4]; 4],
+    pub reprojection_radius_scale: f32,
     pub traversal: FRHILumenRayTracingSettings,
     pub keep_frames: u32,
+    pub force_full_update: bool,
+    pub temporary_atlas_downsample_factor: u32,
+    pub downsample_distance: f32,
+    pub uniform_trace_tile_level: u32,
     pub spatial_filter: bool,
     pub max_hit_angle: f32,
     pub new_data_weight: f32,
+}
+
+impl FRHIRadianceCacheParameters {
+    pub const ATLAS_RESOLUTION_IN_PROBES: u32 = 128;
+    pub const MAX_NUM_PROBES: u32 =
+        Self::ATLAS_RESOLUTION_IN_PROBES * Self::ATLAS_RESOLUTION_IN_PROBES;
+
+    /// Round the atlas width to a power of two while retaining the requested texel capacity.
+    pub fn probe_atlas_resolution_in_probes(requested: u32) -> [u32; 2] {
+        let edge = requested.clamp(1, 1024);
+        let width = edge.next_power_of_two();
+        [width, (edge * edge).div_ceil(width)]
+    }
+
+    /// Reserve room for the quarter-cost traces and clamp each axis to the persistent atlas.
+    pub fn temporary_atlas_size_in_probes(
+        self,
+        budget: u32,
+        history_resized: bool,
+        lighting_changed: bool,
+    ) -> [u32; 2] {
+        let side = Self::ATLAS_RESOLUTION_IN_PROBES;
+        if history_resized || lighting_changed || self.force_full_update {
+            return [side; 2];
+        }
+        let count = Self::MAX_NUM_PROBES
+            .div_ceil(self.temporary_atlas_downsample_factor.clamp(1, 1024))
+            .max(budget.saturating_mul(4));
+        Self::probe_atlas_resolution_in_probes((count as f32).sqrt().floor() as u32)
+            .map(|value| value.min(side))
+    }
 }
 
 impl Default for FRHIRadianceCacheParameters {
@@ -1396,6 +1493,13 @@ impl Default for FRHIRadianceCacheParameters {
     fn default() -> Self {
         Self {
             keep_frames: 8,
+            force_full_update: false,
+            history: None,
+            clipmaps: FRHIRadianceCacheHistory::translated_clipmaps([0.; 3], 2500.),
+            reprojection_radius_scale: 1.5,
+            temporary_atlas_downsample_factor: 6,
+            downsample_distance: 4000.,
+            uniform_trace_tile_level: 1,
             traversal: Default::default(),
             spatial_filter: true,
             max_hit_angle: 0.2,

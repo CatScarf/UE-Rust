@@ -50,7 +50,7 @@ float TraceProbability(uint index)
 // Combine reprojected directional energy with radiance cache coverage at disocclusions.
 void LightingDistribution(uint2 size,uint lane,uint count)
 {
-    FCacheCoverage grid=CacheCoverage(ProbePosition);
+    FCacheCoverage grid=CacheCoverage(ProbePosition,false);
     [loop]for(uint i=lane;i<count;i+=64)
     {
         float4 history=HistoryIncidentLighting(size,i);

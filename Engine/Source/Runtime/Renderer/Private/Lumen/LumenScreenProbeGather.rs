@@ -113,6 +113,24 @@ impl FScreenProbeGatherTemporalState {
         self.pending_code.extend_from_slice(code);
     }
 
+    /// Preserve the previous world grid independently of screen-space receiver validity.
+    pub(crate) fn radiance_cache_history(
+        &self,
+        view: &FSceneView,
+        extent: f32,
+    ) -> Option<rhi::FRHIRadianceCacheHistory> {
+        let previous = self.previous.as_ref()?;
+        let prior = std::array::from_fn(|axis| {
+            f64::from(previous.origin[axis]) + view.origin_offset_this_frame[axis]
+        });
+        Some(rhi::FRHIRadianceCacheHistory::reproject(
+            prior,
+            view.origin.map(f64::from),
+            extent,
+            self.pending_lighting.propagates_change(self.lighting),
+        ))
+    }
+
     /// Reproject unchanged geometry while allowing local lights and shadow frusta to move.
     pub(crate) fn update(
         &mut self,

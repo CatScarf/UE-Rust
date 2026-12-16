@@ -80,6 +80,63 @@ fn positions(frame: &Frame, name: &str) -> Outcome<Vec<Probe>> {
     Ok(probes)
 }
 
+/// Check that every probe owns one complete grid of unique trace tiles.
+fn trace_groups(frame: &Frame, updates: usize) -> Outcome<Option<[u32; 3]>> {
+    let Some((_, file, _)) = frame.locate("Lumen.RadianceCache.ProbeTraceTileAllocator") else {
+        return Ok(None);
+    };
+    let count = counters(frame, &file).map_err(|e| format!("Read probe tile allocator: {e}"))?;
+    let [tiles] = count.as_slice() else {
+        return Err("Invalid probe tile allocator length".into());
+    };
+    let tiles = *tiles;
+    if tiles == 0 && updates == 0 {
+        return Ok(Some([0, 1, 1]));
+    }
+    let (_, file, _) = frame
+        .locate("ProbeTraceTileData")
+        .ok_or("Missing packed probe trace tiles")?;
+    let data = counters(frame, &file).map_err(|e| format!("Read probe tiles: {e}"))?;
+    let (records, tail) = data.as_chunks::<2>();
+    if !tail.is_empty() || records.len() != tiles as usize {
+        return Err(format!("Invalid probe tile storage for {tiles} groups"));
+    }
+    let mut coverage = vec![(0u32, 0u32); updates];
+    for &[key, index] in records {
+        let (edge, mask) = coverage
+            .get_mut(index as usize)
+            .ok_or_else(|| format!("Trace tile targets invalid probe {index}"))?;
+        let x = key & 255;
+        let y = (key >> 8) & 255;
+        let level = key >> 16;
+        if level > 1 {
+            return Err(format!("Invalid probe tile level {level}"));
+        }
+        let side = 2 << level;
+        if (*edge != 0 && *edge != side) || x >= side || y >= side {
+            return Err(format!(
+                "Inconsistent trace grid at probe {index} tile ({x},{y})"
+            ));
+        }
+        let bit = 1 << (y * side + x);
+        if *mask & bit != 0 {
+            return Err(format!("Duplicate trace tile at probe {index} ({x},{y})"));
+        }
+        *mask |= bit;
+        *edge = side;
+    }
+    for (index, (edge, mask)) in coverage.into_iter().enumerate() {
+        if edge == 0 || mask != (1 << (edge * edge)) - 1 {
+            return Err(format!("Incomplete trace tile coverage at probe {index}"));
+        }
+    }
+    Ok(Some(if tiles > 65535 {
+        [64, tiles.div_ceil(64), 1]
+    } else {
+        [tiles, 1, 1]
+    }))
+}
+
 /// Validate the GPU work count against the independently exported allocation records.
 fn validate_dispatches(frame: &Frame, updates: usize) -> Outcome<()> {
     let Some((desc, file, _)) = frame.locate("Lumen.RadianceCache.ProbeIndirectArgs") else {
@@ -98,6 +155,7 @@ fn validate_dispatches(frame: &Frame, updates: usize) -> Outcome<()> {
         ));
     }
     let count = u32::try_from(updates).map_err(|e| format!("Convert probe allocation: {e}"))?;
+    let wrapped = trace_groups(frame, updates).map_err(|e| format!("Validate trace tiles: {e}"))?;
     let stages = [
         ("TraceProbes", 32u32),
         ("FilterProbes", 32),
@@ -105,7 +163,11 @@ fn validate_dispatches(frame: &Frame, updates: usize) -> Outcome<()> {
     ];
     for ((stage, extent), actual) in stages.into_iter().zip(records) {
         let edge = extent.div_ceil(8);
-        let expected = [edge, edge, count];
+        let expected = if stage == "TraceProbes" {
+            wrapped.unwrap_or([edge, edge, count])
+        } else {
+            [edge, edge, count]
+        };
         if *actual != expected {
             return Err(format!(
                 "{stage} dispatched {actual:?}, expected {expected:?} for {count} probe updates"
@@ -200,6 +262,150 @@ impl<'a> ProbeTile<'a> {
                 .map_err(|e| format!("Octahedral corner: {e}"))?;
         }
         Ok(())
+    }
+}
+
+/// Compare the unpadded temporary rows with the physical slots written by border fixup.
+fn validate_filter_copy(frame: &Frame, atlas: &Surface, probes: &[Probe]) -> Outcome<()> {
+    let Some(temp) = frame
+        .surface("TempRadianceProbeAtlas")
+        .map_err(|e| format!("Load transient radiance: {e}"))?
+    else {
+        return Ok(());
+    };
+    let n = ProbeTile::INTERIOR;
+    if temp.format != atlas.format
+        || temp.stride != atlas.stride
+        || !temp.width.is_multiple_of(n)
+        || !temp.height.is_multiple_of(n)
+        || temp.width == 0
+        || temp.height == 0
+    {
+        return Err(format!(
+            "Invalid temporary probe layout {}x{} {} for {}",
+            temp.width, temp.height, temp.format, atlas.format
+        ));
+    }
+    let columns = temp.width / n;
+    let capacity = columns * (temp.height / n);
+    if !columns.is_power_of_two() || probes.len() > capacity {
+        return Err(format!(
+            "Invalid temporary probe grid with {columns} columns and {capacity} slots for {} updates",
+            probes.len()
+        ));
+    }
+    for (trace, probe) in probes.iter().enumerate() {
+        let target = ProbeTile::from_slot(atlas, probe.slot)
+            .map_err(|e| format!("Resolve border destination for trace {trace}: {e}"))?;
+        let x = (trace % columns) * n;
+        let y = (trace / columns) * n;
+        for row in 0..n {
+            let src = ((y + row) * temp.width + x) * temp.stride;
+            let dst =
+                ((target.origin[1] + 1 + row) * atlas.width + target.origin[0] + 1) * atlas.stride;
+            let len = n * atlas.stride;
+            let before = temp
+                .bytes
+                .get(src..src + len)
+                .ok_or("Incomplete filtered probe row")?;
+            let after = atlas
+                .bytes
+                .get(dst..dst + len)
+                .ok_or("Incomplete probe atlas row")?;
+            if before != after {
+                let offset = before
+                    .iter()
+                    .zip(after)
+                    .position(|(a, b)| a != b)
+                    .ok_or("Invalid row mismatch")?;
+                return Err(format!(
+                    "Trace {trace} to slot {} changed at texel {},{row}",
+                    probe.slot,
+                    offset / atlas.stride
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compare only updated directions by matching translated centers in compact dispatch order.
+fn align_temporary(
+    a: &mut Surface,
+    b: &mut Surface,
+    source: &[Probe],
+    updated: &[Probe],
+) -> Outcome<bool> {
+    let mut pairs = Vec::new();
+    let mut used = vec![false; updated.len()];
+    let index = ProbeIndex::new(updated);
+    for (ordinal, probe) in source.iter().enumerate() {
+        if let Some((other, _)) = index.lookup(probe) {
+            if std::mem::replace(&mut used[other], true) {
+                return Err(format!("Repeated temporary trace at index {other}"));
+            }
+            pairs.push((ordinal, other));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(false);
+    }
+    let name = "TempRadianceProbeAtlas";
+    gather(a, pairs.iter().map(|pair| pair.0), name, None)
+        .map_err(|e| format!("Gather reference transient tiles: {e}"))?;
+    gather(b, pairs.iter().map(|pair| pair.1), name, None)
+        .map_err(|e| format!("Gather candidate transient tiles: {e}"))?;
+    eprintln!(
+        "{name} matched {} simultaneous updates out of {} reference and {} candidate probes",
+        pairs.len(),
+        source.len(),
+        updated.len()
+    );
+    Ok(true)
+}
+
+struct ProbeIndex<'a> {
+    entries: Vec<(usize, &'a Probe)>,
+}
+
+impl<'a> ProbeIndex<'a> {
+    /// Group translated centers by level and X without changing their dispatch ordinals.
+    fn new(probes: &'a [Probe]) -> Self {
+        let mut entries: Vec<_> = probes.iter().enumerate().collect();
+        entries.sort_unstable_by(|(_, a), (_, b)| {
+            a.level
+                .cmp(&b.level)
+                .then_with(|| a.position[0].total_cmp(&b.position[0]))
+        });
+        Self { entries }
+    }
+
+    /// Search only the matching clipmap slab, including centers that straddle rounding boundaries.
+    fn lookup(&self, p: &Probe) -> Option<(usize, &'a Probe)> {
+        let start = self.entries.partition_point(|(_, q)| {
+            q.level < p.level
+                || (q.level == p.level && q.position[0] < p.position[0] - Probe::TOLERANCE)
+        });
+        self.entries[start..]
+            .iter()
+            .take_while(|(_, q)| {
+                q.level == p.level && q.position[0] <= p.position[0] + Probe::TOLERANCE
+            })
+            .find(|(_, q)| p.same_cell(q))
+            .copied()
+    }
+}
+
+impl Probe {
+    const TOLERANCE: f32 = 0.01;
+    /// Allow sub-centimeter translation rounding without crossing clipmap boundaries.
+    fn same_cell(&self, other: &Self) -> bool {
+        self.level == other.level
+            && self
+                .position
+                .iter()
+                .zip(other.position)
+                .all(|(x, y)| (x - y).abs() < Self::TOLERANCE)
     }
 }
 
@@ -413,7 +619,11 @@ pub(super) fn report(frame: &Frame, label: &str) -> Outcome<()> {
         .ok_or("Selected priority outside histogram")?;
     let before = tiers.iter().copied().map(u64::from).sum::<u64>();
     let demand = histogram.iter().copied().map(u64::from).sum::<u64>();
-    let budget = before + u64::from(limit);
+    let budget = if bucket as usize == histogram.len() {
+        u64::from(limit)
+    } else {
+        before + u64::from(limit)
+    };
     eprintln!(
         "{label} radiance cache updates={updates} demand={demand} budget={budget} bucket={bucket} remainder={limit} histogram={histogram:?}"
     );
@@ -444,6 +654,10 @@ pub(super) fn align(
         .map_err(|e| format!("Read reference world probes: {e}"))?;
     let updated =
         positions(right, "ProbeTraceData").map_err(|e| format!("Read candidate updates: {e}"))?;
+    if name == "TempRadianceProbeAtlas" {
+        return align_temporary(a, b, &source, &updated)
+            .map_err(|e| format!("Match compact trace ordinals: {e}"));
+    }
     let residents =
         positions(right, "ResidentProbeData").map_err(|e| format!("Read resident probes: {e}"))?;
     let target = if residents.is_empty() {
@@ -454,19 +668,16 @@ pub(super) fn align(
     if name == "RadianceCache" {
         validate_borders(a, &source).map_err(|e| format!("Check reference radiance seams: {e}"))?;
         validate_borders(b, target).map_err(|e| format!("Check candidate radiance seams: {e}"))?;
+        validate_filter_copy(right, b, &updated)
+            .map_err(|e| format!("Validate compact probe publication: {e}"))?;
     }
     let active: std::collections::BTreeSet<_> = updated.iter().map(|p| p.slot).collect();
     let mut pairs = Vec::new();
     let mut refreshed = 0;
     let mut occupied = std::collections::BTreeSet::new();
+    let index = ProbeIndex::new(target);
     for p in &source {
-        if let Some(q) = target.iter().find(|q| {
-            p.level == q.level
-                && p.position
-                    .iter()
-                    .zip(q.position)
-                    .all(|(x, y)| (x - y).abs() < 0.01)
-        }) {
+        if let Some((_, q)) = index.lookup(p) {
             if !occupied.insert(q.slot) {
                 return Err(format!("Repeated cache match at slot {}", q.slot));
             }

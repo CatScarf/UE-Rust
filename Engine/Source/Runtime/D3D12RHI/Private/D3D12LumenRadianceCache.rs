@@ -1,16 +1,17 @@
 use super::*;
 
-const RESOLUTION: u32 = 48;
-const CLIPMAPS: u32 = 4;
+const RESOLUTION: u32 = rhi::FRHIRadianceCacheHistory::GRID_RESOLUTION;
+const CLIPMAPS: u32 = rhi::FRHIRadianceCacheHistory::NUM_CLIPMAPS;
 const CELLS: u32 = RESOLUTION.pow(3) * CLIPMAPS;
-const PROBES: u32 = 4096;
+const PROBES: u32 = rhi::FRHIRadianceCacheParameters::MAX_NUM_PROBES;
 const SIDE: u32 = 32;
-const HEADER: u32 = 2 + CELLS + 5 * PROBES + 16 + 2;
+const TRACE_HEADER: u32 = 2 + CELLS + 5 * PROBES + 16 + 2 + 2 * CLIPMAPS + 1 + 1 + 2 * PROBES;
+const HEADER: u32 = TRACE_HEADER + 1 + PROBES * SIDE.div_ceil(8).pow(2);
 const RAW: u32 = HEADER + PROBES * SIDE * SIDE;
-const WORDS: u32 = RAW + PROBES * SIDE * SIDE;
-const PLACEMENT: u32 = WORDS + 1 + PROBES;
+const PLACEMENT: u32 = RAW;
 
 pub(super) struct FTraceSchedule<'a> {
+    pub device: &'a ID3D12Device,
     pub textures: &'a render_target::FSceneTextures,
     pub radiosity: Option<(
         &'a base_pass::FBasePass,
@@ -19,7 +20,8 @@ pub(super) struct FTraceSchedule<'a> {
     pub max_trace_distance: f32,
     pub budget: u32,
     pub parameters: rhi::FRHIRadianceCacheParameters,
-    pub ordered: bool,
+    pub projection: &'a [[f32; 4]; 4],
+
     pub capture_sky: bool,
 }
 
@@ -100,9 +102,47 @@ impl FLumenHardwareRayTracingParameters {
     }
 }
 
-const TRACE_BLOCKS: u32 = CELLS / 128;
-const _: () =
-    assert!(CELLS.is_multiple_of(128 * 64) && TRACE_BLOCKS <= PROBES && PROBES * 4 < 65536);
+/// Keep trace cost and atlas bounds independent from dispatch-mode packing.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters)]
+struct FRadianceCacheUpdateParameters {
+    downsample_distance_from_camera_sq: f32,
+    trace_cost_budget: u32,
+    max_probes_to_trace: u32,
+    persistent_cache: u32,
+}
+
+impl FRadianceCacheUpdateParameters {
+    /// Decide whether to preserve the sparse indirection independently of the screen history.
+    fn new(schedule: &FTraceSchedule<'_>, storage_valid: bool) -> Result<Self, String> {
+        let parameters = schedule.parameters;
+        let distance = parameters.downsample_distance;
+        let squared = distance * distance;
+        if !squared.is_finite() {
+            return Err(format!(
+                "Invalid radiance probe downsample distance {distance}"
+            ));
+        }
+        let resized = !storage_valid || parameters.history.is_none();
+        let changed = parameters
+            .history
+            .is_some_and(|history| history.global_lighting_change);
+        let persistent = !resized && !changed && !parameters.force_full_update;
+        let [width, height] =
+            parameters.temporary_atlas_size_in_probes(schedule.budget, resized, changed);
+        let budget = if persistent {
+            schedule.budget
+        } else {
+            u32::MAX
+        };
+        Ok(Self {
+            downsample_distance_from_camera_sq: squared,
+            trace_cost_budget: budget.wrapping_mul(4),
+            max_probes_to_trace: width * height,
+            persistent_cache: u32::from(persistent),
+        })
+    }
+}
 
 /// Describe a physical plane of the persistent directional probe atlas.
 #[derive(Clone, Copy)]
@@ -258,7 +298,7 @@ impl FProbeDispatch {
     ) -> Result<(), String> {
         dump.begin(
             "Scene/Lumen/RadianceCache/SetupTraceFromProbesIndirectArgs",
-            &["ProbeTraceCost"],
+            &["ProbeTraceTileData"],
         );
         FD3D12DynamicRHI::transition(
             list,
@@ -364,6 +404,24 @@ impl FProbeAtlas {
         }
     }
 
+    /// Keep the previous lighting readable until filtering finishes, then switch the source.
+    pub(super) fn install_filter_views(
+        device: &ID3D12Device,
+        temporary: &ID3D12Resource,
+        write: D3D12_CPU_DESCRIPTOR_HANDLE,
+        mut read: D3D12_CPU_DESCRIPTOR_HANDLE,
+        stride: usize,
+    ) {
+        read.ptr += Self::PLANES.len() * stride;
+        let plane = EProbePlane::Radiance;
+        #[allow(unsafe_code)]
+        // SAFETY: The completed frame fence protects both table ranges during descriptor updates.
+        unsafe {
+            device.CreateUnorderedAccessView(temporary, None, Some(&plane.uav()), write);
+            device.CreateShaderResourceView(temporary, Some(&plane.srv()), read);
+        }
+    }
+
     /// Transition both physical planes at the border fixup boundary.
     fn transition(&self, list: &ID3D12GraphicsCommandList, write: bool) {
         let states = [
@@ -403,7 +461,7 @@ impl FProbeAtlas {
         dump.begin(
             "Scene/Lumen/RadianceCache/FixupBordersAndGenerateMips",
             &[
-                "RadianceCacheFiltered",
+                "Lumen.RadianceCache.TempRadianceProbeAtlas",
                 "RadianceCacheSource",
                 FProbeDispatch::NAME,
             ],
@@ -427,6 +485,9 @@ pub(super) struct FRadianceCache {
     pipeline: ID3D12PipelineState,
     radiosity_allocator: render_core::render_graph_allocator::FRDGAllocator,
     storage: Option<(ID3D12Resource, usize)>,
+    temporary: Option<FD3D12Texture>,
+    history_valid: bool,
+    previous_cell_size: f32,
 }
 
 impl FRadianceCache {
@@ -441,10 +502,44 @@ impl FRadianceCache {
         Ok(Self {
             pipeline,
             storage: None,
+            temporary: None,
+            history_valid: false,
+            previous_cell_size: 0.,
             radiosity_allocator: Default::default(),
         })
     }
 
+    /// Select full capacity only for a fresh lattice or a global lighting invalidation.
+    pub(super) fn temporary_extent(
+        &self,
+        parameters: rhi::FRHIRadianceCacheParameters,
+        budget: u32,
+    ) -> [u32; 2] {
+        let resized = !self.history_valid
+            || self.previous_cell_size != parameters.clipmaps[0][3]
+            || parameters.history.is_none();
+        let changed = parameters.history.is_some_and(|h| h.global_lighting_change);
+        parameters
+            .temporary_atlas_size_in_probes(budget, resized, changed)
+            .map(|n| n * SIDE)
+    }
+
+    /// Reuse the same transient image while its dispatch capacity remains unchanged.
+    pub(super) fn needs_temporary_atlas(&self, extent: [u32; 2]) -> bool {
+        self.temporary
+            .as_ref()
+            .is_none_or(|image| image.desc.extent != extent)
+    }
+
+    /// Keep the replacement image alive until its last border read completes.
+    pub(super) fn install_temporary_atlas(&mut self, image: FD3D12Texture) {
+        self.temporary = Some(image);
+    }
+
+    /// Publish only the world grid that survived submission and the view-state commit.
+    pub(super) fn complete(&mut self, updated: bool, read_only: bool) {
+        self.history_valid = updated && !read_only;
+    }
     /// Allocate persistent storage only for views using deferred probe gathering.
     pub(super) fn prepare(
         &mut self,
@@ -463,6 +558,7 @@ impl FRadianceCache {
             .as_ref()
             .is_none_or(|(_, capacity)| *capacity < bytes)
         {
+            self.history_valid = false;
             self.storage = Some((
                 FD3D12DynamicRHI::commit_buffer(
                     device,
@@ -528,7 +624,37 @@ impl FRadianceCache {
             schedule.parameters.traversal,
         )
         .map_err(|e| format!("Configure card transport: {e}"))?;
+        let cell_size = schedule.parameters.clipmaps[0][3];
+        if cell_size <= 0.
+            || !schedule
+                .parameters
+                .clipmaps
+                .iter()
+                .flatten()
+                .copied()
+                .all(f32::is_finite)
+            || !schedule.parameters.reprojection_radius_scale.is_finite()
+            || schedule.parameters.reprojection_radius_scale <= 0.
+        {
+            return Err("Invalid radiance cache projection".into());
+        }
+        let valid = self.history_valid && self.previous_cell_size == cell_size;
+        self.previous_cell_size = cell_size;
+        let update = FRadianceCacheUpdateParameters::new(&schedule, valid)
+            .map_err(|e| format!("Build radiance cache allocation policy: {e}"))?;
         tracing.bind(list);
+        let temporary = self
+            .temporary
+            .as_ref()
+            .ok_or("Missing radiance filter atlas")?;
+        let [width, height] = temporary.desc.extent;
+        if width / SIDE * (height / SIDE) != update.max_probes_to_trace {
+            return Err(format!(
+                "Probe filter extent {width}x{height} disagrees with {} scheduled slots",
+                update.max_probes_to_trace
+            ));
+        }
+        let temporary = &temporary.resource;
         let (storage, _) = self
             .storage
             .as_ref()
@@ -629,13 +755,7 @@ impl FRadianceCache {
                     3u32,
                     "Scene/Lumen/RadianceCache/AllocateUsedProbes",
                     &["RetainedRadianceProbes"][..],
-                    [CELLS.div_ceil(64), 1],
-                ),
-                (
-                    4u32,
-                    "Scene/Lumen/RadianceCache/BuildPriorityHistogram",
-                    &["RadianceCacheAllocation"][..],
-                    [PROBES.div_ceil(64), 1],
+                    [(RESOLUTION * CLIPMAPS).div_ceil(4), RESOLUTION.div_ceil(4)],
                 ),
                 (
                     5u32,
@@ -644,32 +764,22 @@ impl FRadianceCache {
                     [1, 1],
                 ),
                 (
-                    9u32,
-                    "Scene/Lumen/RadianceCache/RankTraceBlock",
-                    &["MaxUpdateBucket"][..],
-                    [TRACE_BLOCKS, 1],
-                ),
-                (
-                    10u32,
-                    "Scene/Lumen/RadianceCache/ScanTraceBlocks",
-                    &["TraceBlockCosts"][..],
-                    [1, 1],
-                ),
-                (
                     6u32,
                     "Scene/Lumen/RadianceCache/AllocateProbeTraces",
-                    if schedule.ordered {
-                        &["MaxUpdateBucket", "TraceBlockPrefixes"][..]
-                    } else {
-                        &["MaxUpdateBucket"][..]
-                    },
+                    &["MaxUpdateBucket"][..],
+                    [PROBES.div_ceil(64), 1],
+                ),
+                (
+                    9u32,
+                    "Scene/Lumen/RadianceCache/GenerateUniformProbeTraceTiles",
+                    &["ProbeTraceCost"][..],
                     [PROBES.div_ceil(64), 1],
                 ),
                 (
                     7u32,
                     "Scene/Lumen/RadianceCache/TraceProbes",
                     &[
-                        "ProbeTraceCost",
+                        "ProbeTraceTileData",
                         FProbeDispatch::NAME,
                         "Lumen.SceneFinalLighting",
                         "Lumen.PageTable",
@@ -681,18 +791,48 @@ impl FRadianceCache {
                 (
                     8u32,
                     "Scene/Lumen/RadianceCache/FilterProbes",
-                    &["RadianceCacheSource", FProbeDispatch::NAME][..],
+                    &[
+                        "RadianceCacheSource",
+                        "Lumen.RadianceCache.FinalRadianceAtlas",
+                        FProbeDispatch::NAME,
+                    ][..],
                     [SIDE * SIDE / 64, PROBES],
                 ),
             ];
             for (phase, event, inputs, groups) in stages {
-                if !schedule.ordered && matches!(phase, 9 | 10) {
-                    continue;
+                dimensions[7] = grid.filter_flags(false) | (phase << 16);
+                if phase == 0 {
+                    let clipmaps = bytemuck::bytes_of(&schedule.parameters.clipmaps);
+                    list.SetComputeRoot32BitConstants(12, 16, clipmaps.as_ptr().cast(), 0);
+                    list.SetComputeRoot32BitConstant(
+                        14,
+                        schedule.parameters.reprojection_radius_scale.to_bits(),
+                        0,
+                    );
+                    list.SetComputeRoot32BitConstant(14, schedule.projection[3][3].to_bits(), 1);
                 }
-                dimensions[7] = grid.filter_flags(false)
-                    | (u32::from(schedule.ordered) << 15)
-                    | (phase << 16)
-                    | (schedule.budget.min(PROBES - 1) << 20);
+                if matches!(phase, 0 | 3) {
+                    list.SetComputeRoot32BitConstants(
+                        14,
+                        4,
+                        bytemuck::bytes_of(&update).as_ptr().cast(),
+                        4,
+                    );
+                }
+                if phase == 9 {
+                    list.SetComputeRoot32BitConstant(
+                        14,
+                        schedule.parameters.uniform_trace_tile_level.min(1),
+                        0,
+                    );
+                }
+                if phase == 2 {
+                    let shifts = schedule
+                        .parameters
+                        .history
+                        .map_or([0; 3], |history| history.packed_shifts());
+                    list.SetComputeRoot32BitConstants(14, 3, shifts.as_ptr().cast(), 0);
+                }
                 list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
                 if phase == 7 && inline.is_some() {
                     dump.begin_probe_trace(event, inputs);
@@ -703,15 +843,41 @@ impl FRadianceCache {
                     schedule.bind_filter(list);
                 }
                 match phase {
+                    3 => list.Dispatch(groups[0], groups[1], RESOLUTION.div_ceil(4)),
                     7 => schedule
                         .textures
                         .dispatch_cache(list, EProbeDispatch::Trace),
-                    8 => schedule
-                        .textures
-                        .dispatch_cache(list, EProbeDispatch::Filter),
+                    8 => {
+                        schedule
+                            .textures
+                            .bind_probe_filter(schedule.device, list, temporary);
+                        FD3D12DynamicRHI::transition(
+                            list,
+                            temporary,
+                            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        );
+                        schedule
+                            .textures
+                            .dispatch_cache(list, EProbeDispatch::Filter);
+                        FD3D12DynamicRHI::transition(
+                            list,
+                            temporary,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                        );
+                    }
                     _ => list.Dispatch(groups[0], groups[1], 1),
                 }
-                if matches!(phase, 2 | 8) {
+                if phase == 0 {
+                    list.SetComputeRoot32BitConstants(
+                        12,
+                        16,
+                        schedule.projection.as_ptr().cast(),
+                        0,
+                    );
+                }
+                if matches!(phase, 0 | 2 | 9 | 8) {
                     tracing.bind(list);
                 }
                 dump.end();
@@ -722,6 +888,15 @@ impl FRadianceCache {
                     },
                     ..Default::default()
                 }]);
+                if phase == 8 {
+                    dump.texture(
+                        "Lumen.RadianceCache.TempRadianceProbeAtlas",
+                        temporary,
+                        D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                    )
+                    .map_err(|e| format!("Capture compact radiance filter target: {e}"))?;
+                    continue;
+                }
                 if let 11..=13 = phase {
                     let name = match phase {
                         11 => "AdaptiveProbePlacementMask",
@@ -734,20 +909,20 @@ impl FRadianceCache {
                 }
                 let (name, words) = match phase {
                     0 => ("RadianceCacheState", 2),
-                    1 => ("MarkedRadianceProbes", HEADER),
-                    2 => ("RetainedRadianceProbes", HEADER),
-                    3 => ("RadianceCacheAllocation", HEADER),
-                    4 => ("PriorityHistogram", HEADER),
-                    5 => ("MaxUpdateBucket", HEADER),
-                    9 => ("TraceBlockCosts", HEADER),
-                    10 => ("TraceBlockPrefixes", HEADER),
-                    6 => ("ProbeTraceCost", HEADER),
+                    1 => ("MarkedRadianceProbes", TRACE_HEADER),
+                    2 => ("RetainedRadianceProbes", TRACE_HEADER),
+                    3 => ("RadianceCacheAllocation", TRACE_HEADER),
+
+                    5 => ("MaxUpdateBucket", TRACE_HEADER),
+
+                    6 => ("ProbeTraceCost", TRACE_HEADER),
+                    9 => ("ProbeTraceTileData", HEADER),
                     7 => ("RadianceCacheSource", RAW),
-                    _ => ("RadianceCacheFiltered", WORDS),
+                    _ => return Err(format!("Unknown cache update phase {phase}")),
                 };
                 dump.buffer(name, storage, "RadianceCache", [words, 1])
                     .map_err(|e| format!("Read back {event}: {e}"))?;
-                if phase == 6 {
+                if phase == 9 {
                     schedule
                         .textures
                         .setup_probe_indirect_args(list, dimensions, dump)

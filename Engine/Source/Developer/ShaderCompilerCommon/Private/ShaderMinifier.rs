@@ -2510,6 +2510,36 @@ pub fn lumen_radiance_cache(
     output.push(b'\n');
     output.extend_from_slice(
         tracing
+            .structure("FProbeTraceData")
+            .map_err(|e| format!("Link sparse probe payload: {e}"))?,
+    );
+    tracing
+        .append(
+            &mut output,
+            &[
+                ("PackProbeTraceData", &["FProbeTraceData"]),
+                ("PackTraceTileInfo", &["uint2", "uint", "uint"]),
+                ("UnpackTraceTileInfo", &["uint2"]),
+            ],
+        )
+        .map_err(|e| format!("Link probe trace encoder: {e}"))?;
+    let decoder = tracing
+        .definition("GetProbeTraceDataNoOffset", Some(&["float4"]))
+        .map_err(|e| format!("Link probe trace decoder: {e}"))?;
+    let mut decoder = std::str::from_utf8(decoder)
+        .map_err(|e| format!("Decode probe trace helper: {e}"))?
+        .to_owned();
+    bind_shader_operand(
+        &mut decoder,
+        "BitFieldExtractU32(PackedW, 3, 24)",
+        "((PackedW>>24u)&7u)",
+    )
+    .map_err(|e| format!("Bind probe clipmap field: {e}"))?;
+    output.push(b'\n');
+    output.extend_from_slice(decoder.as_bytes());
+    output.push(b'\n');
+    output.extend_from_slice(
+        tracing
             .conditional(
                 "GetProbeTraceTexelOffset",
                 &["uint2", "uint", "uint", "uint"],

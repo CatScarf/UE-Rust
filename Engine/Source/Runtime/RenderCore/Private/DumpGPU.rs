@@ -1531,16 +1531,28 @@ impl FCapture {
     /// Export active clipmap entries and exclude unallocated directional memory.
     fn record_cache(&mut self, r: &FResource, data: &[u8]) -> Result<(), String> {
         const CELLS: usize = 192 * 48 * 48;
-        const SLOTS: usize = 4096;
+        const SLOTS: usize = 128 * 128;
         const HEADER: usize = (CELLS + 2) * 8;
         const AGE: usize = HEADER + SLOTS * 16;
         const WORK: usize = AGE + SLOTS * 8;
         const HISTOGRAM: usize = WORK + SLOTS * 16;
         const SELECTION: usize = HISTOGRAM + 16 * 8;
-        const ATLAS: usize = SELECTION + 16;
+        const ALLOCATOR: usize = SELECTION + 16 + 4 * 16 + 8;
+        const TRACE_DATA: usize = ALLOCATOR + 8;
+        const TILE_ALLOCATOR: usize = TRACE_DATA + SLOTS * 16;
+        const TILE_DATA: usize = TILE_ALLOCATOR + 8;
+        const ATLAS: usize = TILE_DATA + SLOTS * 16 * 8;
         const PITCH: usize = 32 * 32 * 8;
-        if data.len() < ATLAS {
-            return Err(format!("Short cache header: {} bytes", data.len()));
+        let required = match r.name.as_str() {
+            "ProbeTraceTileData" | "RadianceCacheSource" => ATLAS,
+            _ => TILE_ALLOCATOR,
+        };
+        if data.len() < required {
+            return Err(format!(
+                "Short cache header for {}: {} of {required} bytes",
+                r.name,
+                data.len()
+            ));
         }
         let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         let count = word(&data[4..]).min(SLOTS as u32) as usize;
@@ -1568,26 +1580,40 @@ impl FCapture {
                     .record(&volume, &marked)
                     .map_err(|e| format!("Write {} volume: {e}", r.name));
             }
-            "PriorityHistogram" => {
-                let values: Vec<u8> = data[HISTOGRAM..SELECTION]
+            "RadianceCacheAllocation" => {
+                let histogram: Vec<u8> = data[HISTOGRAM..SELECTION]
                     .as_chunks::<8>()
                     .0
                     .iter()
                     .flat_map(|entry| entry[..4].iter().copied())
                     .collect();
-                return write(&r.name, &values);
+                write("PriorityHistogram", &histogram)
+                    .map_err(|e| format!("Write allocation histogram: {e}"))?;
             }
             "MaxUpdateBucket" => return write(&r.name, &data[SELECTION..SELECTION + 8]),
-            "TraceBlockCosts" | "TraceBlockPrefixes" => {
-                let offset = WORK + SLOTS * 8 + if r.name == "TraceBlockPrefixes" { 4 } else { 0 };
-                let mut bytes = Vec::with_capacity(CELLS / 128 * 8);
-                for i in 0..CELLS / 128 {
-                    let packed = word(&data[offset + i * 8..]);
-                    bytes.extend_from_slice(&(packed & 65535).to_le_bytes());
-                    bytes.extend_from_slice(&(packed >> 16).to_le_bytes());
+            "ProbeTraceTileData" => {
+                let tiles = word(&data[TILE_ALLOCATOR..]) as usize;
+                let traced = word(&data[ALLOCATOR..]).min(word(&data[ALLOCATOR + 4..])) as usize;
+                if traced > SLOTS || tiles > traced * 16 || tiles < traced * 4 {
+                    return Err(format!(
+                        "Invalid trace tile allocation {tiles} for {traced} probes"
+                    ));
                 }
-                return write(&r.name, &bytes);
+                write(
+                    "Lumen.RadianceCache.ProbeTraceTileAllocator",
+                    &data[TILE_ALLOCATOR..TILE_ALLOCATOR + 4],
+                )
+                .map_err(|e| format!("Write tile allocation: {e}"))?;
+                if tiles != 0 {
+                    self.record(
+                        &plane("ProbeTraceTileData", "PF_R32G32_UINT", [tiles as u32, 1]),
+                        &data[TILE_DATA..TILE_DATA + tiles * 8],
+                    )
+                    .map_err(|e| format!("Write packed trace tiles: {e}"))?;
+                }
+                return Ok(());
             }
+
             "ProbeTraceCost" => {
                 if count == 0 {
                     return Ok(());
@@ -1595,49 +1621,97 @@ impl FCapture {
                 for (name, offset) in [
                     ("ProbeLastUsedFrame", AGE),
                     ("ProbeLastTracedFrame", AGE + 4),
-                    ("ProbeTraceCost", WORK + 4),
                 ] {
                     let values: Vec<u8> = (0..count)
                         .flat_map(|slot| {
-                            let value = word(&data[offset + slot * 8..]);
-                            (if offset == WORK + 4 {
-                                value & 255
-                            } else {
-                                value
-                            })
-                            .to_le_bytes()
+                            data[offset + slot * 8..offset + slot * 8 + 4]
+                                .iter()
+                                .copied()
                         })
                         .collect();
                     write(name, &values).map_err(|e| format!("Export {name}: {e}"))?;
                 }
+                let mut costs = Vec::with_capacity(count * 4);
+                for slot in 0..count {
+                    let cell = word(&data[HEADER + 16 * slot + 12..]) as usize;
+                    let cost = if cell < CELLS {
+                        word(&data[16 + cell * 8 + 4..])
+                    } else {
+                        0
+                    };
+                    costs.extend_from_slice(&cost.to_le_bytes());
+                }
+                write("ProbeTraceCost", &costs)
+                    .map_err(|e| format!("Write per-slot trace costs: {e}"))?;
                 return Ok(());
             }
             _ => {}
         }
         if r.name == "RadianceCacheAllocation" {
             let mut index = Vec::with_capacity(CELLS * 4);
-            for cell in data[16..HEADER].as_chunks::<8>().0 {
-                index.extend_from_slice(&word(cell).wrapping_sub(1).to_le_bytes());
+            for (ordinal, cell) in data[16..HEADER].as_chunks::<8>().0.iter().enumerate() {
+                let slot = word(cell).wrapping_sub(1);
+                if slot != u32::MAX {
+                    let id = slot as usize;
+                    if id >= count {
+                        return Err(format!(
+                            "Indirection cell {ordinal} points beyond {count} slots"
+                        ));
+                    }
+                    let address = word(&data[WORK + id * 8..]);
+                    let x = ordinal % 48;
+                    let y = ordinal / 192 % 48;
+                    let z = ordinal / (192 * 48);
+                    let level = ordinal / 48 % 4;
+                    let expected =
+                        0x8000_0000u32 | (x | (y << 8) | (z << 16) | (level << 24)) as u32;
+                    if address != expected
+                        || word(&data[HEADER + 16 * id + 12..]) as usize != ordinal
+                    {
+                        return Err(format!(
+                            "Probe {id} has inconsistent packed coordinate {address:#x} at cell {ordinal}"
+                        ));
+                    }
+                }
+                index.extend_from_slice(&slot.to_le_bytes());
+            }
+            if count > 0 {
+                self.record(
+                    &plane("AllocatedProbeData", "PF_R32G32_UINT", [count as u32, 1]),
+                    &data[WORK..WORK + count * 8],
+                )
+                .map_err(|e| format!("Write packed resident probe metadata: {e}"))?;
             }
             let mut volume = plane("RadianceProbeIndirectionTexture", "PF_R32_UINT", [192, 48]);
             volume.depth = 48;
             self.record(&volume, &index)
                 .map_err(|e| format!("Write cache indirection: {e}"))?;
-            let mut allocated = 0u32;
-            let mut free = Vec::new();
-            for (slot, entry) in data[HEADER..AGE]
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .take(count)
-                .enumerate()
-            {
-                if word(&entry[12..]) < CELLS as u32 {
-                    allocated += 1;
-                } else {
-                    free.extend_from_slice(&(slot as u32).to_le_bytes());
+            // The signed allocator may remain negative until indirect dispatch setup.
+            let free_count = (word(&data[12..]) as i32).max(0) as usize;
+            if free_count > count {
+                return Err(format!(
+                    "Invalid radiance free count {free_count} for {count} slots"
+                ));
+            }
+            let mut free = Vec::with_capacity(free_count * 4);
+            let mut released = vec![false; count];
+            let free_base = WORK + SLOTS * 8;
+            for index in 0..free_count {
+                let slot = word(&data[free_base + index * 8..]) as usize;
+                if slot >= count || std::mem::replace(&mut released[slot], true) {
+                    return Err(format!(
+                        "Duplicate or invalid free probe {slot} at stack entry {index}"
+                    ));
+                }
+                free.extend_from_slice(&(slot as u32).to_le_bytes());
+            }
+            for (slot, is_free) in released.into_iter().enumerate() {
+                let unused = word(&data[HEADER + slot * 16 + 12..]) >= CELLS as u32;
+                if unused != is_free {
+                    return Err(format!("Probe {slot} disagrees with GPU free list"));
                 }
             }
+            let allocated = (count - free_count) as u32;
             if !free.is_empty() {
                 self.record(
                     &plane("ProbeFreeList", "PF_R32_UINT", [(free.len() / 4) as u32, 1]),
@@ -1647,7 +1721,7 @@ impl FCapture {
             }
             self.record(
                 &plane("ProbeFreeListAllocator", "PF_R32_UINT", [1, 1]),
-                &(count as u32 - allocated).to_le_bytes(),
+                &(free_count as u32).to_le_bytes(),
             )
             .map_err(|e| format!("Write free probe count: {e}"))?;
             self.record(
@@ -1660,8 +1734,10 @@ impl FCapture {
         if count == 0 {
             return Ok(());
         }
-        let source = r.name == "RadianceCacheSource";
-        let base = if source { ATLAS } else { ATLAS + SLOTS * PITCH };
+        if r.name != "RadianceCacheSource" {
+            return Err(format!("Unexpected sparse cache output {}", r.name));
+        }
+        let base = ATLAS;
         let samples = data
             .get(base..base + count * PITCH)
             .ok_or("Incomplete cache directions")?;
@@ -1680,8 +1756,37 @@ impl FCapture {
             }
         }
         let extent = [32, 32 * count as u32];
-        if source {
-            let mut centers = Vec::with_capacity(count * 16);
+        {
+            let requested = word(&data[ALLOCATOR..]) as usize;
+            let capacity = word(&data[ALLOCATOR + 4..]) as usize;
+            if capacity > SLOTS || requested > count {
+                return Err(format!(
+                    "Invalid probe trace allocation {requested}/{capacity} for {count} resident slots"
+                ));
+            }
+            let traced = requested.min(capacity);
+            let centers = &data[TRACE_DATA..TRACE_DATA + traced * 16];
+            let mut seen = vec![false; count];
+            for trace in centers.as_chunks::<16>().0 {
+                let key = word(&trace[12..]);
+                let slot = (key & 0xffffff) as usize;
+                let level = (key >> 24) & 7;
+                if slot >= count || std::mem::replace(&mut seen[slot], true) {
+                    return Err(format!(
+                        "Duplicate or invalid trace slot {slot} in {count} probes"
+                    ));
+                }
+                let base = HEADER + slot * 16;
+                let cell = word(&data[base + 12..]);
+                if cell >= CELLS as u32
+                    || (cell / 48) % 4 != level
+                    || trace[..12] != data[base..base + 12]
+                {
+                    return Err(format!(
+                        "Inconsistent clipmap address for probe {slot} at level {level}"
+                    ));
+                }
+            }
             let mut resident = Vec::with_capacity(count * 16);
             for (slot, entry) in data[HEADER..AGE]
                 .as_chunks::<16>()
@@ -1697,8 +1802,9 @@ impl FCapture {
                 let level = (cell / 48) % 4;
                 resident.extend_from_slice(&entry[..12]);
                 resident.extend_from_slice(&((level << 24) | slot as u32).to_le_bytes());
-                if word(&data[WORK + slot * 8 + 4..]) & 255 != 0 {
-                    centers.extend_from_slice(&resident[resident.len() - 16..]);
+                let dispatched = word(&data[16 + cell as usize * 8 + 4..]) != 0;
+                if dispatched != seen[slot] {
+                    return Err(format!("Trace work mismatch at slot {slot}"));
                 }
             }
             if !resident.is_empty() {
@@ -1712,11 +1818,11 @@ impl FCapture {
                 )
                 .map_err(|e| format!("Write resident probe positions: {e}"))?;
             }
-            let traced = centers.len() / 16;
+
             if traced > 0 {
                 self.record(
                     &plane("ProbeTraceData", "PF_A32B32G32R32F", [traced as u32, 1]),
-                    &centers,
+                    centers,
                 )
                 .map_err(|e| format!("Write cache positions: {e}"))?;
             }
@@ -1726,7 +1832,7 @@ impl FCapture {
                     "PF_R32_UINT",
                     [1, 1],
                 ),
-                &(traced as u32).to_le_bytes(),
+                &data[ALLOCATOR..ALLOCATOR + 4],
             )
             .map_err(|e| format!("Write trace allocation: {e}"))?;
             self.record(

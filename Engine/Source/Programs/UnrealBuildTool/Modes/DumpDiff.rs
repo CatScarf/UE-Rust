@@ -1193,6 +1193,7 @@ fn semantic(name: &str) -> &str {
         "Lumen.RadianceCache.DepthProbeAtlasTexture" => "DepthProbeAtlasTexture",
         "Lumen.RadianceCache.RadianceProbeAtlasTextureSource" => "RadianceCacheSource",
         "Lumen.RadianceCache.FinalRadianceAtlas" => "RadianceCache",
+        "Lumen.RadianceCache.TempRadianceProbeAtlas" => "TempRadianceProbeAtlas",
         "Lumen.ScreenProbeGather.AdaptiveProbePlacementMask" => "AdaptiveProbePlacementMask",
         "Lumen.ScreenProbeGather.ScreenTileAdaptiveProbeHeader" => "ScreenTileAdaptiveProbeHeader",
         "Lumen.ScreenProbeGather.AdaptiveScreenProbeData" => "AdaptiveScreenProbeData",
@@ -2431,6 +2432,7 @@ fn radiance(name: &str) -> bool {
             name,
             "RadianceCache"
                 | "RadianceCacheSource"
+                | "TempRadianceProbeAtlas"
                 | "DiffuseIndirect"
                 | "RoughSpecularIndirect"
                 | "TemporalDiffuseIndirect"
@@ -2643,6 +2645,7 @@ fn measure(
             | "Tonemap"
             | "ReflectionSpatial"
             | "RadianceCacheSource"
+            | "TempRadianceProbeAtlas"
             | "TemporalDiffuseIndirect"
     ) {
         let ratios: [Option<f64>; 3] =
@@ -2933,7 +2936,10 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
         }
         if matches!(
             name,
-            "RadianceCache" | "RadianceCacheSource" | "DepthProbeAtlasTexture"
+            "RadianceCache"
+                | "RadianceCacheSource"
+                | "DepthProbeAtlasTexture"
+                | "TempRadianceProbeAtlas"
         ) && !cache::align(&left, &right, &mut a, &mut b, name, cache_rays.as_mut())
             .map_err(|e| format!("Match {name} by probe center: {e}"))?
         {

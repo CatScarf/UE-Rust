@@ -96,6 +96,7 @@ struct FPrimaryViewState {
     probe_filter: rhi::FRHIProbeFilter,
     probe_primitives: usize,
     probe_budget: u32,
+    radiance_cache: rhi::FRHIRadianceCacheParameters,
     probe_resolution: rhi::ERHIProbeResolution,
     reflections: Option<rhi::FRHIReflectionParameters>,
     exposure: Option<rhi::FRHIEyeAdaptationParameters>,

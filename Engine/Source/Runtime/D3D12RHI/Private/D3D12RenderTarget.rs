@@ -236,7 +236,8 @@ impl FSkyLightCapture {
     const LEVELS: u32 = Self::SIDE.ilog2() + 1;
     const IRRADIANCE_TABLE: u32 = 2 * Self::LEVELS;
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
-    const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
+    const FILTER_TABLE: u32 = Self::SETUP_TABLE + 1;
+    const FIXUP_TABLE: u32 = Self::FILTER_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
     const BASE: u32 = FSceneTextures::RADIOSITY_HIT_SLOT + 2;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
@@ -558,6 +559,7 @@ impl FSceneTextures {
         let resolve = [
             (FSkyLightCapture::IRRADIANCE_TABLE, None),
             (FSkyLightCapture::SETUP_TABLE, None),
+            (FSkyLightCapture::FILTER_TABLE, None),
             (FSkyLightCapture::FIXUP_TABLE, None),
             (FSkyLightCapture::SAMPLE_TABLE, None),
         ];
@@ -597,7 +599,10 @@ impl FSceneTextures {
                 slot,
                 stride,
                 table == FSkyLightCapture::FIXUP_TABLE,
-                table == FSkyLightCapture::SAMPLE_TABLE,
+                matches!(
+                    table,
+                    FSkyLightCapture::SAMPLE_TABLE | FSkyLightCapture::FILTER_TABLE
+                ),
             );
             slot.ptr += stride * radiance_cache::FProbeAtlas::ARGUMENT_SLOT;
             self.probe_atlas
@@ -631,6 +636,34 @@ impl FSceneTextures {
     ) -> &ID3D12Resource {
         self.sky_capture.transition(list, pass, false);
         self.sky_capture.output(pass)
+    }
+
+    /// Point filtering at the previous atlas and border fixup at the compact result.
+    pub(super) fn bind_probe_filter(
+        &self,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        temporary: &ID3D12Resource,
+    ) {
+        let stride = self.srv_stride as usize;
+        let slot = |table| {
+            #[allow(unsafe_code)]
+            // SAFETY: All sky tables use the same descriptor layout in the live scene heap.
+            let mut handle = unsafe { self.srv.GetCPUDescriptorHandleForHeapStart() };
+            let offset = FSkyLightCapture::offset(table) as usize
+                + FSkyLightCapture::GBUFFER_COUNT as usize
+                + 4;
+            handle.ptr += offset * stride;
+            handle
+        };
+        radiance_cache::FProbeAtlas::install_filter_views(
+            device,
+            temporary,
+            slot(FSkyLightCapture::FILTER_TABLE),
+            slot(FSkyLightCapture::FIXUP_TABLE),
+            stride,
+        );
+        self.bind_sky_table(list, FSkyLightCapture::FILTER_TABLE);
     }
 
     /// Derive the indirect dispatch sizes after the sparse priority queue closes.

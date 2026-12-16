@@ -496,7 +496,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
 #ifdef DEFERRED_SCREEN_PROBES
     GenerateProbeRays(size,probe,lane);
-    FCacheCoverage grid=CacheCoverage(ProbePosition);
+    FCacheCoverage grid=CacheCoverage(ProbePosition,false);
     bool covered=ReceiverId!=0 && HasProbeCoverage(grid);
 #endif
     uint rayCount=ProbeDirectionWidth()*ProbeDirectionWidth();

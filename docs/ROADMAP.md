@@ -15,31 +15,38 @@ Directly open the unmodified official Unreal Engine 6 `Content Examples` project
 - Implemented UE 6-aligned `DumpGPU` single-frame pass capture across `RenderCore`, `Renderer`, and `D3D12RHI`, recording intermediate render targets and buffers (GBuffers, SceneDepth, HZB, ShadowDepth, Lumen Screen Probes / Bent Normal / Radiance Cache / Reflections, SceneColor, VolumetricFog, EyeAdaptation, Bloom, Tonemap, and Slate UI), pass metadata, and GPU timings.
 - Built `ubt` pass-by-pass comparison and inspection tooling (`DumpDiff`, `DumpParameters`, `DumpRegions`, `DumpHistogram`, `DumpProbe`, `DumpRadianceCache`, `DumpHZB`) to diff UE-Rust captures directly against official UE 6 `DumpGPU` dumps.
 
-### Milestone 1.2 — Primary Viewpoint (`ExampleProjectWelcome`) Pass-by-Pass & UI Pixel Parity (Completed)
-- Locked onto the primary `Content Examples` camera viewpoint (`ExampleProjectWelcome`) and drove side-by-side `DumpGPU` pass-by-pass convergence together with the surrounding `1920x1080` Slate Editor UI:
-  - **Editor UI Chrome & Typography**: Hinted FreeType2 + NanoSVG Starship layout, tabs, menus, Outliner, Details, Content Browser, and Output Log (`0.0305` non-3D RGB MAE, `98.2%` exact 0 diff).
-  - **BasePass, Shadows & Direct Lighting**: Hardware D3D12 MRT GBuffer (`GBufferC` `0.00014`, `GBufferB` `0.00029`, `GBufferA` `0.00071`), DXC material-graph compilation, conservative HZB, stabilized CSM / local shadows, SkyAtmosphere LUTs, ExponentialHeightFog, and shadowed Volumetric Fog.
-  - **Lumen Global Illumination & Reflections**: Mesh Cards & Surface Cache capture, Screen Probe Gather with temporal bent-normal (`0.00029`)/probe reprojection, Sparse Radiance Cache (`0.01078`), DXR 1.1 hardware ray tracing, and GGX Reflections (`ReflectionResolve` `0.00851`, `ReflectionSpatial` `0.00838`).
-  - **Post-Processing & Presentation**: Parallel GPU histogram EyeAdaptation (`0.09834`), 6-level Gaussian Bloom (`BloomY` `0.00008`), UE 6 ACES RRT + filmic color grading LUTs (`Tonemap` `0.00914`, `RMSE 0.02924`), FXAA, multisampled editor overlays, spatial upscaling, and final `SlateOutputTexture` **`0.00581`** (`RMSE 0.02343`, zero hand-coded pixel compensations).
+### Milestone 1.2 — Primary Viewpoint (`ExampleProjectWelcome`) Baseline Alignment (Completed)
+- Locked onto the primary `Content Examples` camera viewpoint (`ExampleProjectWelcome`) and achieved baseline structural, lighting, and UI convergence together with the Branded `'graph` Render Dependency Graph:
+  - **Editor UI Chrome & Typography**: Hinted FreeType2 + NanoSVG Starship layout, tabs, menus, Outliner, Details, Content Browser, and Output Log (`0.098` non-3D sRGB8 MAE, `99.0%` pixels `≤ 2`).
+  - **BasePass, Shadows & Direct Lighting**: Hardware D3D12 MRT GBuffer (`GBufferC` `0.00014`, `GBufferB` `0.00029`, `GBufferA` `0.00071`), DXC material-graph compilation, conservative HZB, stabilized CSM / local shadows, SkyAtmosphere LUTs (`1.000`), ExponentialHeightFog, and shadowed Volumetric Fog.
+  - **Lumen Global Illumination & Reflections**: Mesh Cards & Surface Cache capture, Screen Probe Gather (`ScreenSpaceBentNormal` `0.00029`), Sparse Radiance Cache (`0.01078`), DXR 1.1 hardware ray tracing, and GGX Reflections (`ReflectionResolve` `0.00851`).
+  - **Post-Processing & Presentation**: Parallel GPU histogram EyeAdaptation (`0.09834`, ratio `0.994`), 6-level Gaussian Bloom (`BloomY` `0.00008`), UE 6 ACES RRT + filmic color grading LUTs (`Tonemap` linear `0.00914`), FXAA, multisampled editor overlays, spatial upscaling, and full-frame `SlateOutputTexture` linear `0.00581` (`RMSE 0.02343`).
 
-### Milestone 1.3 — Static Geometry, Core Materials, Realtime Lighting & Post-Processing (In Progress · 11 maps)
+### Milestone 1.3 — Primary Viewpoint (`ExampleProjectWelcome`) Strict Pixel-for-Pixel Alignment (In Progress)
+- Eliminate all remaining human-visible color-tone, indirect-lighting, reflection, anti-aliasing, and editor-primitive gaps on the primary viewpoint with zero hand-coded pixel compensations:
+  - **Lumen Surface Cache & Indirect Color Fidelity**: Eliminate the equal-RGB white offset in `RadianceCacheSource` / `ReflectionWorld` / `Lumen.Radiosity.TraceRadianceAtlas` that shifts the cool-blue hall warm/red (`R +25.6% / G +11.5% / B +4.8%` at `SceneColor`).
+  - **Composite & Reflection Denoiser Energy Conservation**: Align `DiffuseIndirectComposite` temporal consumption (`TemporalDiffuseIndirect` vs `SceneColorBeforeFog`) and `ReflectionTemporal`/`ReflectionSpatial` energy conservation (`1.65x` overshoot on glossy floors and brushed metal frames).
+  - **Anti-Aliasing, 3D Text & Editor Primitives**: Align 3D text/logo sharpness and anti-aliasing (TSR/mip-bias), plus `D3D12EditorPrimitives` shading (camera actor, arrow, and `PlayerStart` icons).
+- **Exit Criteria**: **3D Viewport `sRGB8 MAE ≤ 1.5` and `RMSE ≤ 4.0`** (from `3.35 / 8.48`), with per-channel `SceneColor` / `Tonemap` `R/G/B` mean ratios within `±3%` of official UE 6.
+
+### Milestone 1.4 — Static Geometry, Core Materials, Realtime Lighting & Post-Processing (In Progress · 11 maps)
 - **Shared Architectural Foundation (Completed / Active)**: Branded-lifetime (`'graph`) Render Dependency Graph (`RenderCore/Public/RenderGraphBuilder.rs`) with pass-scoped `Srv`/`Uav`/`Rtv` handles, `bumpalo` frame allocator, `#[derive(FShaderParameters)]` + `bytemuck::Pod` GPU buffers, and `slotmap`-backed `FUObjectArray`.
-- Builds directly on M1.2's BasePass, Material Graph, Lumen, and RDG pipeline with minimal new subsystem dependencies:
+- Builds directly on M1.2–M1.3's BasePass, Material Graph, Lumen, and RDG pipeline with minimal new subsystem dependencies:
   - `Geometry/StaticMeshes`, `Geometry/FBX_Import_Options`, `Material/Material_Properties`, `Material/Material_Instances`, `Material/Material_Nodes`, `Material/Material_Decals`, `Material/Material_Advanced`, `Lighting/Lighting_Realtime`, `Level/Level_PostProcessing`, `Level/Level_Volumes`, `Misc/Math_Hall`.
 
-### Milestone 1.4 — Specialized Materials, UI, Core Blueprints & Core Audio (In Progress · 14 maps)
+### Milestone 1.5 — Specialized Materials, UI, Core Blueprints & Core Audio (In Progress · 14 maps)
 - Extends specialized material shading (POM, PivotPainter, Skin/Subsurface), pure-Rust UMG / CommonUI / SlatePostBuffer, Paper2D, core Blueprint VM + EnhancedInput, and 1:1 `SignalProcessing` / `AudioMixer` playback (verified against white-box UE 6 audio references):
   - `Material/Material_ParallaxOcclusionMapping`, `Material/Material_PivotPainter`, `Material/Material_PivotPainter2`, `Material/Material_Skin_SubsurfaceRendering`, `UI/UI_UMG`, `UI/UI_SlatePostBuffer`, `UI/UI_CommonUI`, `Misc/Paper2D`, `Blueprint/Blueprint_Overview`, `Blueprint/Blueprint_Communication`, `Blueprint/Blueprint_Input_Examples`, `Blueprint/Blueprint_EnhancedInput`, `Blueprint/Blueprint_Mouse_Interaction`, `Audio/Audio`.
 
-### Milestone 1.5 — Procedural Geometry, Level Streaming / Landscape, Core Chaos Physics & Core Niagara VFX (In Progress · 19 maps: 12 main + 7 sublevels)
+### Milestone 1.6 — Procedural Geometry, Level Streaming / Landscape, Core Chaos Physics & Core Niagara VFX (In Progress · 19 maps: 12 main + 7 sublevels)
 - Connects spline/procedural meshes, render targets, level streaming / Data Layers / World Partition, Landscape, and wires 1:1 **Chaos** rigid-body physics (verified via `SimOracle`) and **Niagara / VectorVM** particle simulation (verified via UE 6 `VectorVM` Golden tests) into live Editor/PIE worlds:
   - `Blueprint/Blueprint_Advanced`, `Blueprint/Blueprint_Splines`, `Blueprint/Blueprint_ProceduralMesh`, `Blueprint/Blueprint_RenderToTarget`, `Blueprint/Blueprint_EditorUtilities`, `Level/Level_Scripting`, `Level/Level_Streaming` (+ `StreamingLevels/StreamingLevel_{Sky,1..5}`), `Level/Level_DataLayers`, `Level/Level_WorldPartitionStreaming`, `Level/Level_Landscape`, `Physics/Physics` (+ `Physics/SubLevels/ChaosExamples_Lighting`), `VFX/Niagara_Particles`.
 
-### Milestone 1.6 — Skeletal Animation, Sequencer, AI / Navigation & Advanced Physics / Niagara (Planned · 16 maps)
+### Milestone 1.7 — Skeletal Animation, Sequencer, AI / Navigation & Advanced Physics / Niagara (Planned · 16 maps)
 - Full skeletal animation, MorphTargets, Retargeting, IKRig, ControlRig, Choosers, PhysicalAnimation, Sequencer, NavMesh & StateTree AI, Chaos Cloth, advanced Niagara + Data Channels, Blueprint networking, and Modeling Tools:
   - `Animation/Animation_Basics`, `Animation/Animation_MorphTargets`, `Animation/Animation_Retargeting`, `Animation/Animation_IKRig`, `Animation/Animation_ControlRig`, `Animation/Animation_Choosers`, `Animation/PhysicalAnimation`, `Animation/Sequencer`, `AI/AI_NavMesh`, `AI/AI_StateTree`, `AI/AI_StateTreeAIController`, `Physics/Physics_Cloth`, `VFX/Niagara_Advanced_Particles`, `VFX/Niagara_Data_Channels`, `Blueprint/Blueprint_Network`, `Geometry/Geometry_ModelingTools`.
 
-### Milestone 1.7 — Heavyweight Next-Gen Flagship Subsystems (Planned · 10 maps)
+### Milestone 1.8 — Heavyweight Next-Gen Flagship Subsystems (Planned · 10 maps)
 - Dedicated flagship subsystems, each tackled as a focused vertical milestone:
   - `Geometry/Geometry_Nanite` (full Nanite cluster DAG, VisBuffer, software/hardware rasterization), `Material/Material_Substrate` (full Substrate layered shading), `Physics/Physics_Destruction` (Chaos GeometryCollection fracture), `VFX/Niagara_Fluids` (GPU Grid2D/3D fluid simulation), `Audio/Audio_Metasounds` (MetaSounds audio synthesis graph), `Animation/Animation_Grooms` (hair strands/cards), `Animation/Animation_Deformer` (GPU mesh deformer graph), `Animation/Animation_PhysicsControl`, `Level/Level_PCG` (Procedural Content Generation graph), `AI/AI_Mass` (Mass ECS crowd simulation).
 

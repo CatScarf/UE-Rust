@@ -133,10 +133,20 @@ impl FGlobalShader {
         }
     }
 
+    /// Build the Filmic volume using the deferred scene signature.
+    pub fn combine_luts() -> Self {
+        Self {
+            entry: "CombineLUTsCS",
+            defines: &["-DUE_FILMIC_LUT=1"],
+            ..Self::deferred()
+        }
+    }
+
     /// Bind the TonemapCS kernel to the deferred scene resources.
     pub fn tonemap() -> Self {
         Self {
             entry: "TonemapCS",
+            defines: &["-DUE_FILMIC_LUT=1"],
             ..Self::deferred()
         }
     }

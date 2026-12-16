@@ -228,8 +228,150 @@ impl FSurfaceCacheSettings {
     }
 }
 
+/// Volumetric fog shares the shadow quality group and accepts per-project overrides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FVolumetricFogSettings {
+    pub shadow_quality: u32,
+    pub enabled: bool,
+    pub grid_pixel_size: u32,
+    pub grid_size_z: u32,
+    pub filtering_quality: u32,
+    pub temporal_reprojection: bool,
+    pub jitter: bool,
+    pub history_miss_supersample_count: u32,
+    history_weight: u32,
+    upsample_jitter_multiplier: u32,
+    depth_distribution_scale: u32,
+}
+
+impl Default for FVolumetricFogSettings {
+    /// Start at Epic quality until a saved scalability group is applied.
+    fn default() -> Self {
+        Self::for_shadow_quality(3)
+    }
+}
+
+impl FVolumetricFogSettings {
+    /// Apply the shadow group's volumetric grid dimensions from base scalability.
+    pub fn for_shadow_quality(level: u32) -> Self {
+        let shadow_quality = level.min(4);
+        let (grid_pixel_size, grid_size_z) = match shadow_quality {
+            4 => (4, 128),
+            3 => (8, 128),
+            _ => (16, 64),
+        };
+        Self {
+            shadow_quality,
+            enabled: shadow_quality >= 2,
+            grid_pixel_size,
+            grid_size_z,
+            filtering_quality: 0,
+            temporal_reprojection: true,
+            jitter: true,
+            history_miss_supersample_count: if shadow_quality == 4 { 16 } else { 4 },
+            history_weight: 0.9f32.to_bits(),
+            upsample_jitter_multiplier: 0,
+            depth_distribution_scale: 32f32.to_bits(),
+        }
+    }
+
+    /// Read the temporal weight in the pre-exposed scattering domain.
+    pub fn history_weight(self) -> f32 {
+        f32::from_bits(self.history_weight)
+    }
+
+    /// Convert the upsampling jitter fraction to primary pixels.
+    pub fn upsample_jitter(self) -> f32 {
+        self.grid_pixel_size as f32 * f32::from_bits(self.upsample_jitter_multiplier)
+    }
+
+    /// Read slices per depth octave while retaining bitwise quality identity.
+    pub fn depth_distribution_scale(self) -> f32 {
+        f32::from_bits(self.depth_distribution_scale)
+    }
+
+    /// Resolve signed console variables before applying the renderer's bounds.
+    fn integer(
+        config: &FConfigFile,
+        section: &str,
+        key: &str,
+        previous: u32,
+    ) -> Result<i32, String> {
+        let values = config.values(section, key);
+        let Some(raw) = values.last() else {
+            return i32::try_from(previous).map_err(|e| format!("Previous {key}: {e}"));
+        };
+        let literal = raw.split(';').next().unwrap_or_default().trim();
+        match literal.to_ascii_lowercase().as_str() {
+            "true" => Ok(1),
+            "false" => Ok(0),
+            _ => literal
+                .parse()
+                .map_err(|e| format!("Parse [{section}] {key}={raw}: {e}")),
+        }
+    }
+
+    /// Layer fog CVars independently from post-processing and GI settings.
+    fn layered(self, config: &FConfigFile, section: &str) -> Result<Self, String> {
+        let read = |key: &str, value| {
+            Self::integer(config, section, key, value)
+                .map_err(|e| format!("Read volumetric fog option: {e}"))
+        };
+        let scale = FQualityLevels::scalar(
+            config,
+            section,
+            "r.VolumetricFog.DepthDistributionScale",
+            self.depth_distribution_scale,
+        )
+        .map_err(|e| format!("Read volume depth spacing: {e}"))?;
+        let settings = Self {
+            enabled: read("r.VolumetricFog", u32::from(self.enabled))? != 0,
+            grid_pixel_size: read("r.VolumetricFog.GridPixelSize", self.grid_pixel_size)?.max(1)
+                as u32,
+            grid_size_z: read("r.VolumetricFog.GridSizeZ", self.grid_size_z)?.max(1) as u32,
+            filtering_quality: read("r.VolumetricFog.Filtering.Quality", self.filtering_quality)?
+                .clamp(0, 2) as u32,
+            depth_distribution_scale: scale,
+            temporal_reprojection: read(
+                "r.VolumetricFog.TemporalReprojection",
+                u32::from(self.temporal_reprojection),
+            )? != 0,
+            jitter: read("r.VolumetricFog.Jitter", u32::from(self.jitter))? != 0,
+            history_weight: FQualityLevels::scalar(
+                config,
+                section,
+                "r.VolumetricFog.HistoryWeight",
+                self.history_weight,
+            )
+            .map_err(|e| format!("Read scattering history weight: {e}"))?,
+            upsample_jitter_multiplier: FQualityLevels::scalar(
+                config,
+                section,
+                "r.VolumetricFog.UpsampleJitterMultiplier",
+                self.upsample_jitter_multiplier,
+            )
+            .map_err(|e| format!("Read scattering upsample jitter: {e}"))?,
+            history_miss_supersample_count: match read(
+                "r.VolumetricFog.HistoryMissSupersampleCount",
+                self.history_miss_supersample_count,
+            )? {
+                ..=1 => 1,
+                2..=4 => 4,
+                5..=8 => 8,
+                _ => 16,
+            },
+            ..self
+        };
+        if settings.depth_distribution_scale() <= 0. {
+            return Err(format!("Non-positive depth distribution in [{section}]"));
+        }
+        Ok(settings)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FQualityLevels {
+    pub volumetric_fog: FVolumetricFogSettings,
     pub surface_cache: FSurfaceCacheSettings,
     pub keep_cached_probes: u32,
     pub spatial_filter_probes: bool,
@@ -253,6 +395,7 @@ impl Default for FQualityLevels {
     /// Use the Epic preset before any device or project overrides are available.
     fn default() -> Self {
         Self {
+            volumetric_fog: Default::default(),
             surface_cache: FSurfaceCacheSettings::default(),
             keep_cached_probes: 8,
             spatial_filter_probes: true,
@@ -532,6 +675,17 @@ impl FQualityLevels {
         )
         .map_err(|e| format!("Read post process quality: {e}"))?
         .min(4);
+        let shadow = Self::number(
+            config,
+            "ScalabilityGroups",
+            "sg.ShadowQuality",
+            self.volumetric_fog.shadow_quality,
+        )
+        .map_err(|e| format!("Read fog quality group: {e}"))?
+        .min(4);
+        if shadow != self.volumetric_fog.shadow_quality {
+            self.volumetric_fog = FVolumetricFogSettings::for_shadow_quality(shadow);
+        }
         if post != self.post_process_quality {
             self.post_process_quality = post;
             self.bloom_quality = if post < 2 { 4 } else { 5 };
@@ -539,6 +693,7 @@ impl FQualityLevels {
         }
         if level != self.global_illumination_quality {
             *self = Self {
+                volumetric_fog: self.volumetric_fog,
                 surface_cache: self.surface_cache,
                 keep_cached_probes: self.keep_cached_probes,
                 spatial_filter_probes: self.spatial_filter_probes,
@@ -575,6 +730,10 @@ impl FQualityLevels {
             Self::number(config, section, name, default)
                 .map_err(|e| format!("Resolve Lumen quality: {e}"))
         };
+        self.volumetric_fog = self
+            .volumetric_fog
+            .layered(config, section)
+            .map_err(|e| format!("Resolve fog settings: {e}"))?;
         self.keep_cached_probes = read(
             "r.Lumen.ScreenProbeGather.RadianceCache.NumFramesToKeepCachedProbes",
             self.keep_cached_probes,
@@ -666,6 +825,14 @@ impl FQualityLevels {
 
     /// Apply a mounted base or project scalability layer for the active quality group.
     pub fn apply_group(&mut self, config: &FConfigFile) -> Result<(), String> {
+        let shadow = match self.volumetric_fog.shadow_quality {
+            4 => "Cine".to_owned(),
+            level => level.to_string(),
+        };
+        self.volumetric_fog = self
+            .volumetric_fog
+            .layered(config, &format!("ShadowQuality@{shadow}"))
+            .map_err(|e| format!("Apply fog quality {shadow}: {e}"))?;
         let post = match self.post_process_quality {
             4 => "Cine".to_owned(),
             n => n.to_string(),

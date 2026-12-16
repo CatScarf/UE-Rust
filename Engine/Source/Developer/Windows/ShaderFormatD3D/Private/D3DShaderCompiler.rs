@@ -167,6 +167,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         FGlobalShader::histogram(),
         FGlobalShader::histogram_convert(),
         FGlobalShader::eye_adaptation(),
+        FGlobalShader::combine_luts(),
         FGlobalShader::tonemap(),
         FGlobalShader::reflections(),
         FGlobalShader::reflection_world(),
@@ -197,6 +198,9 @@ pub fn compile(root: &Path) -> Result<(), String> {
 struct FSceneShaderLibrary {
     lighting: Vec<u8>,
     surface_sampling: Vec<u8>,
+    filmic: Vec<u8>,
+    height_fog: (Vec<u8>, Vec<u8>),
+    volumetric_fog: (Vec<u8>, Vec<u8>),
     hzb_tracing: Vec<u8>,
     screen_tracing: Vec<u8>,
     reflection_denoiser: Vec<u8>,
@@ -570,12 +574,43 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read SSRT sampling: {e}"))?,
     )
     .map_err(|e| format!("Build Lumen scene history: {e}"))?;
+    let fog_source = read("/Engine/Private/HeightFogCommon.ush")
+        .map_err(|e| format!("Read height fog integrator: {e}"))?;
+    let volumetric_fog = shader_compiler_common::minifier::volumetric_fog(
+        &read("/Engine/Private/VolumetricFog.usf")
+            .map_err(|e| format!("Read volumetric fog kernels: {e}"))?,
+        &fog_source,
+        &read("/Engine/Private/Froxel/FroxelGrid.ush")
+            .map_err(|e| format!("Read froxel grid library: {e}"))?,
+    )
+    .map_err(|e| format!("Link volume grid and filters: {e}"))?;
+    let filmic = shader_compiler_common::minifier::filmic_lut(
+        &read("/Engine/Private/ACES/ACESCommon.ush")
+            .map_err(|e| format!("Read ACES transforms: {e}"))?,
+        &read("/Engine/Private/TonemapCommon.ush").map_err(|e| format!("Read film curve: {e}"))?,
+        &read("/Engine/Private/PostProcessCommon.ush")
+            .map_err(|e| format!("Read grading helpers: {e}"))?,
+        &read("/Engine/Private/PostProcessCombineLUTs.usf")
+            .map_err(|e| format!("Read LUT generation: {e}"))?,
+        &read("/Engine/Private/PostProcessTonemap.usf")
+            .map_err(|e| format!("Read display lookup: {e}"))?,
+    )
+    .map_err(|e| format!("Link filmic operators: {e}"))?;
+    let height_fog = shader_compiler_common::minifier::height_fog_common(
+        &fog_source,
+        &read("/Engine/Private/Lumen/LumenTracingCommon.ush")
+            .map_err(|e| format!("Read Lumen height fog: {e}"))?,
+    )
+    .map_err(|e| format!("Link height fog library: {e}"))?;
     let hzb_tracing = shader_compiler_common::minifier::lumen_hzb_tracing(
         &read("/Engine/Private/Common.ush").map_err(|e| format!("Read HZB clip helpers: {e}"))?,
         &read("/Engine/Private/HZBTracing.ush").map_err(|e| format!("Read HZB traversal: {e}"))?,
     )
     .map_err(|e| format!("Build hierarchical tracing library: {e}"))?;
     Ok(FSceneShaderLibrary {
+        filmic,
+        height_fog,
+        volumetric_fog,
         hzb_tracing,
         screen_tracing,
         reflection_denoiser,
@@ -615,6 +650,10 @@ fn compile_stage(
         .map_err(|e| format!("Probe irradiance include: {e}"))?;
     let filter = resolve(root, "/Engine/Private/Lumen/LumenScreenProbeFiltering.usf")
         .map_err(|e| format!("Probe filter include failed: {e}"))?;
+    let lut = resolve(root, "/Engine/Private/PostProcessCombineLUTs.usf")
+        .map_err(|e| format!("Resolve LUT generation: {e}"))?;
+    let display = resolve(root, "/Engine/Private/PostProcessTonemap.usf")
+        .map_err(|e| format!("Resolve display lookup: {e}"))?;
     let height_fog = resolve(root, "/Engine/Private/HeightFogCommon.ush")
         .map_err(|e| format!("Height fog dependency: {e}"))?;
     let volume = resolve(root, "/Engine/Private/VolumetricFog.usf")
@@ -754,6 +793,11 @@ fn compile_stage(
     if let Some(bytes) = library {
         key.append(&bytes.lighting);
         key.append(&bytes.surface_sampling);
+        key.append(&bytes.volumetric_fog.0);
+        key.append(&bytes.volumetric_fog.1);
+        key.append(&bytes.filmic);
+        key.append(&bytes.height_fog.0);
+        key.append(&bytes.height_fog.1);
         key.append(&bytes.hzb_tracing);
         key.append(&bytes.screen_tracing);
         key.append(&bytes.reflection_denoiser);
@@ -790,6 +834,8 @@ fn compile_stage(
         &hzb,
         &bloom,
         &eye,
+        &lut,
+        &display,
         &height_fog,
         &volume,
         &reflection,
@@ -837,6 +883,10 @@ fn compile_stage(
     let mut generated = Vec::new();
     let mut input = String::new();
     if let Some(library) = library {
+        generated.push((
+            "/Engine/Generated/PostProcessCombineLUTs.usf".into(),
+            library.filmic.clone(),
+        ));
         input.push_str("#include \"/Engine/Generated/Lighting.ush\"\n");
         generated.push((
             "/Engine/Generated/Lighting.ush".into(),
@@ -845,6 +895,22 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenCardScene.ush".into(),
             library.surface_sampling.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/FroxelGrid.ush".into(),
+            library.volumetric_fog.0.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/VolumetricFog.usf".into(),
+            library.volumetric_fog.1.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/HeightFogCommon.ush".into(),
+            library.height_fog.0.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenTracingCommon.ush".into(),
+            library.height_fog.1.clone(),
         ));
         generated.push((
             "/Engine/Generated/HZBTracing.ush".into(),

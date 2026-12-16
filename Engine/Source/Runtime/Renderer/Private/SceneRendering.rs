@@ -1,7 +1,13 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "FogRendering.rs"]
+pub mod fog_rendering;
+#[path = "Froxel/FroxelGridUtils.rs"]
+pub mod froxel_grid_utils;
 #[path = "LightRendering.rs"]
 mod light_rendering;
+#[path = "SceneCore.rs"]
+pub mod scene_core;
 #[path = "SimpleElementRenderer.rs"]
 mod simple_elements;
 #[path = "TranslucentLighting.rs"]
@@ -21,6 +27,8 @@ pub mod system_textures;
 mod texture_streaming;
 pub use rhi::FRHIMeshPreview;
 pub use skeletal_mesh::FSkeletalMeshSceneProxy;
+#[path = "PostProcess/PostProcessCombineLUTs.rs"]
+pub mod combine_luts;
 #[path = "PostProcess/PostProcessEyeAdaptation.rs"]
 mod eye_adaptation;
 #[path = "HitProxyRendering.rs"]
@@ -449,7 +457,7 @@ impl FSceneRenderer {
         let sky_rows = usize::from(atmosphere.is_some())
             * (2 + 3 * FSkyAtmosphereSceneProxy::SAMPLES + FSkyAtmosphereSceneProxy::CAPTURE_ROWS);
         let fog = volumetric_fog::visible(world, view);
-        let fog_rows = usize::from(fog.is_some()) * 3;
+        let fog_rows = usize::from(fog.is_some()) * fog_rendering::FFogView::ROWS;
         let sky_light = world.partition.as_ref().and_then(|p| {
             let light = p.sky_lights.iter().find(|l| {
                 l.captured_scene && !view.hidden(world, l.owner) && l.visible && l.affects_world
@@ -684,20 +692,18 @@ impl FSceneRenderer {
             .probes
             .begin(&data.bytes()[sky_begin..view_end - view_bytes]);
         if let Some((layer, z)) = fog {
-            data.push(
-                [
-                    layer.density_at(view.origin[2] - z),
-                    layer.falloff * 0.001,
-                    layer.start,
-                ],
-                layer.opacity,
-            );
-            data.push(
-                std::array::from_fn(|j| layer.luminance[j] + layer.ambient[j] * ambient[j]),
-                layer.cutoff,
-            );
-            let capture_density = sky_light.map_or(0., |(_, height)| layer.density_at(height - z));
-            data.push([layer.end, fog_lights as f32, capture_density], 0.);
+            fog_rendering::FFogView {
+                component: layer,
+                height: z,
+                camera_height: view.origin[2],
+                capture_height: sky_light.map(|(_, height)| height),
+                atmosphere: atmosphere.as_ref(),
+                fallback: lights.iter().find(|l| l.affects_world && l.visible),
+                secondary: second_light,
+                ambient,
+                light_factors: fog_lights,
+            }
+            .upload(data);
         }
         if sh_rows > 0 {
             let mut capture = [0.; 9];
@@ -1301,7 +1307,13 @@ impl FSceneRenderer {
         }
         let fog = eye_adaptation.and(base_pass.as_ref()).and_then(|pass| {
             let [w, h] = display_view.primary_extent();
-            volumetric_fog::parameters(world, view, [w, h], pass.transform[3][2])
+            volumetric_fog::parameters(
+                world,
+                view,
+                [w, h],
+                pass.transform[3][2],
+                self.quality.volumetric_fog,
+            )
         });
         let needs_system_textures =
             base_pass.is_some() || additional_views.iter().any(|view| view.base_pass.is_some());

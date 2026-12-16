@@ -298,6 +298,11 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
         reusedSceneColor=SampleSceneColorAtHit(translated,result.geometryWorldNormal,pixel,asfloat(DeferredPassMode),radiance);
     }
     if(!result.hit)radiance=ReflectionSkyMiss(header,ray.Direction);
+    if(!reusedSceneColor && ((uint)Scene[header].w%9u)!=0)
+    {
+        uint fog=header+1+(uint)Scene[header].z;
+        radiance=ReflectionHeightFog(radiance,fog,source.origin,ray.Direction,distanceToHit,result.hit,LightingPreExposure());
+    }
     float peak=max(radiance.r,max(radiance.g,radiance.b))*LightingPreExposure();
     if(peak>ReflectionRayLimit())radiance*=ReflectionRayLimit()/peak;
     return select(isfinite(radiance),radiance,0.0f);

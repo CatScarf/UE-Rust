@@ -71,6 +71,11 @@ pub struct FRDGTextureRef<'graph> {
 }
 
 impl FRDGTextureRef<'_> {
+    /// Resolve a graph-local texture binding for native descriptor lookup.
+    pub const fn handle(self) -> FRDGResourceHandle {
+        self.id
+    }
+
     /// Inspect the allocation contract without accessing the physical texture.
     pub const fn desc(self) -> FRDGTextureDesc {
         self.desc

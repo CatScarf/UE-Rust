@@ -233,7 +233,12 @@ impl FDump {
         #[allow(unsafe_code)]
         // SAFETY: The texture is retained by the current viewport.
         let d = unsafe { source.GetDesc() };
-        if d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+        if d.SampleDesc.Count != 1
+            || !matches!(
+                d.Dimension,
+                D3D12_RESOURCE_DIMENSION_TEXTURE2D | D3D12_RESOURCE_DIMENSION_TEXTURE3D
+            )
+        {
             return Err(format!("Unsupported dump target {name}"));
         }
         let (format, bpp) = match d.Format {
@@ -261,11 +266,15 @@ impl FDump {
         };
         let extent = [d.Width as u32, d.Height];
         let row = extent[0] as usize * bpp;
+        let mut info = FResource::new(name, format, extent);
+        if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+            info.depth = u32::from(d.DepthOrArraySize);
+        }
         frame
             .copy(
                 source,
                 state,
-                FResource::new(name, format, extent),
+                info,
                 row,
                 row.next_multiple_of(256),
                 FCopySource::Texture(d.Format),
@@ -784,7 +793,9 @@ impl FFrame {
         source: FCopySource,
     ) -> Result<(), String> {
         let height = if !matches!(source, FCopySource::Buffer(_)) {
-            info.extent[1] as usize
+            (info.extent[1] as usize)
+                .checked_mul(info.depth as usize)
+                .ok_or("Readback volume size overflow")?
         } else {
             1
         };
@@ -822,7 +833,7 @@ impl FFrame {
                     &self.list,
                     src,
                     &resource,
-                    (info.extent[0], info.extent[1]),
+                    [info.extent[0], info.extent[1], info.depth],
                     pitch as u32,
                     format,
                 );

@@ -628,7 +628,7 @@ impl ULevel {
                 .map_err(|e| format!("Local light: {e}"))?,
             ),
             "ExponentialHeightFogComponent" => world.fogs.push(
-                crate::height_fog::UExponentialHeightFogComponent::from_fields(fields, i)
+                crate::height_fog::UExponentialHeightFogComponent::from_package(package, fields, i)
                     .map_err(|e| format!("Fog: {e}"))?,
             ),
             "SkyAtmosphereComponent" => world.atmospheres.push(

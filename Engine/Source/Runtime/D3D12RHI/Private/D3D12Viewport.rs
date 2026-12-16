@@ -230,8 +230,13 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                     frame.primary_view
                 ));
             }
-            volumetric_fog::FVolumetricFogPass::configure(self, frame.fog, [x, y])
-                .map_err(|e| format!("Configure view fog: {e}"))?;
+            volumetric_fog::FVolumetricFogPass::configure(
+                self,
+                frame.fog,
+                [x, y],
+                previous.as_ref().is_some_and(|p| p.deferred),
+            )
+            .map_err(|e| format!("Configure view fog: {e}"))?;
             eye_adaptation::FEyeAdaptationPass::configure(
                 self,
                 frame.eye_adaptation,
@@ -399,6 +404,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             };
         }
         if !reuse && deferred {
+            self.fog.complete();
             self.screen_history.complete();
             self.view_frame_index = self.view_frame_index.wrapping_add(1);
         }
@@ -1251,18 +1257,31 @@ impl FD3D12DynamicRHI {
                                 self.fog
                                     .apply(
                                         list,
+                                        &mut self.exposure_allocator,
                                         self.eye.linear_target(),
                                         exposure_input,
                                         &mut dump,
                                     )
                                     .map_err(|e| format!("Compose view fog: {e}"))?;
+                                if frame
+                                    .is_some_and(|f| f.fog.is_some_and(|fog| fog.volume.is_some()))
+                                {
+                                    self.eye.bind_parameters(list);
+                                }
                                 self.screen_history
                                     .store(list, self.eye.linear_target(), &mut dump)
                                     .map_err(|e| format!("Store screen trace history: {e}"))?;
                             }
                             Pass::PostProcessing => {
                                 self.eye
-                                    .finish(list, &mut self.exposure_allocator, source, &mut dump)
+                                    .finish(
+                                        list,
+                                        &mut self.exposure_allocator,
+                                        &deferred.ok_or("Missing display LUT owner")?.color_grading,
+                                        self.view_frame_index,
+                                        source,
+                                        &mut dump,
+                                    )
                                     .map_err(|e| format!("Resolve exposure: {e}"))?;
                             }
                             Pass::DumpGpu => {

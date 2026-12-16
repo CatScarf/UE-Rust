@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
+bytemuck.workspace = true
 render-core = { path = "../RenderCore" }
 
 [lints]

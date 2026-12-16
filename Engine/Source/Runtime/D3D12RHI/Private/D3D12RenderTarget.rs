@@ -5,6 +5,7 @@ pub(super) struct FSceneTextures {
     pub(super) shadow: Option<shadow_depth::FShadowDepthAtlas>,
     pub(super) images: [ID3D12Resource; 9],
     sky_view: Option<ID3D12Resource>,
+    pub(super) color_grading: ID3D12Resource,
     sky_capture: FSkyLightCapture,
     probe_atlas: radiance_cache::FProbeAtlas,
     pub(super) depth: ID3D12Resource,
@@ -229,7 +230,7 @@ impl FSkyLightCapture {
     const SETUP_TABLE: u32 = Self::IRRADIANCE_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::SETUP_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = 55;
+    const BASE: u32 = FSceneTextures::GRADING_SLOT + 2;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -350,6 +351,81 @@ impl FSkyLightCapture {
 }
 
 impl FSceneTextures {
+    const GRADING_SLOT: u32 = 55;
+
+    /// Allocate a packed volume for hardware trilinear display lookup.
+    fn create_grading_lut(device: &ID3D12Device) -> Result<ID3D12Resource, String> {
+        let side = rhi::FRHIColorGradingParameters::LUT_SIZE;
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+            Width: side.into(),
+            Height: side,
+            DepthOrArraySize: side as u16,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R10G10B10A2_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let mut texture = None;
+        #[allow(unsafe_code)]
+        // SAFETY: The single mip supports typed UAV stores and has no optimized clear value.
+        unsafe {
+            device.CreateCommittedResource(
+                &props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                None,
+                &mut texture,
+            )
+        }
+        .map_err(|e| format!("Allocate color grading LUT: {e}"))?;
+        texture.ok_or_else(|| "No color grading resource returned".into())
+    }
+
+    /// Place both volume views at the end of the deferred compute descriptor range.
+    fn init_grading_views(&self, device: &ID3D12Device) {
+        let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R10G10B10A2_UNORM,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE3D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture3D: D3D12_TEX3D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: srv.Format,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE3D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture3D: D3D12_TEX3D_UAV {
+                    WSize: rhi::FRHIColorGradingParameters::LUT_SIZE,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Both reserved slots belong to the scene heap and cover all slices of the live volume.
+        unsafe {
+            let mut dst = self.srv.GetCPUDescriptorHandleForHeapStart();
+            dst.ptr += Self::GRADING_SLOT as usize * self.srv_stride as usize;
+            device.CreateShaderResourceView(&self.color_grading, Some(&srv), dst);
+            dst.ptr += self.srv_stride as usize;
+            device.CreateUnorderedAccessView(&self.color_grading, None, Some(&uav), dst);
+        }
+    }
     /// Serialize dependent atomics and tile reads without leaving unordered access state.
     fn order(list: &ID3D12GraphicsCommandList) {
         let barrier = D3D12_RESOURCE_BARRIER {
@@ -698,6 +774,8 @@ impl FSceneTextures {
             .map_err(|e| format!("Allocate sky view LUT: {e}"))?;
         let result = Self {
             sky_view,
+            color_grading: Self::create_grading_lut(device)
+                .map_err(|e| format!("Initialize grading texture: {e}"))?,
             probe_atlas: radiance_cache::FProbeAtlas::new(rhi)
                 .map_err(|e| format!("Create radiance atlas: {e}"))?,
             sky_capture: FSkyLightCapture::new(rhi)
@@ -723,6 +801,7 @@ impl FSceneTextures {
             .as_ref()
             .ok_or("Missing BRDF system texture")?;
         result.init_views(device, &table.resource, rhi.blue_noise.as_ref());
+        result.init_grading_views(device);
         result.init_sky_tables(device);
         Ok(result)
     }

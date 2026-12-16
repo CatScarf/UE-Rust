@@ -16,12 +16,14 @@ enum EExposurePass {
     Convert,
     Adapt,
     Bloom,
+    CombineLuts,
     Tonemap,
 }
 
 struct FExposureCommand {
     stage: EExposurePass,
     resources: [FRDGResourceHandle; 6],
+    lut: FRDGResourceHandle,
 }
 
 impl FExposureCommand {
@@ -56,7 +58,21 @@ impl FExposureCommand {
             A::UNKNOWN,
         )?;
         let resources = [scene, previous, half_res, histogram, converted, next].map(|v| v.handle());
-        let command = |stage| Self { stage, resources };
+        let grading = graph.register_external_buffer(
+            "ColorCorrectionParameters",
+            raw(std::mem::size_of::<rhi::FRHIColorCorrectionParameters>())?,
+            A::SRV_COMPUTE,
+        )?;
+        let lut = graph.register_external_texture(
+            "CombineLUTs",
+            rhi::FRHIColorGradingParameters::descriptor(),
+            A::SRV_COMPUTE,
+        )?;
+        let command = |stage| Self {
+            stage,
+            resources,
+            lut: lut.handle(),
+        };
         graph.add_pass("Downsample/Bilinear", F::COMPUTE, |p| {
             p.buffer_srv(scene)?;
             p.buffer_srv(previous)?;
@@ -90,7 +106,13 @@ impl FExposureCommand {
             p.buffer_srv(next)?;
             Ok(command(EExposurePass::Bloom))
         })?;
+        graph.add_pass("CombineLUTs", F::COMPUTE, |p| {
+            p.buffer_srv(grading)?;
+            p.uav(lut)?;
+            Ok(command(EExposurePass::CombineLuts))
+        })?;
         let tonemap = graph.add_pass("Tonemap", F::COMPUTE | F::NEVER_CULL, |p| {
+            p.srv(lut)?;
             p.buffer_srv(scene)?;
             p.buffer_srv(next)?;
             Ok(command(EExposurePass::Tonemap))
@@ -100,22 +122,13 @@ impl FExposureCommand {
             .map_err(|e| format!("Bind bloom output: {e}"))
     }
 
-    /// Translate access only for the raw compute resources owned by this chain.
-    fn state(access: A) -> Result<D3D12_RESOURCE_STATES, String> {
-        match access {
-            A::UNKNOWN => Ok(D3D12_RESOURCE_STATE_COMMON),
-            A::SRV_COMPUTE => Ok(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-            A::UAV_COMPUTE => Ok(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            _ => Err(format!("Unsupported exposure access {access:?}")),
-        }
-    }
-
     /// Resolve graph transitions against the persistent physical buffer pool.
     fn transition(
         &self,
         context: &FRDGPassContext<'_>,
         list: &ID3D12GraphicsCommandList,
         buffers: &FExposureBuffers,
+        color_grading: &ID3D12Resource,
     ) -> Result<(), String> {
         let physical = [
             &buffers.scene,
@@ -126,30 +139,18 @@ impl FExposureCommand {
             &buffers.history[1],
         ];
         for barrier in context.transitions {
+            if barrier.resource == self.lut {
+                FD3D12DynamicRHI::compute_barrier(list, color_grading, barrier)
+                    .map_err(|e| format!("Transition color grading volume: {e}"))?;
+                continue;
+            }
             let index = self
                 .resources
                 .iter()
                 .position(|id| *id == barrier.resource)
                 .ok_or_else(|| format!("Unbound buffer in {}", context.name))?;
-            let before =
-                Self::state(barrier.before.access).map_err(|e| format!("Producer state: {e}"))?;
-            let after =
-                Self::state(barrier.after.access).map_err(|e| format!("Consumer state: {e}"))?;
-            if before == after && after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
-                #[allow(unsafe_code)]
-                // SAFETY: A null UAV barrier orders all outstanding unordered writes on this list.
-                unsafe {
-                    list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
-                        },
-                    }]);
-                }
-            } else {
-                FD3D12DynamicRHI::transition(list, physical[index], before, after);
-            }
+            FD3D12DynamicRHI::compute_barrier(list, physical[index], barrier)
+                .map_err(|e| format!("Transition {}: {e}", context.name))?;
         }
         Ok(())
     }
@@ -290,6 +291,7 @@ impl FExposureCompensationCurve {
 
 pub(super) struct FEyeAdaptationPass {
     curve: Option<FExposureCompensationCurve>,
+    correction: Option<ID3D12Resource>,
     pub(super) bloom: bloom::FBloomPass,
     view_time: f32,
     downsample: ID3D12PipelineState,
@@ -297,6 +299,7 @@ pub(super) struct FEyeAdaptationPass {
     histogram: ID3D12PipelineState,
     convert: ID3D12PipelineState,
     adapt: ID3D12PipelineState,
+    combine_luts: ID3D12PipelineState,
     tonemap: ID3D12PipelineState,
     settings: Option<FRHIEyeAdaptationParameters>,
     buffers: Option<FExposureBuffers>,
@@ -325,9 +328,12 @@ impl FEyeAdaptationPass {
             convert: pipeline(&shaders.histogram_convert)
                 .map_err(|e| format!("Histogram conversion PSO: {e}"))?,
             adapt: pipeline(&shaders.eye_adaptation).map_err(|e| format!("Adaptation PSO: {e}"))?,
+            combine_luts: pipeline(&shaders.combine_luts)
+                .map_err(|e| format!("Combine LUTs PSO: {e}"))?,
             tonemap: pipeline(&shaders.tonemap).map_err(|e| format!("Tonemap PSO: {e}"))?,
             settings: None,
             curve: None,
+            correction: None,
             buffers: None,
             extent: [0; 2],
             last: None,
@@ -356,6 +362,8 @@ impl FEyeAdaptationPass {
         rhi.eye.extent = extent;
         FExposureCompensationCurve::update(rhi, parameters.and_then(|p| p.compensation_curve))
             .map_err(|e| format!("Resolve exposure LUT: {e}"))?;
+        Self::update_correction(rhi, parameters.as_ref().map(|p| &p.color_correction))
+            .map_err(|e| format!("Bind color correction: {e}"))?;
         rhi.eye.settings = parameters;
         let Some(p) = parameters else { return Ok(()) };
         if [p.percentiles, p.luminance, p.log_range, p.speed, p.slopes]
@@ -421,6 +429,16 @@ impl FEyeAdaptationPass {
     ) -> Result<Option<u64>, String> {
         if self.settings.is_none() {
             return Ok(None);
+        }
+        if let Some(upload) = self.correction.as_ref() {
+            dump.upload_range(
+                "ColorCorrectionParameters",
+                upload,
+                "StructuredFloat4",
+                0,
+                std::mem::size_of::<rhi::FRHIColorCorrectionParameters>() as u32,
+            )
+            .map_err(|e| format!("Record grading operators: {e}"))?;
         }
         let previous = &self
             .buffers
@@ -547,11 +565,92 @@ impl FEyeAdaptationPass {
         }
     }
 
+    /// Generate the two bases of the eight-frame quantization pattern.
+    fn grain_random(frame: u32, base: u32) -> f32 {
+        let mut index = frame & 7;
+        let mut sum = 0.;
+        let mut factor = 1.;
+        while index != 0 {
+            factor /= base as f32;
+            sum += (index % base) as f32 * factor;
+            index /= base;
+        }
+        sum
+    }
+
+    /// Retain immutable correction rows until a post-process volume changes the view.
+    fn update_correction(
+        rhi: &mut FD3D12DynamicRHI,
+        params: Option<&rhi::FRHIColorCorrectionParameters>,
+    ) -> Result<(), String> {
+        use render_core::FShaderParameterStruct;
+        let Some(params) = params else {
+            rhi.eye.correction = None;
+            return Ok(());
+        };
+        if rhi.eye.correction.is_some()
+            && rhi
+                .eye
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.color_correction == *params)
+        {
+            return Ok(());
+        }
+        if !params
+            .operators
+            .iter()
+            .flatten()
+            .chain(&params.thresholds)
+            .all(|x| x.is_finite())
+        {
+            return Err("Non-finite grading transform".into());
+        }
+        let data = params.parameter_bytes();
+        let upload = rhi
+            .buffer(data.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate color correction: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&upload, &[(0, data)])
+            .map_err(|e| format!("Upload color correction: {e}"))?;
+        rhi.eye.correction = Some(upload);
+        Ok(())
+    }
+
+    /// Bind film controls and the current frame's output quantization before volume generation.
+    fn combine(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        correction: &ID3D12Resource,
+        grading: &rhi::FRHIColorGradingParameters,
+        frame: u32,
+    ) {
+        use render_core::FShaderParameterStruct;
+        let size = rhi::FRHIColorGradingParameters::LUT_SIZE;
+        let row = [
+            Self::grain_random(frame, 2),
+            Self::grain_random(frame, 3),
+            1. / 1023.,
+            size as f32,
+        ];
+        let groups = size.div_ceil(4);
+        #[allow(unsafe_code)]
+        // SAFETY: The packed grading block and grain vector exactly fill the sixteen b5 root constants.
+        unsafe {
+            list.SetPipelineState(&self.combine_luts);
+            list.SetComputeRootShaderResourceView(8, correction.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(12, 12, grading.parameter_bytes().as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(12, 4, row.as_ptr().cast(), 12);
+            list.Dispatch(groups, groups, groups);
+        }
+    }
+
     /// Dispatch metering and adaptation entirely on the graphics queue before the final display pass.
     pub(super) fn finish(
         &self,
         list: &ID3D12GraphicsCommandList,
         allocator: &mut FRDGAllocator,
+        color_grading: &ID3D12Resource,
+        frame_index: u32,
         display: u64,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
@@ -584,7 +683,7 @@ impl FEyeAdaptationPass {
                 |context, command| {
                     dump.graph_pass("PostProcessing", &context);
                     command
-                        .transition(&context, list, buffers)
+                        .transition(&context, list, buffers, color_grading)
                         .map_err(|e| format!("Apply exposure barriers: {e}"))?;
                     #[allow(unsafe_code)]
                     // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
@@ -730,6 +829,29 @@ impl FEyeAdaptationPass {
                                     .apply(list, dump, &buffers.half_res, settings.bloom)
                                     .map_err(|e| format!("Apply Gaussian bloom: {e}"))?;
                             }
+                            EExposurePass::CombineLuts => {
+                                let correction = self
+                                    .correction
+                                    .as_ref()
+                                    .ok_or("Missing color correction parameters")?;
+                                dump.begin(
+                                    "PostProcessing/CombineLUTs",
+                                    &["ColorCorrectionParameters"],
+                                );
+                                self.combine(
+                                    list,
+                                    correction,
+                                    &settings.color_grading,
+                                    frame_index,
+                                );
+                                dump.texture(
+                                    "CombineLUTs",
+                                    color_grading,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                )
+                                .map_err(|e| format!("Capture grading volume: {e}"))?;
+                                dump.end();
+                            }
                             EExposurePass::Tonemap => {
                                 list.SetPipelineState(&self.tonemap);
                                 list.SetComputeRootShaderResourceView(
@@ -746,12 +868,13 @@ impl FEyeAdaptationPass {
                                     "EyeAdaptationBuffer",
                                     "Translucency",
                                     "EditorPrimitiveColor",
+                                    "CombineLUTs",
                                     "EditorPrimitivesDepth",
                                     bloom.unwrap_or_default(),
                                 ];
                                 dump.begin(
                                     "PostProcessing/Tonemap",
-                                    &inputs[..5 + usize::from(bloom.is_some())],
+                                    &inputs[..6 + usize::from(bloom.is_some())],
                                 );
                                 list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
                                 dump.end();

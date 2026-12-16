@@ -62,7 +62,7 @@ pub fn scalability() {
     let mut settings = ue_engine::scalability::FQualityLevels::default();
     assert_eq!(settings.probe_budget(1.), 150);
     let Ok(config)=ue_core::config::FConfigFile::parse(
-        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\nsg.PostProcessQuality=1\n[PostProcessQuality@1]\nr.Filter.SizeScale=0.75\nr.AutoExposure.LuminanceMethod=1\nr.EyeAdaptation.LensAttenuation=0.65\nr.EyeAdaptation.BlackHistogramBucketInfluence=0.25\nr.EyeAdaptation.ExponentialTransitionDistance=2.5 ; EV\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\nr.Lumen.ScreenProbeGather.HistoryFix.NumSamples=9\nr.Lumen.ScreenProbeGather.HistoryFix.KernelRadius=12\nr.Lumen.ScreenProbeGather.ShortRangeAO.HorizonSearch.SliceCount=1\nr.Lumen.ScreenProbeGather.Temporal.MaxFramesAccumulated=12\nr.Lumen.ScreenProbeGather.Temporal.FastUpdateModeUseNeighborhoodClamp=1\n")
+        b"[ScalabilityGroups]\nsg.GlobalIlluminationQuality=2\nsg.PostProcessQuality=1\nsg.ShadowQuality=2\n[ShadowQuality@2]\nr.VolumetricFog.GridPixelSize=12\nr.VolumetricFog.Filtering.Quality=2\nr.VolumetricFog.HistoryMissSupersampleCount=7\nr.VolumetricFog.HistoryWeight=0.875\n[PostProcessQuality@1]\nr.Filter.SizeScale=0.75\nr.AutoExposure.LuminanceMethod=1\nr.EyeAdaptation.LensAttenuation=0.65\nr.EyeAdaptation.BlackHistogramBucketInfluence=0.25\nr.EyeAdaptation.ExponentialTransitionDistance=2.5 ; EV\n[GlobalIlluminationQuality@2]\nr.Lumen.ScreenProbeGather.RadianceCache.NumProbesToTraceBudget=81\nr.Lumen.ScreenProbeGather.HistoryFix.NumSamples=9\nr.Lumen.ScreenProbeGather.HistoryFix.KernelRadius=12\nr.Lumen.ScreenProbeGather.ShortRangeAO.HorizonSearch.SliceCount=1\nr.Lumen.ScreenProbeGather.Temporal.MaxFramesAccumulated=12\nr.Lumen.ScreenProbeGather.Temporal.FastUpdateModeUseNeighborhoodClamp=1\n")
         else {panic!("Invalid scalability fixture")};
     if let Err(e) = settings
         .load_state(&config)
@@ -70,6 +70,11 @@ pub fn scalability() {
     {
         panic!("Load GI profile: {e}");
     }
+    assert_eq!(settings.volumetric_fog.grid_pixel_size, 12);
+    assert_eq!(settings.volumetric_fog.grid_size_z, 64);
+    assert_eq!(settings.volumetric_fog.filtering_quality, 2);
+    assert_eq!(settings.volumetric_fog.history_weight(), 0.875);
+    assert_eq!(settings.volumetric_fog.history_miss_supersample_count, 8);
     assert_eq!(settings.bloom_quality, 4);
     assert_eq!(settings.filter_scale_milli, 750);
     let exposure = settings.eye_adaptation;
@@ -131,6 +136,9 @@ pub fn film() {
         }),
         overrides: FPostProcessOverrides {
             bloom_size_scale: Some(2.),
+            tone_curve_amount: Some(0.),
+            color_grading: std::array::from_fn(|i| (i == 8).then_some([0.6; 4])),
+            color_correction_shadows_max: Some(0.15),
             bloom_tints: [Some([1.; 3]); 6],
             auto_exposure_bias: Some(2.),
             auto_exposure_low_percent: Some(30.),
@@ -148,6 +156,10 @@ pub fn film() {
     volume.apply([60., 0., 0.], &mut view);
     assert_eq!(view.bloom_size_scale, 3.);
     assert!((view.bloom_tints[0][0] - 0.67325).abs() < 0.00001);
+    assert_eq!(view.tone_curve_amount, 0.5);
+    assert_eq!(view.color_grading[8], [0.8; 4]);
+    assert_eq!(view.color_grading[9], [0.; 4]);
+    assert!((view.color_correction_shadows_max - 0.12).abs() < 1e-6);
     assert_eq!(view.auto_exposure_bias, 1.);
     assert_eq!(view.auto_exposure_low_percent, 20.);
     assert_eq!(view.histogram_log_max, 6.);
@@ -160,6 +172,17 @@ pub fn film() {
     assert_eq!(view.auto_exposure_bias, 2.);
     assert_eq!(view.lumen_reflection_quality, 0.25);
     assert_eq!(view.film_slope, settings.film_slope);
+    let grading = renderer::combine_luts::parameters(&view);
+    assert_eq!(grading.tone_curve_amount, 0.);
+    assert_eq!(grading.curve[0], settings.film_slope);
+    let [black, scale, bias] = grading.shaper;
+    let side = rhi::FRHIColorGradingParameters::LUT_SIZE as f32;
+    for sample in 0..rhi::FRHIColorGradingParameters::LUT_SIZE {
+        let encoded = sample as f32 / (side - 1.);
+        let linear = 0.18 * ((encoded - 444. / 1023.) * 14.).exp2() - black;
+        let address = (linear + black).log2() * scale + bias;
+        assert!((address * side - (sample as f32 + 0.5)).abs() < 1e-5);
+    }
     assert!((settings.film_curve(0.18) - 0.18).abs() < 0.0001);
     let table = settings.film_table();
     assert!(table.as_flattened().windows(2).all(|w| w[0] <= w[1]));
@@ -268,6 +291,34 @@ pub fn component() {
         panic!("Default fog rejected")
     };
     assert!((fog.density_at(5000.) - fog.density_at(0.) * 0.5).abs() < 1e-10);
+    let mut layers = fog;
+    layers.second_fog_data.fog_density = 0.04;
+    layers.second_fog_data.fog_height_offset = -5000.;
+    let scene = renderer::scene_core::FExponentialHeightFogSceneInfo::new(&layers, 100.);
+    let uniforms =
+        renderer::fog_rendering::FFogUniformParameters::init_fog_constants(&scene, 100., [0.; 3]);
+    assert_eq!(uniforms.exponential_fog_parameters[2], 60636.);
+    assert_eq!(uniforms.exponential_fog_parameters2[3], -4900.);
+    assert!(
+        (uniforms.exponential_fog_parameters2[0] - uniforms.exponential_fog_parameters[0]).abs()
+            < 1e-10
+    );
+    assert_eq!(uniforms.exponential_fog_parameters3[3], f32::MAX);
+    layers.volumetric = true;
+    layers.volume_start = 300.;
+    layers.distance = 2000.;
+    layers.emissive = [100., 0., 0.];
+    let quality = ue_engine::scalability::FVolumetricFogSettings::default();
+    let Some(volume) =
+        renderer::volumetric_fog::volume_parameters(&layers, [1307, 706], 10., quality)
+    else {
+        panic!("Enabled height fog failed to allocate a volume")
+    };
+    assert_eq!(volume.grid, [164, 89, 128]);
+    assert_eq!(volume.distance, 2300.);
+    assert_eq!(volume.start_distance, 300.);
+    assert_eq!(volume.uv_max, [1307. / 1312., 707. / 712.]);
+    assert!((volume.emissive[0] - 0.01).abs() < 1e-7);
     let Some([b, o, s]) = renderer::volumetric_fog::grid_z(10., 6000., 128, 32.) else {
         panic!("Invalid fog grid")
     };

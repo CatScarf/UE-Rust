@@ -92,6 +92,7 @@ pub struct FShaderMap {
     pub histogram: Vec<u8>,
     pub histogram_convert: Vec<u8>,
     pub eye_adaptation: Vec<u8>,
+    pub combine_luts: Vec<u8>,
     pub tonemap: Vec<u8>,
     pub reflections: Vec<u8>,
     pub reflection_world: Vec<u8>,
@@ -153,6 +154,8 @@ impl FShaderMap {
                 .map_err(|e| format!("Histogram conversion: {e}"))?,
             eye_adaptation: load(FGlobalShader::eye_adaptation())
                 .map_err(|e| format!("EyeAdaptationCS shader: {e}"))?,
+            combine_luts: load(FGlobalShader::combine_luts())
+                .map_err(|e| format!("Combine LUT shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())
                 .map_err(|e| format!("TonemapCS shader: {e}"))?,
             screen_trace_history: load(FGlobalShader::screen_trace_history())

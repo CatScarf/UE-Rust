@@ -93,6 +93,7 @@ pub struct USkyAtmosphereComponent {
     pub anisotropy: f32,
     pub ground_albedo: [f32; 3],
     pub multi_scattering_factor: f32,
+    pub height_fog_contribution: f32,
 }
 
 impl USkyAtmosphereComponent {
@@ -153,6 +154,7 @@ impl USkyAtmosphereComponent {
             anisotropy: 0.8,
             ground_albedo: Self::ground_color([170, 170, 170, 255]),
             multi_scattering_factor: 1.,
+            height_fog_contribution: 1.,
         };
         let mut scales = [0.0331, 0.003996, 0.000444, 0.001881];
         for f in fields {
@@ -213,6 +215,7 @@ impl USkyAtmosphereComponent {
                     continue;
                 }
                 "TraceSampleCountScale" => &mut sky.trace_sample_count_scale,
+                "HeightFogContribution" => &mut sky.height_fog_contribution,
                 "MultiScatteringFactor" => &mut sky.multi_scattering_factor,
                 "BottomRadius" => &mut sky.bottom_radius,
                 "AtmosphereHeight" => &mut sky.atmosphere_height,

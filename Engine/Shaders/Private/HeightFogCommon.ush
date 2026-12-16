@@ -1,44 +1,139 @@
-// Integrate only the segment beyond the camera-aligned volumetric grid.
-float3 HeightFogRange(float3 color,uint fog,float z,float depth,float exclude)
+// Fog rows follow the sky lookup table and precede the optional irradiance basis.
+uint HeightFogVisibility(uint address)
 {
-    float4 layer=Scene[fog];
-    float4 scatter=Scene[fog+1];
-    float end=Scene[fog+2].x;
-    if(scatter.w>0 && depth>scatter.w)return color;
-    float start=max(layer.z,exclude);
-    float path=max(0,(end>0?min(end,depth):depth)-start);
-    float drop=clamp(layer.y*z*path,-100,100);
-    float integral=abs(drop)<0.001?0.69314718-0.2402265*drop:(1-exp2(-drop))/drop;
-    float density=layer.x*exp2(clamp(-layer.y*z*start,-100,100));
-    float opacity=min(layer.w,1-exp2(-density*path*integral));
-    return lerp(color,scatter.rgb,opacity);
+    return (uint)Scene[address+4].z;
 }
 
-// Integrate the ray to the sky capture's far plane from the light's own altitude.
-float3 DistantHeightFog(float3 color,uint fog,float cosine)
+#if UE_EXTERNAL_BRDF
+#include "/Engine/Generated/HeightFogCommon.ush"
+
+struct FHeightFogView
 {
-    float4 layer=Scene[fog];
-    float4 scatter=Scene[fog+1];
-    float4 params=Scene[fog+2];
-    if(scatter.w>0 || params.z<=0)return color;
-    float start=layer.z;
-    float slope=layer.y*cosine;
-    float density=params.z*exp2(clamp(-slope*start,-127,127));
-    float path=max(params.x-start,0);
-    float depth;
-    if(params.x<=0)
-        depth=slope>0?density/slope:3.402823e38;
-    else
-    {
-        float drop=max(-127,slope*path);
-        float integral=abs(drop)<0.001?0.69314718-0.2402265*drop:(1-exp2(-drop))/drop;
-        depth=density*path*integral;
-    }
-    return lerp(color,scatter.rgb,min(layer.w,1-exp2(-depth)));
+    float3 WorldCameraOrigin;
+    float4 AtmosphereLightDirection[2];
+    float4 AtmosphereLightIlluminanceOnGroundPostTransmittance[2];
+};
+
+// Bind the two atmosphere lights without aliasing the sky capture origin.
+FHeightFogView ReadHeightFogView(uint address)
+{
+    FHeightFogView result=(FHeightFogView)0;
+    result.WorldCameraOrigin=Scene[0].xyz;
+    result.AtmosphereLightDirection[0]=Scene[address+5];
+    result.AtmosphereLightIlluminanceOnGroundPostTransmittance[0]=Scene[address+6];
+    result.AtmosphereLightIlluminanceOnGroundPostTransmittance[1]=Scene[address+7];
+    if(Scene[address+7].w>0)
+        result.AtmosphereLightDirection[1]=Scene[address-10];
+    return result;
 }
 
-// Preserve the full analytic path for views without a volume.
-float3 HeightFog(float3 color,uint fog,float z,float depth)
+// Unpack the analytic distribution and the CPU-evaluated sky ambient.
+FogStructData ReadHeightFog(uint address)
 {
-    return HeightFogRange(color,fog,z,depth,0);
+    FogStructData data=(FogStructData)0;
+    float4 layer=Scene[address];
+    float4 scatter=Scene[address+1];
+    float4 limits=Scene[address+2];
+    float4 origin=Scene[address+4];
+    data.ExponentialFogParameters=float4(layer.xy,limits.w,layer.z);
+    data.ExponentialFogParameters2=Scene[address+3];
+    data.ExponentialFogParameters3=float4(origin.xy,0,scatter.w);
+    data.ExponentialFogColorParameter=float4(scatter.xyz,1-layer.w);
+    data.InscatteringLightDirection=Scene[address+5];
+    data.DirectionalInscatteringColor=Scene[address+6];
+    data.AtmosphereLightDirectionalInscatteringColor[0]=Scene[address+6];
+    data.AtmosphereLightDirectionalInscatteringColor[1]=Scene[address+7];
+    data.EndDistance=limits.x;
+    data.EndDistanceSqr=origin.w;
+    return data;
+}
+
+#define PERMUTATION_SUPPORT_FOG_START_DISTANCE 1
+#define PERMUTATION_SUPPORT_FOG_SECOND_TERM 1
+#define PERMUTATION_SUPPORT_FOG_DIRECTIONAL_LIGHT_INSCATTERING 1
+#define PERMUTATION_SUPPORT_FOG_INSCATTERING_TEXTURE 0
+#define PROJECT_SUPPORT_SKY_ATMOSPHERE_AFFECTS_HEIGHFOG 1
+#define PROJECT_EXPFOG_MATCHES_VFOG 0
+#define BRANCH [branch]
+#define FLATTEN [flatten]
+#include "/Engine/Generated/LumenTracingCommon.ush"
+#undef FLATTEN
+#undef BRANCH
+#undef PROJECT_EXPFOG_MATCHES_VFOG
+#undef PROJECT_SUPPORT_SKY_ATMOSPHERE_AFFECTS_HEIGHFOG
+#undef PERMUTATION_SUPPORT_FOG_INSCATTERING_TEXTURE
+#undef PERMUTATION_SUPPORT_FOG_DIRECTIONAL_LIGHT_INSCATTERING
+#undef PERMUTATION_SUPPORT_FOG_SECOND_TERM
+#undef PERMUTATION_SUPPORT_FOG_START_DISTANCE
+
+// Composite the integrated scattering in unexposed scene units.
+float3 ComposeHeightFog(float3 color,float4 integrated)
+{
+    return color*integrated.a+integrated.rgb;
+}
+
+// Exclude the near segment already occupied by the volumetric grid.
+float3 HeightFogRange(float3 color,uint fog,float3 direction,float depth,float exclude)
+{
+    if((HeightFogVisibility(fog)&1u)==0)return color;
+    float4 integrated=GetExponentialHeightFog(direction*depth,exclude,fog,ReadHeightFogView(fog),false,0,0,0);
+    return ComposeHeightFog(color,integrated);
+}
+
+// Use the sky light's altitude for the distant cube instead of the editor camera.
+float3 DistantHeightFog(float3 color,uint fog,float3 direction)
+{
+    if((HeightFogVisibility(fog)&4u)==0)return color;
+    float3 delta=float3(0,0,Scene[fog+2].z-Scene[0].z);
+    return ComposeHeightFog(color,GetFogOnRay(fog,delta,direction,0,false));
+}
+
+// The traced segment begins at the receiver, before applying traversal bias.
+float3 ReflectionHeightFog(float3 color,uint fog,float3 start,float3 direction,float distanceToHit,bool hit,float exposure)
+{
+    if((HeightFogVisibility(fog)&2u)==0)return color;
+    return GetFogOnLuminance(fog,exposure,color*exposure,start-Scene[0].xyz,direction,distanceToHit,hit)/exposure;
+}
+#else
+// Integrate the primary distribution when no external shader tree is mounted.
+float3 HeightFogRange(float3 color,uint fog,float3 direction,float depth,float exclude)
+{
+    if((HeightFogVisibility(fog)&1u)==0)return color;
+    float4 layer=Scene[fog];
+    float4 scatter=Scene[fog+1];
+    float4 limits=Scene[fog+2];
+    float4 origin=Scene[fog+4];
+    float3 path=direction*depth;
+    float horizontal=dot(path.xy,path.xy);
+    if(horizontal>origin.w)path*=limits.x/sqrt(max(1,horizontal));
+    float observer=min(Scene[0].z,limits.w);
+    path.z+=Scene[0].z-observer;
+    float segment=length(path);
+    if(segment>scatter.w)return color;
+    float skip=max(layer.z,exclude)/max(segment,0.0001);
+    float dz=path.z-skip*path.z;
+    float start=observer+skip*path.z;
+    float4 second=Scene[fog+3];
+    float2 falloff=float2(layer.y,second.y);
+    float2 density=float2(layer.x,second.x);
+    if(skip>0)
+        density=float2(origin.x,second.z)*exp2(-max(-127,falloff*(start-float2(origin.y,second.w))));
+    float2 drop=max(-127,falloff*dz);
+    float2 integral=select(abs(drop)>0.01,(1-exp2(-drop))/drop,log(2.0)-0.5*log(2.0)*log(2.0)*drop);
+    float transmission=max(saturate(exp2(-dot(density,integral)*((1-skip)*segment))),1-layer.w);
+    return color*transmission+scatter.rgb*(1-transmission);
+}
+
+// Sample the far limit only for captures that render the fog component.
+float3 DistantHeightFog(float3 color,uint fog,float3 direction)
+{
+    if((HeightFogVisibility(fog)&4u)==0)return color;
+    return HeightFogRange(color,fog,direction,1e13f,0);
+}
+#endif
+
+// Integrate the full primary ray in the absence of a volume.
+float3 HeightFog(float3 color,uint fog,float3 direction,float depth)
+{
+    return HeightFogRange(color,fog,direction,depth,0);
 }

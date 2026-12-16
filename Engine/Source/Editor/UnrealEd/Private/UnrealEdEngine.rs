@@ -434,6 +434,7 @@ impl<'w> EditorWindow<'w> {
         let transform = self.canvas.transform;
         let mut views = self.editor.views(width, height);
         for view in &mut views {
+            view.realtime_update = self.editor.realtime() || self.editor.simulating;
             view.set_display_rect(transform.rect(view.rect));
             self.editor.configure_resolution(view, transform.scale());
             if let Some(preview) = &mut view.material_preview {

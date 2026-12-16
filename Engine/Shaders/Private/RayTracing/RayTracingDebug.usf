@@ -417,7 +417,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         if(!parallel && skyRows>0)
         {
             float3 background=AtmosphereView(skyStart,skyRows,ray,true);
-            if(hasFog) background=HeightFog(background,fog,ray.z,depth);
+            if(hasFog) background=HeightFog(background,fog,ray,depth);
             return FilmDisplay(film,background*layer.w+layer.rgb,pixel);
         }
         if(!parallel) return Sky(ray)*layer.w+LinearToDisplay(layer.rgb);
@@ -535,7 +535,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
             color+=DirectSurface(normal,-ray,incident.direction,base,roughness,metallic,specular)*incident.energy;
         }
         if(mode==3)color=(color+emission)*layer.w+layer.rgb;
-        if(hasFog && !parallel) color=HeightFog(color,fog,ray.z,depth);
+        if(hasFog && !parallel) color=HeightFog(color,fog,ray,depth);
         float3 display=FilmDisplay(film,color,pixel);
         return lerp(display,ink,outline);
     }

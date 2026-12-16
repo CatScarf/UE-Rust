@@ -10,7 +10,7 @@ pub(super) fn visible<'a>(
     let layer = partition
         .fogs
         .iter()
-        .find(|f| f.visible && !view.hidden(world, f.owner) && f.density > 0. && f.opacity > 0.)?;
+        .find(|f| f.should_render() && !view.hidden(world, f.owner))?;
     Some((
         layer,
         partition.transforms.get(layer.owner)?.translation[2] as f32,
@@ -29,32 +29,75 @@ pub fn grid_z(near: f32, far: f32, slices: u32, scale: f32) -> Option<[f32; 3]> 
     result.iter().all(|x| x.is_finite()).then_some(result)
 }
 
-/// Map the Epic quality froxel grid to the active primary resolution.
+/// Resolve volume coverage from the component and the active shadow scalability group.
+pub fn volume_parameters(
+    layer: &UExponentialHeightFogComponent,
+    size: [u32; 2],
+    near: f32,
+    settings: ue_engine::scalability::FVolumetricFogSettings,
+) -> Option<FRHIVolumetricFog> {
+    if !settings.enabled
+        || !layer.volumetric
+        || !layer.render_in_main_pass
+        || !layer.should_render()
+    {
+        return None;
+    }
+    let layout = crate::froxel_grid_utils::FFroxelGrid::new(
+        size,
+        settings.grid_pixel_size,
+        settings.grid_size_z,
+        2048,
+    )?;
+    let far = (layer.volume_start + layer.distance).max(0.);
+    let z_params = grid_z(
+        near.max(layer.volume_start),
+        far,
+        layout.size[2],
+        settings.depth_distribution_scale(),
+    )?;
+    Some(FRHIVolumetricFog {
+        grid: layout.size,
+        z_params,
+        pixel_size: layout.pixel_size,
+        start_distance: layer.volume_start,
+        distance: far,
+        uv_max: layout.uv_max_for_sampling(size),
+        filtering_quality: settings.filtering_quality,
+        jitter: settings.jitter && settings.temporal_reprojection,
+        temporal_reprojection: settings.temporal_reprojection,
+        history_weight: settings.history_weight(),
+        history_miss_supersample_count: settings.history_miss_supersample_count,
+        upsample_jitter: settings.upsample_jitter(),
+        fade_inverse: if layer.near_fade > 0. {
+            layer.near_fade.recip()
+        } else {
+            100000000.
+        },
+        albedo: layer.albedo,
+        extinction: layer.extinction.max(0.),
+        emissive: layer.emissive.map(|c| (c * (1. / 10000.)).max(0.)),
+        phase: layer.phase_g,
+    })
+}
+
+/// Map the active quality group to the primary view.
 pub(super) fn parameters(
     world: &UWorld,
     view: &FSceneView,
     size: [u32; 2],
     near: f32,
+    settings: ue_engine::scalability::FVolumetricFogSettings,
 ) -> Option<FRHIFogParameters> {
     let (layer, _) = visible(world, view)?;
-    let pixel_size = 8;
-    let slices = 128;
-    let volume = grid_z(near.max(layer.volume_start), layer.distance, slices, 32.)
-        .filter(|_| layer.volumetric)
-        .map(|z_params| FRHIVolumetricFog {
-            grid: [
-                size[0].div_ceil(pixel_size),
-                size[1].div_ceil(pixel_size),
-                slices,
-            ],
-            z_params,
-            pixel_size,
-            distance: layer.distance,
-            fade_inverse: layer.near_fade.max(0.0001).recip(),
-            albedo: layer.albedo,
-            extinction: layer.extinction,
-            emissive: layer.emissive,
-            phase: layer.phase_g,
-        });
+    if !layer.render_in_main_pass {
+        return None;
+    }
+    let mut volume = volume_parameters(layer, size, near, settings);
+    if let Some(v) = &mut volume
+        && (!view.realtime_update || view.camera_cut || view.state_prev_view_info_is_read_only)
+    {
+        v.history_weight = 0.;
+    }
     Some(FRHIFogParameters { volume })
 }

@@ -1368,6 +1368,120 @@ impl Frame {
         best
     }
 
+    /// Locate adjacent writes to one scene-color subresource in RDG execution order.
+    fn fog_versions(&self) -> Option<(&Value, String, String, String)> {
+        for desc in self.resources.iter().filter(|d| d["Name"] == "SceneColor") {
+            let Some(uid) = desc["UniqueResourceName"].as_str() else {
+                continue;
+            };
+            if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let sub = format!("{uid}.mip0");
+            let mut previous = None;
+            for pass in &self.passes {
+                if !pass["OutputResources"]
+                    .as_array()
+                    .is_some_and(|outputs| outputs.iter().any(|label| label == &sub))
+                {
+                    continue;
+                }
+                let current = pass["Pointer"]
+                    .as_str()
+                    .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(|p| format!("{sub}.v{p}.bin"));
+                if pass["EventName"] == "Fog"
+                    && let (Some((file, event)), Some(after)) = (previous.take(), current.as_ref())
+                {
+                    return Some((desc, file, after.clone(), event));
+                }
+                previous = current.map(|file| {
+                    (
+                        file,
+                        pass["EventName"].as_str().unwrap_or_default().to_owned(),
+                    )
+                });
+            }
+        }
+        None
+    }
+
+    /// Resolve the native fog boundaries without aliasing later translucency writes.
+    fn native_fog(&self, name: &str) -> Outcome<Option<Surface>> {
+        let Some((desc, before, after, event)) = self.fog_versions() else {
+            return Ok(None);
+        };
+        let (file, pass) = if name == "SceneColorBeforeFog" {
+            (
+                before,
+                if event.is_empty() {
+                    "RDG before Fog".to_string()
+                } else {
+                    event
+                },
+            )
+        } else {
+            (after, "Fog".to_string())
+        };
+        if !self.folder.join("Resources").join(&file).is_file() {
+            return Ok(None);
+        }
+        self.decode(name, desc, file, pass)
+            .map_err(|e| format!("Decode {name} from the fog pass: {e}"))
+    }
+
+    /// Isolate the signed scattering and extinction change in the active render rectangle.
+    fn fog_contribution(&self) -> Outcome<Option<Surface>> {
+        let Some(before) = self
+            .surface("SceneColorBeforeFog")
+            .map_err(|e| format!("Load fog input: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let Some(mut after) = self
+            .surface("SceneColorAfterFog")
+            .map_err(|e| format!("Load fog output: {e}"))?
+        else {
+            return Ok(None);
+        };
+        if before.active != after.active || before.pre_exposure != after.pre_exposure {
+            return Err("Fog boundaries disagree on view extent or pre-exposure".into());
+        }
+        let [width, height] = before.active;
+        let size = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(16))
+            .ok_or("Fog delta exceeds addressable memory")?;
+        let mut bytes = Vec::with_capacity(size);
+        for y in 0..height {
+            for x in 0..width {
+                let sample = |surface: &Surface| -> Outcome<[f32; 4]> {
+                    let start = (surface.width * y + x) * surface.stride;
+                    surface
+                        .bytes
+                        .get(start..start + surface.stride)
+                        .and_then(|pixel| dump_gpu::pixel(&surface.format, pixel))
+                        .ok_or_else(|| format!("Invalid fog pixel at {x},{y} for {}", surface.pass))
+                };
+                let a = sample(&before).map_err(|e| format!("Decode incident scene color: {e}"))?;
+                let b =
+                    sample(&after).map_err(|e| format!("Decode attenuated scene color: {e}"))?;
+                bytes.extend(
+                    [b[0] - a[0], b[1] - a[1], b[2] - a[2], 1.]
+                        .into_iter()
+                        .flat_map(f32::to_le_bytes),
+                );
+            }
+        }
+        after.pass = format!("{} minus {}", after.pass, before.pass);
+        after.width = width;
+        after.height = height;
+        after.bytes = bytes;
+        after.format = "PF_A32B32G32R32F".into();
+        after.stride = 16;
+        Ok(Some(after))
+    }
+
     /// Recover the net direct-light contribution from successive native scene color writes.
     fn direct_light(&self) -> Outcome<Option<Surface>> {
         for desc in &self.resources {
@@ -1520,6 +1634,11 @@ impl Frame {
 
     /// Load a validated texture version, keeping allocation and view dimensions separate.
     fn surface(&self, name: &str) -> Outcome<Option<Surface>> {
+        if name == "FogContribution" {
+            return self
+                .fog_contribution()
+                .map_err(|e| format!("Isolate height fog: {e}"));
+        }
         if matches!(
             name,
             "ReflectionScreenMask"
@@ -1538,6 +1657,9 @@ impl Frame {
             } else if name == "PreviousSceneColor" {
                 self.previous_scene()
                     .map_err(|e| format!("Locate external scene history: {e}"))
+            } else if matches!(name, "SceneColorBeforeFog" | "SceneColorAfterFog") {
+                self.native_fog(name)
+                    .map_err(|e| format!("Locate {name}: {e}"))
             } else if name == "DirectLighting" {
                 self.direct_light()
                     .map_err(|e| format!("Extract light accumulation: {e}"))
@@ -2070,6 +2192,9 @@ fn radiance(name: &str) -> bool {
                 | "ScreenProbeFilteredRadiance"
                 | "PostProcessing.SceneColor.HalfRes"
                 | "SceneColor"
+                | "SceneColorBeforeFog"
+                | "SceneColorAfterFog"
+                | "FogContribution"
                 | "PreviousSceneColor"
                 | "Emissive"
                 | "VolumetricFog.LightScattering"
@@ -2392,6 +2517,7 @@ pub(super) fn compare(args: &[String]) -> Outcome<()> {
             .filter_map(|d| d["Name"].as_str().map(semantic))
             .flat_map(|n| {
                 std::iter::once(n)
+                    .chain((n == "SceneColorAfterFog").then_some("FogContribution"))
                     .chain((n == "ReflectionScreen").then_some("ReflectionScreenMask"))
                     .chain((n == "ReflectionScreen").then_some("ReflectionTraceDepth"))
                     .chain((n == "ReflectionScreen").then_some("ReflectionScreenDistance"))

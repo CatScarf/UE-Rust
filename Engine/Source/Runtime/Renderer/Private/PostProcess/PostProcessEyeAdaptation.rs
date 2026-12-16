@@ -76,6 +76,16 @@ pub(super) fn parameters(
         ]
     });
     Some(FRHIEyeAdaptationParameters {
+        color_grading: crate::combine_luts::parameters(settings),
+        color_correction: rhi::FRHIColorCorrectionParameters {
+            operators: settings.color_grading,
+            thresholds: [
+                settings.color_correction_shadows_max,
+                settings.color_correction_highlights_min,
+                settings.color_correction_highlights_max,
+                0.,
+            ],
+        },
         compensation_settings: settings.auto_exposure_bias.exp2(),
         compensation_curve: settings.auto_exposure_bias_curve.map(|curve| {
             rhi::FRHIExposureCompensationCurve {

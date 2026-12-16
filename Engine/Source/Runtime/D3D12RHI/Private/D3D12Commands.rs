@@ -47,6 +47,47 @@ impl FD3D12CommandList<FClosed> {
 }
 
 impl FD3D12DynamicRHI {
+    /// Map the supported compute-buffer states shared by deferred subgraphs.
+    fn compute_state(
+        access: render_core::render_graph_definitions::ERHIAccess,
+    ) -> Result<D3D12_RESOURCE_STATES, String> {
+        use render_core::render_graph_definitions::ERHIAccess as A;
+        match access {
+            A::UNKNOWN => Ok(D3D12_RESOURCE_STATE_COMMON),
+            A::SRV_COMPUTE => Ok(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            A::UAV_COMPUTE => Ok(D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            _ => Err(format!("Unsupported compute access {access:?}")),
+        }
+    }
+
+    /// Encode one validated RDG transition against a retained raw buffer.
+    pub(super) fn compute_barrier(
+        list: &ID3D12GraphicsCommandList,
+        resource: &ID3D12Resource,
+        barrier: &render_core::render_graph_pass::FRDGTransition,
+    ) -> Result<(), String> {
+        let before = Self::compute_state(barrier.before.access)
+            .map_err(|e| format!("Producer state: {e}"))?;
+        let after = Self::compute_state(barrier.after.access)
+            .map_err(|e| format!("Consumer state: {e}"))?;
+        if before == after && after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
+            #[allow(unsafe_code)]
+            // SAFETY: A null UAV barrier orders all outstanding unordered writes on this list.
+            unsafe {
+                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+                    },
+                }]);
+            }
+        } else {
+            FD3D12DynamicRHI::transition(list, resource, before, after);
+        }
+
+        Ok(())
+    }
     /// Create a dispatch-only signature so indirect execution preserves the deferred root bindings.
     pub(super) fn dispatch_signature(
         device: &ID3D12Device,
@@ -116,15 +157,22 @@ impl FD3D12DynamicRHI {
         size: (u32, u32),
         pitch: u32,
     ) {
-        Self::copy_format(list, texture, out, size, pitch, DXGI_FORMAT_B8G8R8A8_UNORM);
+        Self::copy_format(
+            list,
+            texture,
+            out,
+            [size.0, size.1, 1],
+            pitch,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        );
     }
 
-    /// Copy a typed surface into a matching placed readback footprint.
+    /// Copy a typed texture or volume into a matching placed readback footprint.
     pub(super) fn copy_format(
         list: &ID3D12GraphicsCommandList,
         texture: &ID3D12Resource,
         out: &ID3D12Resource,
-        size: (u32, u32),
+        size: [u32; 3],
         pitch: u32,
         format: DXGI_FORMAT,
     ) {
@@ -136,7 +184,7 @@ impl FD3D12DynamicRHI {
         list: &ID3D12GraphicsCommandList,
         texture: &ID3D12Resource,
         out: &ID3D12Resource,
-        size: (u32, u32),
+        size: [u32; 3],
         pitch: u32,
         format: DXGI_FORMAT,
         location: (u32, u64),
@@ -156,9 +204,9 @@ impl FD3D12DynamicRHI {
                     Offset: location.1,
                     Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                         Format: format,
-                        Width: size.0,
-                        Height: size.1,
-                        Depth: 1,
+                        Width: size[0],
+                        Height: size[1],
+                        Depth: size[2],
                         RowPitch: pitch,
                     },
                 },
@@ -198,7 +246,7 @@ impl FD3D12DynamicRHI {
                 list,
                 texture,
                 out,
-                (side, side),
+                [side, side, 1],
                 pitch,
                 DXGI_FORMAT_R11G11B10_FLOAT,
                 (index, u64::from(face) * stride),

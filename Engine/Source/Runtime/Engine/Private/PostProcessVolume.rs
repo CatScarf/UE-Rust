@@ -341,10 +341,60 @@ pub struct FPostProcessOverrides {
     pub bloom_tints: [Option<[f32; 3]>; 6],
     pub vignette_intensity: Option<f32>,
     pub blue_correction: Option<f32>,
+    pub tone_curve_amount: Option<f32>,
+    pub color_grading: [Option<[f32; 4]>; 20],
+    pub color_correction_shadows_max: Option<f32>,
+    pub color_correction_highlights_min: Option<f32>,
+    pub color_correction_highlights_max: Option<f32>,
     pub expand_gamut: Option<f32>,
 }
 
 impl FPostProcessOverrides {
+    /// Resolve a serialized grading vector into its range and operator.
+    fn grading_index(key: &str) -> Option<usize> {
+        let field = key.strip_prefix("Color")?;
+        let (range, op) = ["Shadows", "Midtones", "Highlights"]
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, suffix)| field.strip_suffix(suffix).map(|s| (i + 1, s)))
+            .unwrap_or((0, field));
+        let component = match op {
+            "Saturation" => 0,
+            "Contrast" => 1,
+            "Gamma" => 2,
+            "Gain" => 3,
+            "Offset" => 4,
+            _ => return None,
+        };
+        Some(range * 5 + component)
+    }
+
+    /// Accept both legacy float and large-world double FVector4 property payloads.
+    fn grading_vector(data: &[u8]) -> Result<[f32; 4], String> {
+        let mut values = [0.; 4];
+        match data.len() {
+            16 => {
+                for (out, b) in values.iter_mut().zip(data.as_chunks::<4>().0) {
+                    *out = f32::from_le_bytes(*b);
+                }
+            }
+            32 => {
+                for (out, b) in values.iter_mut().zip(data.as_chunks::<8>().0) {
+                    *out = f64::from_le_bytes(*b) as f32;
+                }
+            }
+            n => {
+                return Err(format!(
+                    "Expected four grading channels, received {n} bytes"
+                ));
+            }
+        }
+        if !values.into_iter().all(f32::is_finite) {
+            return Err("Invalid color grading channel".into());
+        }
+        Ok(values)
+    }
+
     /// Preserve enabled overrides even when the serialized value equals the struct default.
     pub(crate) fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
         let mut values = Self::default();
@@ -357,6 +407,16 @@ impl FPostProcessOverrides {
                 continue;
             }
             let value = fields.iter().find(|p| p.name == key);
+            if let Some(index) = Self::grading_index(key) {
+                values.color_grading[index] = Some(
+                    value
+                        .map(|tag| Self::grading_vector(tag.data))
+                        .transpose()
+                        .map_err(|e| format!("Decode {key}: {e}"))?
+                        .unwrap_or(defaults.color_grading[index]),
+                );
+                continue;
+            }
             if key == "AutoExposureBiasCurve" {
                 values.auto_exposure_bias_curve = Some(
                     EExposureCurveOverride::read(value)
@@ -537,6 +597,19 @@ impl FPostProcessOverrides {
                     (&mut values.vignette_intensity, defaults.vignette_intensity)
                 }
                 "BlueCorrection" => (&mut values.blue_correction, defaults.blue_correction),
+                "ToneCurveAmount" => (&mut values.tone_curve_amount, defaults.tone_curve_amount),
+                "ColorCorrectionShadowsMax" => (
+                    &mut values.color_correction_shadows_max,
+                    defaults.color_correction_shadows_max,
+                ),
+                "ColorCorrectionHighlightsMin" => (
+                    &mut values.color_correction_highlights_min,
+                    defaults.color_correction_highlights_min,
+                ),
+                "ColorCorrectionHighlightsMax" => (
+                    &mut values.color_correction_highlights_max,
+                    defaults.color_correction_highlights_max,
+                ),
                 "ExpandGamut" => (&mut values.expand_gamut, defaults.expand_gamut),
                 _ => continue,
             };
@@ -557,6 +630,13 @@ impl FPostProcessOverrides {
             return;
         }
         let weight = weight.min(1.);
+        for (target, override_value) in settings.color_grading.iter_mut().zip(&self.color_grading) {
+            if let Some(value) = override_value {
+                for (channel, &end) in target.iter_mut().zip(value) {
+                    *channel += (end - *channel) * weight;
+                }
+            }
+        }
         match &self.auto_exposure_bias_curve {
             Some(EExposureCurveOverride::Clear) => settings.auto_exposure_bias_curve = None,
             Some(EExposureCurveOverride::Sampled(table)) => {
@@ -663,6 +743,19 @@ impl FPostProcessOverrides {
             (&mut settings.bloom_size_scale, self.bloom_size_scale),
             (&mut settings.vignette_intensity, self.vignette_intensity),
             (&mut settings.blue_correction, self.blue_correction),
+            (&mut settings.tone_curve_amount, self.tone_curve_amount),
+            (
+                &mut settings.color_correction_shadows_max,
+                self.color_correction_shadows_max,
+            ),
+            (
+                &mut settings.color_correction_highlights_min,
+                self.color_correction_highlights_min,
+            ),
+            (
+                &mut settings.color_correction_highlights_max,
+                self.color_correction_highlights_max,
+            ),
             (&mut settings.expand_gamut, self.expand_gamut),
         ] {
             if let Some(value) = source {

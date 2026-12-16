@@ -12,6 +12,7 @@ pub struct FMaterialPreview {
 #[derive(Clone)]
 pub struct FSceneView {
     pub camera_cut: bool,
+    pub realtime_update: bool,
     pub force_camera_visibility_reset: bool,
     pub state_prev_view_info_is_read_only: bool,
     pub origin_offset_this_frame: [f64; 3],
@@ -272,6 +273,7 @@ impl FSceneView {
         Self {
             editor: false,
             camera_cut: false,
+            realtime_update: true,
             force_camera_visibility_reset: false,
             state_prev_view_info_is_read_only: false,
             origin_offset_this_frame: [0.; 3],

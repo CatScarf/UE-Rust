@@ -65,6 +65,8 @@ pub use world_settings::AWorldSettings;
 pub mod directional_light;
 #[path = "EngineTypes.rs"]
 pub mod engine_types;
+#[path = "../../Public/Rendering/ExponentialHeightFogData.rs"]
+pub mod exponential_height_fog_data;
 #[path = "../../Private/Components/ExponentialHeightFogComponent.rs"]
 pub mod height_fog;
 #[path = "../../Private/Components/LightComponent.rs"]

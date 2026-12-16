@@ -1,0 +1,18 @@
+// Apply lens falloff before sampling the packed display transform at texel centers.
+float3 FilmicDisplay(uint table,float3 color,float2 pixel)
+{
+    float3 lens=Scene[table+32].xyz;
+    float2 axis=(pixel-lens.xy)*lens.z;
+    float falloff=rcp(1+dot(axis,axis));
+    float3 linearColor=color*(falloff*falloff)*Scene[table+33].x;
+#if UE_EXTERNAL_GAMMA
+    float3 deviceColor=ColorLookupTable(linearColor);
+    float2 uv=(pixel-ViewMin)/float2((ViewExtent+7u)&~7u);
+    float noise=GrainFromUV(float4(0,0,uv+PreviousForward.xy))*2-1;
+    float triangular=sign(noise)*(1-sqrt(saturate(1-abs(noise))));
+    return deviceColor+triangular*PreviousForward.z;
+#else
+    float3 address=saturate(log2(linearColor+PreviousUp.x)*PreviousUp.y+PreviousUp.z);
+    return ColorGradingLUT.SampleLevel(RadianceCacheSampler,address,0).rgb*PreviousUp.w;
+#endif
+}

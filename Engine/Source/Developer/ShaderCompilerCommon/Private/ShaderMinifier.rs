@@ -1335,6 +1335,258 @@ pub fn lumen_screen_tracing(screen: &[u8], ssrt: &[u8]) -> Result<Vec<u8>, Strin
     Ok(source.into_bytes())
 }
 
+/// Retain the native compute loop while routing the grid through structured D3D12 views.
+fn fog_integration_kernel(volume: &str) -> Result<String, String> {
+    let mut source = compute_kernel(volume, "FinalIntegrationCS")
+        .map_err(|e| format!("Read volume integration loop: {e}"))?;
+    for (operand, binding) in [
+        (
+            "void FinalIntegrationCS(uint3 GroupId,uint3 DispatchThreadId,uint3 GroupThreadId)",
+            "void IntegrateHeightFogColumn(uint3 DispatchThreadId)",
+        ),
+        ("VolumetricFog.ViewGridSizeInt.z", "int(FogGrid().size.z)"),
+        (
+            "LightScattering[LayerCoordinate]",
+            "LoadFog(FogAddress(LayerCoordinate,FogGrid().size))",
+        ),
+        ("VolumetricFogNearFadeInDistanceInv", "FogGrid().nearFade"),
+        (
+            "RWIntegratedLightScattering[LayerCoordinate] = float4(AccumulatedLighting, AccumulatedTransmittance);",
+            "SceneOutput[FogAddress(LayerCoordinate,FogGrid().size)] = PackFog(float4(AccumulatedLighting,AccumulatedTransmittance));",
+        ),
+    ] {
+        bind_shader_operand(&mut source, operand, binding)
+            .map_err(|e| format!("Bind volume integration operand {operand}: {e}"))?;
+    }
+    Ok(source)
+}
+
+/// Specialize the native cubic filter at shader compile time for each quality level.
+fn fog_filter_kernel(fog: &[u8]) -> Result<String, String> {
+    let definitions =
+        FShaderDefinitions::parse(fog).map_err(|e| format!("Index fog filter: {e}"))?;
+    let function = definitions
+        .conditional("SampleVolumetricFogFiltered", &["float3"])
+        .map_err(|e| format!("Read volumetric filter permutations: {e}"))?;
+    let mut source = std::str::from_utf8(function)
+        .map_err(|e| format!("Decode volumetric filter: {e}"))?
+        .to_owned();
+    for (operand, binding) in [
+        ("View.VolumetricFogGridSize", "float3(FogGrid().size)"),
+        ("View.VolumetricFogUVMax", "FogGrid().uvMax"),
+    ] {
+        bind_shader_operand(&mut source, operand, binding)
+            .map_err(|e| format!("Bind volume filter operand {operand}: {e}"))?;
+    }
+    let inverse = "View.VolumetricFogInvGridSize";
+    if source.matches(inverse).count() != 2 {
+        return Err("Expected two cubic volume sample positions".into());
+    }
+    source = source.replace(inverse, "rcp(float3(FogGrid().size))");
+    let mut permutations = String::new();
+    for quality in 0..=2 {
+        permutations.push_str(&format!(
+            "#define PERMUTATION_VOLUMETRIC_FOG_FILTERING_QUALITY {quality}\n"
+        ));
+        permutations.push_str(&source.replace(
+            "SampleVolumetricFogFiltered",
+            &format!("FogFilterQuality{quality}"),
+        ));
+        permutations.push_str("\n#undef PERMUTATION_VOLUMETRIC_FOG_FILTERING_QUALITY\n");
+    }
+    Ok(permutations)
+}
+
+/// Reconstruct the froxel center with the mounted grid transform and reversed device depth.
+fn fog_cell_position(froxel: &[u8]) -> Result<String, String> {
+    let definitions = FShaderDefinitions::parse(froxel)
+        .map_err(|e| format!("Index froxel coordinate transform: {e}"))?;
+    let body = definitions
+        .definition(
+            "ComputeFroxelGridCellTranslatedWorldPosition",
+            Some(&["uint2", "float3", "float4x4", "uint3", "float3", "float"]),
+        )
+        .map_err(|e| format!("Find translated cell transform: {e}"))?;
+    let mut source = std::str::from_utf8(body)
+        .map_err(|e| format!("Decode froxel transform: {e}"))?
+        .to_owned();
+    for (operand, binding) in [
+        (
+            "ComputeDepthFromZSlice(GridZParams,max(GridCoordinate.z+CellOffset.z,0.0f))",
+            "FogDepthFromSlice(GridZParams,max(GridCoordinate.z+CellOffset.z,0.0f))",
+        ),
+        ("ConvertToDeviceZ(SceneDepth)", "NearClip/SceneDepth"),
+    ] {
+        bind_shader_operand(&mut source, operand, binding)
+            .map_err(|e| format!("Bind cell transform {operand}: {e}"))?;
+    }
+    Ok(source)
+}
+
+/// Assemble the mounted volumetric integration and interpolation library.
+pub fn volumetric_fog(
+    volume: &[u8],
+    fog: &[u8],
+    froxel: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let source = std::str::from_utf8(volume).map_err(|e| format!("Decode volume kernels: {e}"))?;
+    let coordinate = fog_cell_position(froxel).map_err(|e| format!("Build froxel grid: {e}"))?;
+    let mut kernels =
+        fog_integration_kernel(source).map_err(|e| format!("Build integration pass: {e}"))?;
+    kernels.push_str("\n#undef ENERGY_CONSERVING_INTEGRATION\n");
+    kernels.push_str(&fog_filter_kernel(fog).map_err(|e| format!("Build fog filters: {e}"))?);
+    Ok((coordinate.into_bytes(), kernels.into_bytes()))
+}
+
+/// Locate an overload whose trailing arguments use vector default expressions.
+fn height_fog_integrator<'a>(definitions: &FShaderDefinitions<'a>) -> Result<&'a str, String> {
+    let entries = definitions
+        .words
+        .windows(3)
+        .enumerate()
+        .filter(|(_, head)| head == &["half4", "GetExponentialHeightFog", "("]);
+    let mut selected = None;
+    for (index, _) in entries {
+        let args = &definitions.words[index + 3..];
+        let Some(end) = args.iter().position(|w| *w == "{") else {
+            continue;
+        };
+        if !args[..end].contains(&"bOverrideOrigin") {
+            continue;
+        }
+        let mut level = 0usize;
+        let mut finish = None;
+        for (i, word) in args.iter().enumerate().skip(end) {
+            match *word {
+                "{" => level += 1,
+                "}" => {
+                    level = level.checked_sub(1).ok_or("Unbalanced height fog block")?;
+                    if level == 0 {
+                        finish = Some(definitions.spans[index + 3 + i].end);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let start = definitions.spans[index].start;
+        let stop = finish.ok_or("Incomplete height fog integrator")?;
+        let body = std::str::from_utf8(&definitions.bytes[start..stop])
+            .map_err(|e| format!("Decode native height integrator: {e}"))?;
+        if selected.replace(body).is_some() {
+            return Err("Ambiguous height fog override".into());
+        }
+    }
+    selected.ok_or_else(|| "Missing ray origin override in height fog".into())
+}
+
+/// Specialize the mounted integration code to a view with analytic inscattering.
+fn bind_height_fog_view(definitions: &FShaderDefinitions<'_>) -> Result<String, String> {
+    let mut source = height_fog_integrator(definitions)
+        .map_err(|e| format!("Read height fog kernel: {e}"))?
+        .to_owned();
+    for (expression, replacement) in [
+        ("ViewState InView", "FHeightFogView InView"),
+        (
+            "DFHackToFloat(InView.WorldCameraOrigin)",
+            "InView.WorldCameraOrigin",
+        ),
+        ("GetFogStructData(EyeIndex)", "ReadHeightFog(EyeIndex)"),
+        (
+            "ComputeInscatteringColor(CameraToReceiver, CameraToReceiverLength, FogData, EyeIndex)",
+            "FogData.ExponentialFogColorParameter.xyz",
+        ),
+    ] {
+        bind_shader_operand(&mut source, expression, replacement)
+            .map_err(|e| format!("Bind height fog operand {expression}: {e}"))?;
+    }
+    Ok(source)
+}
+
+/// Bind the traced-ray origin and pre-exposure explicitly across both Lumen helpers.
+fn bind_traced_height_fog(bytes: &[u8]) -> Result<String, String> {
+    let functions =
+        FShaderDefinitions::parse(bytes).map_err(|e| format!("Index Lumen fog: {e}"))?;
+    let mut source = String::new();
+    for (name, parameters) in [
+        ("GetFogOnRay", &["float3", "float3", "float", "bool"][..]),
+        (
+            "GetFogOnLuminance",
+            &["float3", "float3", "float3", "float", "bool"][..],
+        ),
+    ] {
+        let body = functions
+            .definition(name, Some(parameters))
+            .map_err(|e| format!("Find {name}: {e}"))?;
+        source.push_str(std::str::from_utf8(body).map_err(|e| format!("Decode {name}: {e}"))?);
+        source.push('\n');
+    }
+    for (from, to) in [
+        ("float4 GetFogOnRay(", "float4 GetFogOnRay(uint FogAddress,"),
+        (
+            "float3 GetFogOnLuminance(",
+            "float3 GetFogOnLuminance(uint FogAddress, float PreExposure,",
+        ),
+        (
+            "GetFogOnRay(RayOrigin, RayDir, HitPosDistance, bIsHit)",
+            "GetFogOnRay(FogAddress,RayOrigin,RayDir,HitPosDistance,bIsHit)",
+        ),
+        (
+            "ExcludeDistance, 0, GetPrimaryView()",
+            "ExcludeDistance,FogAddress,ReadHeightFogView(FogAddress)",
+        ),
+        ("View.PreExposure", "PreExposure"),
+    ] {
+        bind_shader_operand(&mut source, from, to)
+            .map_err(|e| format!("Bind traced fog {from}: {e}"))?;
+    }
+    Ok(source)
+}
+
+/// Link only the fog distributions, helper math and traced-ray entry points used by the scene.
+pub fn height_fog_common(fog: &[u8], tracing: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let defs =
+        FShaderDefinitions::parse(fog).map_err(|e| format!("Index height fog definitions: {e}"))?;
+    let mut declarations = defs
+        .structure("FogStructData")
+        .map_err(|e| format!("Find fog uniform fields: {e}"))?
+        .to_vec();
+    let constant = defs
+        .words
+        .windows(5)
+        .position(|w| w == ["static", "const", "float", "FLT_EPSILON2", "="])
+        .ok_or("Missing height fog series threshold")?;
+    let end = defs.words[constant..]
+        .iter()
+        .position(|word| *word == ";")
+        .ok_or("Unterminated height fog series threshold")?;
+    declarations.push(b'\n');
+    declarations
+        .extend_from_slice(&fog[defs.spans[constant].start..defs.spans[constant + end].end]);
+    declarations.push(b'\n');
+    for (function, parameters) in [
+        (
+            "CalculateLineIntegralShared",
+            &["float", "float", "float"][..],
+        ),
+        (
+            "PreComputeFogOriginFactor",
+            &["float", "float", "float", "float"][..],
+        ),
+    ] {
+        declarations.extend_from_slice(
+            defs.definition(function, Some(parameters))
+                .map_err(|e| format!("Link {function}: {e}"))?,
+        );
+        declarations.push(b'\n');
+    }
+    let mut kernel = bind_height_fog_view(&defs).map_err(|e| format!("Build fog view: {e}"))?;
+    kernel.push('\n');
+    kernel
+        .push_str(&bind_traced_height_fog(tracing).map_err(|e| format!("Build traced fog: {e}"))?);
+    Ok((declarations, kernel.into_bytes()))
+}
+
 /// Require a unique token sequence before rebinding a mounted shader operand.
 fn bind_shader_operand(kernel: &mut String, expression: &str, access: &str) -> Result<(), String> {
     let spans = tokens(kernel).map_err(|e| format!("Index shader accesses: {e}"))?;
@@ -2522,4 +2774,115 @@ float3 CardFiniteColor(float3 c)
             .as_bytes(),
     );
     Ok(())
+}
+
+/// Link the mounted Filmic transform, three-way grading and sRGB output functions.
+pub fn filmic_lut(
+    aces: &[u8],
+    curve: &[u8],
+    common: &[u8],
+    combine: &[u8],
+    tonemap: &[u8],
+) -> Result<Vec<u8>, String> {
+    let matrices = std::str::from_utf8(aces).map_err(|e| format!("Decode ACES primaries: {e}"))?;
+    let mut out = Vec::new();
+    group(
+        &mut out,
+        matrices,
+        "static const float3x3 AP0_2_XYZ_MAT =",
+        "static const float3x3 XYZ_2_Rec2020_MAT =",
+    )
+    .map_err(|e| format!("Find ACES color matrices: {e}"))?;
+    group(
+        &mut out,
+        matrices,
+        "static const float3x3 D65_2_D60_CAT =",
+        "static const float3x3 CAM16_2_XYZ_MAT =",
+    )
+    .map_err(|e| format!("Read chromatic adaptation: {e}"))?;
+    let functions =
+        FShaderDefinitions::parse(aces).map_err(|e| format!("Index ACES color functions: {e}"))?;
+    functions
+        .append(
+            &mut out,
+            &[
+                ("rgb_2_saturation", &["float3"]),
+                ("rgb_2_hue", &["float3"]),
+                ("center_hue", &["float", "float"]),
+                ("glow_fwd", &["float", "float", "float"]),
+                ("sigmoid_shaper", &["float"]),
+            ],
+        )
+        .map_err(|e| format!("Link ACES glow and red modifier: {e}"))?;
+    out.push(b'\n');
+    out.extend_from_slice(
+        functions
+            .definition("rgb_2_yc", None)
+            .map_err(|e| format!("Load ACES brightness: {e}"))?,
+    );
+    let correction =
+        FShaderDefinitions::parse(combine).map_err(|e| format!("Index grading operators: {e}"))?;
+    out.push(b'\n');
+    out.extend_from_slice(
+        correction
+            .definition("ColorCorrect", None)
+            .map_err(|e| format!("Find grading operator: {e}"))?,
+    );
+    out.push(b'\n');
+    let apply = correction
+        .definition("ColorCorrectAll", None)
+        .map_err(|e| format!("Select grading ranges: {e}"))?;
+    let start = apply
+        .iter()
+        .position(|&v| v == b'{')
+        .ok_or("Missing color correction body")?
+        + 1;
+    out.extend_from_slice(&apply[..start]);
+    for (range, suffix) in ["", "Shadows", "Midtones", "Highlights"].iter().enumerate() {
+        for (index, op) in ["Saturation", "Contrast", "Gamma", "Gain", "Offset"]
+            .iter()
+            .enumerate()
+        {
+            let row = range * 5 + index;
+            out.extend_from_slice(
+                format!("\nfloat4 Color{op}{suffix}=ReadCorrectionRow({row});").as_bytes(),
+            );
+        }
+    }
+    for (channel, limit) in ["ShadowsMax", "HighlightsMin", "HighlightsMax"]
+        .iter()
+        .enumerate()
+    {
+        out.extend_from_slice(
+            format!("\nfloat ColorCorrection{limit}=ReadCorrectionRow(20)[{channel}];").as_bytes(),
+        );
+    }
+    out.extend_from_slice(&apply[start..]);
+    out.extend_from_slice(b"\nstatic const FGradingSpace WorkingColorSpace={mul(XYZ_2_sRGB_MAT,mul(D60_2_D65_CAT,AP1_2_XYZ_MAT))};\n");
+    for (file, name, arg) in [
+        (curve, "FilmToneMap", "half3"),
+        (common, "ColorCorrection", "half3"),
+        (combine, "ComputeFilmColorNoGamma", "float3"),
+        (tonemap, "ColorLookupTable", "half3"),
+        (tonemap, "GrainFromUV", "float4"),
+    ] {
+        let defs = FShaderDefinitions::parse(file)
+            .map_err(|e| format!("Index Filmic operator {name}: {e}"))?;
+        let body = defs
+            .conditional(name, &[arg])
+            .map_err(|e| format!("Extract {name}: {e}"))?;
+        out.push(b'\n');
+        out.extend_from_slice(body);
+    }
+    let source = std::str::from_utf8(combine).map_err(|e| format!("Decode LUT transform: {e}"))?;
+    out.extend_from_slice(b"\nfloat3 ExpandLutGamut(float3 ColorAP1,float3x3 AP1_2_sRGB){\n");
+    group(
+        &mut out,
+        source,
+        "float  LumaAP1 =",
+        "ColorAP1 = ColorCorrectAll",
+    )
+    .map_err(|e| format!("Select gamut expansion: {e}"))?;
+    out.extend_from_slice(b"return ColorAP1;\n}\n");
+    Ok(out)
 }

@@ -110,7 +110,7 @@ float3 CaptureSkyRadiance(uint header,float3 direction,float2 pixel)
 #else
     float3 radiance=AtmosphereView(header+1,rows,direction,false);
 #endif
-    if(environment>9)radiance=DistantHeightFog(radiance,fog,direction.z);
+    if(environment>9)radiance=DistantHeightFog(radiance,fog,direction);
     return radiance;
 }
 

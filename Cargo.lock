@@ -860,6 +860,7 @@ dependencies = [
 name = "rhi"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "render-core",
 ]
 

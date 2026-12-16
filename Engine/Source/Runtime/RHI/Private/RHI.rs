@@ -611,8 +611,47 @@ pub struct FRHIView {
     pub scene_offset: usize,
 }
 
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+pub struct FRHIColorCorrectionParameters {
+    pub operators: [[f32; 4]; 20],
+    pub thresholds: [f32; 4],
+}
+
+#[repr(C, align(16))]
+#[derive(
+    Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable, render_core::FShaderParameters,
+)]
+pub struct FRHIColorGradingParameters {
+    pub curve: [f32; 4],
+    pub white_clip: f32,
+    pub blue_correction: f32,
+    pub expand_gamut: f32,
+    pub tone_curve_amount: f32,
+    pub shaper: [f32; 3],
+    pub lut_max: f32,
+}
+
+impl FRHIColorGradingParameters {
+    pub const LUT_SIZE: u32 = 32;
+
+    /// Describe the single-mip packed Filmic volume shared by the compute and display passes.
+    pub fn descriptor() -> render_core::render_graph_resources::FRDGTextureDesc {
+        render_core::render_graph_resources::FRDGTextureDesc {
+            extent: [Self::LUT_SIZE; 3],
+            array_size: 1,
+            mip_count: 1,
+            format: "PF_A2B10G10R10",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
+    pub color_grading: FRHIColorGradingParameters,
+    pub color_correction: FRHIColorCorrectionParameters,
     pub compensation_curve: Option<FRHIExposureCompensationCurve>,
     pub compensation_settings: f32,
     pub bloom: FRHIBloomParameters,
@@ -648,6 +687,14 @@ pub struct FRHIFogParameters {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIVolumetricFog {
+    pub temporal_reprojection: bool,
+    pub jitter: bool,
+    pub history_weight: f32,
+    pub history_miss_supersample_count: u32,
+    pub upsample_jitter: f32,
+    pub start_distance: f32,
+    pub uv_max: [f32; 2],
+    pub filtering_quality: u32,
     pub grid: [u32; 3],
     pub z_params: [f32; 3],
     pub pixel_size: u32,

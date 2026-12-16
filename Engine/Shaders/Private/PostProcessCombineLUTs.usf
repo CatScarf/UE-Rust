@@ -1,0 +1,74 @@
+Texture3D<float4> ColorGradingLUT : register(t45);
+RWTexture3D<unorm float4> GradingOutput : register(u21);
+
+#if UE_EXTERNAL_GAMMA
+#define FilmSlope PreviousEye.x
+#define FilmToe PreviousEye.y
+#define FilmShoulder PreviousEye.z
+#define FilmBlackClip PreviousEye.w
+#define FilmWhiteClip PreviousRight.x
+#define BlueCorrection PreviousRight.y
+#define ExpandGamut PreviousRight.z
+#define ToneCurveAmount PreviousRight.w
+#define LUTShaperParams PreviousUp.xyz
+#define LUTMax PreviousUp.w
+#define ColorGradingLUTSampler RadianceCacheSampler
+#define Texture3DSample(T,S,U) T.SampleLevel(S,U,0)
+#define OUTPUT_DEVICE_SRGB 1
+#define BLENDCOUNT 1
+#define OverlayColor float4(0,0,0,0)
+#define ColorScale float3(1,1,1)
+#define MappingPolynomial float3(0,1,0)
+
+struct FGradingSpace
+{
+    float3x3 FromAP1;
+};
+// Reuse the scene read slot after the last histogram and bloom reads.
+float4 ReadCorrectionRow(uint row)
+{
+    return asfloat(uint4(ReflectionSceneColor[2*row],ReflectionSceneColor[2*row+1]));
+}
+#include "/Engine/Generated/PostProcessCombineLUTs.usf"
+#undef FilmSlope
+#undef FilmToe
+#undef FilmShoulder
+#undef FilmBlackClip
+#undef FilmWhiteClip
+#undef BlueCorrection
+#undef ExpandGamut
+#undef ToneCurveAmount
+#undef LUTShaperParams
+#undef LUTMax
+#undef ColorGradingLUTSampler
+#undef Texture3DSample
+#undef OUTPUT_DEVICE_SRGB
+#undef BLENDCOUNT
+#undef OverlayColor
+#undef ColorScale
+#undef MappingPolynomial
+#endif
+
+// Bake the neutral sRGB output transform at lattice endpoints in logarithmic space.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(4,4,4)]
+void CombineLUTsCS(uint3 id : SV_DispatchThreadID)
+{
+    float side=PreviousForward.w;
+    if(any(id>=uint(side))) return;
+    float3 encoded=float3(id)/(side-1);
+#if UE_EXTERNAL_GAMMA
+    float3 sceneLinear=LogToLin(encoded)-LogToLin(0);
+    float3x3 toAP1=mul(XYZ_2_AP1_MAT,mul(D65_2_D60_CAT,sRGB_2_XYZ_MAT));
+    float3 ap1=mul(toAP1,sceneLinear);
+    if(any(ap1!=0))
+        ap1=ExpandLutGamut(ap1,mul(XYZ_2_sRGB_MAT,mul(D60_2_D65_CAT,AP1_2_XYZ_MAT)));
+    float3 output=LinearToSrgb(ComputeFilmColorNoGamma(ColorCorrectAll(ap1)));
+#else
+    uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
+    uint table=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
+    float3 sceneLinear=PreviousUp.x*(exp2(encoded*14)-1);
+    float3 output=FilmDisplay(table,sceneLinear/max(Scene[table+33].x,1e-8),Scene[table+32].xy);
+#endif
+    GradingOutput[id]=float4(output/PreviousUp.w,1);
+}

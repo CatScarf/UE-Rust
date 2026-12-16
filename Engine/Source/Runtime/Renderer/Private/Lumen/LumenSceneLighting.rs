@@ -304,7 +304,7 @@ impl FLumenSceneLighting {
                 } else {
                     FCardPageBounds::new(card, page).update_speed(card, views, renderer.settings)
                 };
-            let priorities = history.priorities(renderer.frame, speed);
+            let priorities = history.priorities(renderer.lighting_frame_index(), speed);
             for (context, bucket) in self.contexts.iter_mut().zip(priorities) {
                 context.histogram[bucket] += tiles;
             }
@@ -367,7 +367,7 @@ impl FLumenSceneLighting {
                 if context.allocate(id as u32, bucket, tiles)
                     && !renderer.settings.update_frame_frozen()
                 {
-                    history.last[channel] = renderer.frame;
+                    history.last[channel] = renderer.lighting_frame_index();
                     history.temporal[channel] = history.temporal[channel].wrapping_add(1);
                 }
             }

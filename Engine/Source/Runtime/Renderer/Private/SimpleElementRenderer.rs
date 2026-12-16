@@ -112,13 +112,22 @@ impl FBatchedElements<'_> {
         if !view.depth_test_sprites() {
             return vertices;
         }
-        let mut append = |color: u32, face: [[f32; 3]; 3]| {
+        let axes = view.view_axes();
+        let project = |v: [f32; 3]| {
+            axes.map(|axis| axis[0] as f32 * v[0] + axis[1] as f32 * v[1] + axis[2] as f32 * v[2])
+        };
+        let mut append = |color: u32, face: [ue_engine::arrow::FArrowVertex; 3]| {
             let [b, g, r, _] = color.to_le_bytes();
-            vertices.extend(face.map(|p| rhi::FSimpleElementVertex {
-                position: std::array::from_fn(|k| p[k] - origin[k]),
-                color: [255; 4],
-                uv: [0.5; 2],
-                id: [r, g, b, 255],
+            vertices.extend(face.map(|v| {
+                let [nx, ny, nz] =
+                    project(v.normal).map(|n| ((n.clamp(-1., 1.) * 127.).round() as i8) as u8);
+                let [x, y, _] = project(std::array::from_fn(|k| v.position[k] - view.origin[k]));
+                rhi::FSimpleElementVertex {
+                    position: std::array::from_fn(|k| v.position[k] - origin[k]),
+                    color: [nx, ny, nz, 255],
+                    uv: if view.parallel { [0.; 2] } else { [x, y] },
+                    id: [r, g, b, 255],
+                }
             }));
         };
         for (owner, actor) in partition.actors.iter().enumerate() {
@@ -143,11 +152,11 @@ impl FBatchedElements<'_> {
             if let Some(arrows) = authored {
                 if let Some(&transform) = partition.transforms.get(owner) {
                     for arrow in arrows {
-                        arrow.triangles(transform, view, |points| append(arrow.color, points));
+                        arrow.mesh(transform, view, |points| append(arrow.color, points));
                     }
                 }
             } else if let Some(arrow) = UArrowComponent::for_actor(world, owner) {
-                arrow.triangles(view, |points| append(arrow.color, points));
+                arrow.mesh(view, |points| append(arrow.color, points));
             }
         }
         vertices

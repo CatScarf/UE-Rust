@@ -101,8 +101,18 @@ impl FArrowSceneProxy {
         });
     }
 
-    /// Emit the same world geometry for hardware rasterization and fallback projection.
-    pub fn triangles(&self, actor: FTransform, view: &FSceneView, emit: impl FnMut([[f32; 3]; 3])) {
+    /// Project the position stream without carrying editor material attributes.
+    pub fn triangles(
+        &self,
+        actor: FTransform,
+        view: &FSceneView,
+        mut emit: impl FnMut([[f32; 3]; 3]),
+    ) {
+        self.mesh(actor, view, |face| emit(face.map(|v| v.position)));
+    }
+
+    /// Build the smooth vertex normals needed by the editor material.
+    pub fn mesh(&self, actor: FTransform, view: &FSceneView, emit: impl FnMut([FArrowVertex; 3])) {
         let component = UArrowComponent {
             transform: actor.child(self.relative, [false; 3]),
             size: self.size,
@@ -188,8 +198,13 @@ impl UArrowComponent {
         });
     }
 
-    /// Submit an editor component in world space before projection and depth clipping.
-    pub fn triangles(&self, view: &FSceneView, emit: impl FnMut([[f32; 3]; 3])) {
+    /// Submit editor geometry to position-only consumers.
+    pub fn triangles(&self, view: &FSceneView, mut emit: impl FnMut([[f32; 3]; 3])) {
+        self.mesh(view, |face| emit(face.map(|v| v.position)));
+    }
+
+    /// Apply the actor's screen-size limit before generating vertex attributes.
+    pub fn mesh(&self, view: &FSceneView, emit: impl FnMut([FArrowVertex; 3])) {
         self.triangles_scaled(self.view_scale(view), emit);
     }
 
@@ -204,38 +219,94 @@ impl UArrowComponent {
         }
     }
 
-    /// Build the local shaft and cone using a common scale at the component origin.
-    fn triangles_scaled(&self, factor: f64, mut emit: impl FnMut([[f32; 3]; 3])) {
+    /// Transform arrow vertices with the same uniform editor scale as the scene proxy.
+    fn triangles_scaled(&self, factor: f64, mut emit: impl FnMut([FArrowVertex; 3])) {
         let scale = self.size * factor;
-        let project = |x: f64, y: f64, z: f64| {
-            let p = self.transform.position([x * scale, y * scale, z * scale]);
-            p.map(|v| v as f32)
+        let vertex = |p: [f64; 3], n: [f64; 3]| {
+            let n = std::array::from_fn(|k| n[k] * self.transform.scale[k].signum());
+            FArrowVertex {
+                position: self
+                    .transform
+                    .position(p.map(|v| v * scale))
+                    .map(|v| v as f32),
+                normal: self.transform.rotation.rotate(n).map(|v| v as f32),
+            }
         };
-        let ring = |i: usize, count: usize, x, radius: f64| {
-            let (s, c) = (std::f64::consts::TAU * (i % count) as f64 / count as f64).sin_cos();
-            project(x, radius * c, radius * s)
-        };
-        let mut face = |a, b, c| emit([a, b, c]);
         let head = Self::SCALE * 0.2;
-        let radius = Self::SCALE * 0.03;
-        let end = self.length - head * 0.5;
-        let base = project(0., 0., 0.);
-        let cap = project(end, 0., 0.);
-        for i in 0..16 {
-            let a = ring(i, 16, 0., radius);
-            let b = ring(i + 1, 16, 0., radius);
-            let c = ring(i, 16, end, radius);
-            let d = ring(i + 1, 16, end, radius);
-            face(a, b, c);
-            face(c, b, d);
-            face(base, b, a);
-            face(cap, c, d);
-        }
-        let (s, c) = 20_f64.to_radians().sin_cos();
-        let rim = |i| ring(i, 32, self.length - head * c, head * s);
-        let tip = project(self.length, 0., 0.);
+        let tip = vertex([self.length, 0., 0.], [-1., 0., 0.]);
+        let rim: [_; 32] = std::array::from_fn(|i| Self::cone_point(i, self.length, head));
+        let faces: [_; 32] = std::array::from_fn(|i| {
+            let a = rim[(i + 1) % 32];
+            let b = rim[i];
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        });
+        let edge: [_; 32] = std::array::from_fn(|i| {
+            let n: [f64; 3] = std::array::from_fn(|k| faces[(i + 31) % 32][k] + faces[i][k]);
+            let length = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+            vertex(
+                rim[i],
+                if length > 0. {
+                    n.map(|x| x / length)
+                } else {
+                    [0.; 3]
+                },
+            )
+        });
         for i in 0..32 {
-            face(tip, rim(i), rim(i + 1));
+            emit([tip, edge[(i + 1) % 32], edge[i]]);
+        }
+        Self::shaft(self.length - 0.5 * head, vertex, emit);
+    }
+
+    /// Evaluate the circular section of the negative-scale cone in local space.
+    fn cone_point(i: usize, end: f64, head: f64) -> [f64; 3] {
+        let azimuth = std::f32::consts::TAU * (i as f32 / 32.);
+        let half = 10_f32.to_radians().sin();
+        let (s, c) = (azimuth.sin() * half).atan2(azimuth.cos() * half).sin_cos();
+        let square = half * half;
+        let r2 = square * square / (square * (s * s) + square * (c * c));
+        let width = 2. * (1. - r2).sqrt() * r2.sqrt();
+        [
+            end - head * f64::from(1. - 2. * r2),
+            -head * f64::from(width * c),
+            -head * f64::from(width * s),
+        ]
+    }
+
+    /// Share radial normals across the cylinder walls and both end fans.
+    fn shaft(
+        end: f64,
+        vertex: impl Fn([f64; 3], [f64; 3]) -> FArrowVertex,
+        mut emit: impl FnMut([FArrowVertex; 3]),
+    ) {
+        let radius = Self::SCALE * 0.03;
+        let ring = |x: f64| -> [FArrowVertex; 16] {
+            std::array::from_fn(|i| {
+                let (s, c) = (std::f64::consts::TAU * ((i + 1) as f64 / 16.)).sin_cos();
+                vertex([x, radius * s, radius * c], [0., s, c])
+            })
+        };
+        let a = ring(0.);
+        let b = ring(end);
+        for i in 1..16 {
+            let j = (i + 1) % 16;
+            emit([a[0], a[i], a[j]]);
+            emit([b[j], b[i], b[0]]);
+        }
+        for i in 0..16 {
+            let j = (i + 1) % 16;
+            emit([a[i], b[i], a[j]]);
+            emit([b[i], b[j], a[j]]);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct FArrowVertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
 }

@@ -219,7 +219,18 @@ fn camera_proxies(world: &UWorld) -> Result<(), String> {
         .ok_or("Missing startup arrow")?;
     let mut faces = 0;
     for arrow in arrows {
-        arrow.project(partition.transforms[camera.owner], &view, |_| faces += 1);
+        let transform = partition.transforms[camera.owner];
+        let mut valid = true;
+        arrow.mesh(transform, &view, |face| {
+            valid &= face.iter().all(|v| {
+                let length_squared = v.normal.iter().map(|n| n * n).sum::<f32>();
+                v.position.iter().all(|p| p.is_finite()) && (length_squared - 1.).abs() < 1e-5
+            });
+        });
+        if !valid {
+            return Err("Invalid editor arrow tangent basis".into());
+        }
+        arrow.project(transform, &view, |_| faces += 1);
     }
     let (center, _) = camera.mesh.render_bounds();
     let point = view

@@ -465,9 +465,21 @@ impl FLumenCardRenderer {
             .map(|(_, mip)| mip)
     }
 
-    /// Prefer mirror-visible pages only when the cache contains resident sparse detail.
+    /// Lighting advances the capture clock once before stamping page updates and ray feedback.
+    pub fn lighting_frame_index(&self) -> u32 {
+        if self.settings.update_frame_frozen() {
+            self.frame
+        } else {
+            self.frame.wrapping_add(1).max(1)
+        }
+    }
+
+    /// Prefer mirror-visible pages within the lighting shader's feedback window.
     pub(super) fn prioritize_high_resolution(&self, page: usize) -> bool {
-        !self.high_mips.is_empty() && self.feedback.recently_used(page, self.frame)
+        !self.high_mips.is_empty()
+            && self
+                .feedback
+                .recently_used(page, self.lighting_frame_index())
     }
 
     /// Receive feedback only from the capture state that produced these virtual addresses.
@@ -811,9 +823,7 @@ impl FLumenCardRenderer {
         self.page_owners.consolidate();
         self.dirty_pages.clear();
         self.initial_capture = false;
-        if !self.settings.update_frame_frozen() {
-            self.frame = self.frame.wrapping_add(1).max(1);
-        }
+        self.frame = self.lighting_frame_index();
         self.pages.clear();
         self.capture_texels = 0;
     }
@@ -825,6 +835,7 @@ impl FLumenCardRenderer {
         origins: &[[f64; 3]],
         task: &FLumenSurfaceCacheUpdateMeshCardsTask,
     ) -> Result<(), String> {
+        self.begin_update();
         self.settings = task.settings;
         self.request_budget = task.settings.captures_per_frame as usize;
         self.captures_per_frame = task.captures_per_frame();
@@ -838,7 +849,6 @@ impl FLumenCardRenderer {
         .map(|n| n * PHYSICAL_PAGE_SIZE);
         self.origins.clear();
         self.origins.extend_from_slice(origins);
-        self.begin_update();
         if self.tile_capture_limit == 0 {
             return Ok(());
         }

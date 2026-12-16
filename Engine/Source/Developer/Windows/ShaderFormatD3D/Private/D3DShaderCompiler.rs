@@ -84,7 +84,7 @@ pub fn material_shader(root: &Path, code: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Compile global shader permutations with embedded D3D12 root signatures.
-pub fn compile(root: &Path) -> Result<(), String> {
+pub fn compile(root: &Path, editor_material: Option<&str>) -> Result<(), String> {
     let (dxc, compiler_key) =
         compiler_inputs().map_err(|e| format!("Global compiler inputs: {e}"))?;
     let external = FGlobalShader::external_root();
@@ -97,6 +97,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
             FGlobalShader::copy_texture_2d(),
             FGlobalShader::simple_element_vertex(),
             FGlobalShader::simple_element_hit_proxy(),
+            FGlobalShader::editor_arrow(),
             FGlobalShader::simple_element_color_mask(),
             FGlobalShader::simple_element_masked(),
             FGlobalShader::particle_depth_fade(),
@@ -110,7 +111,7 @@ pub fn compile(root: &Path) -> Result<(), String> {
         .chain(FGlobalShader::lumen_card_compression())
         .chain(FGlobalShader::clear_compressed_atlas())
         {
-            native::compile(root, mount, &dxc, &compiler_key, &shader)
+            native::compile(root, mount, &dxc, &compiler_key, &shader, editor_material)
                 .map_err(|e| format!("External UE shader {} failed: {e}", shader.entry))?;
         }
     }

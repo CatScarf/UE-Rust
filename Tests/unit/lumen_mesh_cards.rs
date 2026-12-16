@@ -86,6 +86,7 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
     let meshes = std::slice::from_ref(mesh);
     let mut cache = FLumenCardRenderer::capture_with_task(meshes, &[origin], &task, 1.)
         .map_err(|e| format!("Create reduced surface cache: {e}"))?;
+    assert_eq!(cache.lighting_frame_index(), 2);
     assert_eq!(cache.atlas_size, [2048; 2]);
     assert_eq!(cache.capture_size, [256; 2]);
     assert_eq!(cache.pages.len(), 1);
@@ -97,6 +98,8 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
         .advance(meshes)
         .map_err(|e| format!("Check disabled refresh: {e}"))?;
     assert!(cache.pages.is_empty());
+    let lighting_frame = cache.lighting_frame_index();
+    assert_eq!(lighting_frame, 4);
     let mut frozen = task;
     frozen.settings.freeze = true;
     assert_eq!(frozen.tile_capture_limit(), 0);
@@ -104,6 +107,7 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
     cache
         .advance_view(meshes, &[origin], &frozen)
         .map_err(|e| format!("Freeze surface residency: {e}"))?;
+    assert_eq!(cache.lighting_frame_index(), lighting_frame);
     assert_eq!(cache.resident_pages(), retained);
     assert!(cache.pages.is_empty());
     frozen.settings.freeze = false;
@@ -113,6 +117,7 @@ r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
     cache
         .advance_view(meshes, &[origin], &frozen)
         .map_err(|e| format!("Resume capture with fixed clock: {e}"))?;
+    assert_eq!(cache.lighting_frame_index(), lighting_frame);
     assert_eq!(cache.resident_pages(), retained);
     use rhi::ESurfaceCacheCompression;
     let mode = ESurfaceCacheCompression::from_setting(quality.surface_cache.compress);

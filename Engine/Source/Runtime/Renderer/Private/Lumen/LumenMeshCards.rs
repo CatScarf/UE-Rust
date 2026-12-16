@@ -890,7 +890,7 @@ impl FLumenSceneFrameTemporaries {
                 unique_elements: self.surface_cache.feedback.unique_elements(),
                 res_level_bias: self.surface_cache.feedback.res_level_bias(),
             },
-            feedback_frame: self.renderer.frame,
+            feedback_frame: self.renderer.lighting_frame_index(),
             previous_cards: self.previous_cards.clone(),
             previous_page_table: self.previous_page_table.clone(),
             radiosity: self.radiosity,

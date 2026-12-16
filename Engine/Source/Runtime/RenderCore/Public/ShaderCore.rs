@@ -63,6 +63,7 @@ impl FCardCaptureShaders {
 }
 
 pub struct FFXAAShaderMap {
+    pub editor_arrow: Vec<u8>,
     pub populate_depth: Vec<u8>,
     pub upscale: Vec<u8>,
     pub vertex: Vec<u8>,
@@ -163,6 +164,8 @@ impl FShaderMap {
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| format!("Load FXAA permutations: {e}"))?;
                 Some(FFXAAShaderMap {
+                    editor_arrow: load(FGlobalShader::editor_arrow())
+                        .map_err(|e| format!("Load arrow shading: {e}"))?,
                     populate_depth: load(FGlobalShader::populate_depth())
                         .map_err(|e| format!("Load editor depth population: {e}"))?,
                     upscale: load(FGlobalShader::upscale())

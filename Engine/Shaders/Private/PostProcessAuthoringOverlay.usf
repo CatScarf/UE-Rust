@@ -47,9 +47,8 @@ void ComposePrimitivesToOverlayCS(uint3 id:SV_DispatchThreadID)
     float4 grid=CoveredColor(EditorGridLayer(pixel,distanceAlongRay));
     float4 selection=SelectionOverlay(at.xy,pixel,SceneDepthTexture.Load(at));
     float4 overlay=OverlayOver(float4(selection.rgb*selection.a,selection.a),grid);
-    float4 geometry=EditorPrimitiveColor.Load(at);
-    if(geometry.a>0)geometry=CoveredColor(float4(geometry.rgb/geometry.a,geometry.a));
-    overlay=OverlayOver(geometry,overlay);
+    // The resolved geometry already contains linear color weighted by sample coverage.
+    overlay=OverlayOver(EditorPrimitiveColor.Load(at),overlay);
     float4 sprite=EditorSpriteLayer(pixel,forwardDepth);
 #if !UE_EXTERNAL_GAMMA
     sprite.rgb=LinearToDisplay(sprite.rgb);

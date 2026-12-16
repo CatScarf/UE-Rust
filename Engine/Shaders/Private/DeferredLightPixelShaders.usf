@@ -387,7 +387,11 @@ float3 CompositeEditorDisplay(uint2 coord,float2 pixel,float3 display)
     display=ApplyEditorGrid(pixel,depth,display);
     display=DeferredSelectionOutline(display,coord,pixel,SceneDepthTexture.Load(at));
     float4 overlay=EditorPrimitiveColor.Load(at);
-    return CompositeEditorSprites(pixel,viewDepth,lerp(display,overlay.rgb,overlay.a));
+    float3 composed=display*(1-overlay.a)+overlay.rgb;
+#if UE_EXTERNAL_GAMMA
+    composed=LinearToSrgb(sRGBToLinear(max(display,0))*(1-overlay.a)+overlay.rgb);
+#endif
+    return CompositeEditorSprites(pixel,viewDepth,composed);
 }
 
 // Keep the unmetered path available for views without post processing.
@@ -450,7 +454,6 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
             float2 xy=float2(pixel.x-Scene[1].w,Scene[2].w-pixel.y)*Scene[5].zw;
             float3 axis=Scene[3].xyz+Scene[1].xyz*xy.x+Scene[2].xyz*xy.y;
             float3 view=-normalize(axis);
-            if(dot(n,view)<0)n=-n;
             if(DeferredPassMode==1)
             {
                 if(GatherOcclusionParameters().intensity<=0)
@@ -458,11 +461,12 @@ void DeferredLightingCS(uint3 id:SV_DispatchThreadID)
                     SceneOutput[index]=uint2(PackShortRangeAO(n),0);
                     return;
                 }
-                FScreenBentNormal bent=ScreenSpaceBentNormal(pixel,n,view,z);
+                FScreenBentNormal bent=ScreenSpaceBentNormal(id.xy,n,z);
                 SceneOutput[index]=uint2(PackShortRangeAO(bent.direction*bent.visibility),0);
                 return;
             }
-            else if(DeferredPassMode==5)
+            if(dot(n,view)<0)n=-n;
+            if(DeferredPassMode==5)
             {
                 uint2 grid=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
                 uint4 selected;

@@ -829,6 +829,25 @@ impl FMaterialGraph {
         brush.map_err(|e| format!("Brush graph {root}: {e}"))
     }
 
+    /// Keep color parameters live while compiling a mounted editor primitive.
+    pub fn editor_program(
+        file: &Path,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<crate::material_compiler::FMaterialProgram, String> {
+        let (_, _, program) =
+            Self::load_chain(file, None, resolve, |bytes, package, instances, lookup| {
+                crate::material_compiler::FMaterialCompiler::compile_dynamic(
+                    bytes,
+                    package,
+                    instances,
+                    lookup,
+                    &[],
+                )
+            })
+            .map_err(|e| format!("Read editor material chain: {e}"))?;
+        program.map_err(|e| format!("Compile editor surface: {e}"))
+    }
+
     /// Traverse instance parents and compile the resolved root shader.
     fn load_chain<T, R: Fn(&str) -> Result<Option<PathBuf>, String>>(
         file: &Path,

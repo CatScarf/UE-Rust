@@ -88,9 +88,46 @@ fn packages(target: Target) -> Outcome<Vec<String>> {
     Ok(selected)
 }
 
+/// Resolve optional editor material inputs from the same mount as the shader library.
+fn editor_material() -> Outcome<Option<String>> {
+    let Some(engine) = env::var_os("UE_SHADER_ROOT")
+        .and_then(|p| Path::new(&p).parent().map(Path::to_owned))
+        .or_else(|| env::var_os("UE_ENGINE_DIR").map(std::path::PathBuf::from))
+    else {
+        return Ok(None);
+    };
+    let content = engine.join("Content");
+    let file = content.join("EngineMaterials/GizmoMaterial.uasset");
+    if !file
+        .try_exists()
+        .map_err(|e| format!("Check editor material: {e}"))?
+    {
+        return Ok(None);
+    }
+    let mounts = game_project_generation::UTemplateProjectDefs::read(&content)
+        .map_err(|e| format!("Mount editor content: {e}"))?;
+    let program = ue_engine::material_input::FMaterialGraph::editor_program(&file, |name| {
+        mounts
+            .resolve(name)
+            .map_err(|e| format!("Resolve editor input {name}: {e}"))
+    })
+    .map_err(|e| format!("Read arrow material: {e}"))?;
+    program
+        .editor_emissive("GizmoColor")
+        .map(Some)
+        .map_err(|e| format!("Lower arrow material: {e}"))
+}
+
+/// Compile mounted global shaders together with editor-specific permutations.
+pub fn shaders() -> Outcome<()> {
+    let material = editor_material().map_err(|e| format!("Prepare editor shader inputs: {e}"))?;
+    shader_format_d3d::compile(&root(), material.as_deref())
+        .map_err(|e| format!("Compile shader set: {e}"))
+}
+
 /// Let Cargo resolve transitive module dependencies for the selected roots.
 pub fn compile(target: Target, release: bool) -> Outcome<()> {
-    shader_format_d3d::compile(&root()).map_err(|e| format!("Shader build failed: {e}"))?;
+    shaders().map_err(|e| format!("Shader build failed: {e}"))?;
     let names = packages(target).map_err(|e| format!("Failed to plan {target:?}: {e}"))?;
     let mut args = vec!["build"];
     if release {
@@ -104,7 +141,7 @@ pub fn compile(target: Target, release: bool) -> Outcome<()> {
 
 /// Build and run one application, preserving application arguments verbatim.
 pub fn launch(target: Target, release: bool, forwarded: &[String]) -> Outcome<()> {
-    shader_format_d3d::compile(&root()).map_err(|e| format!("Launch shader build failed: {e}"))?;
+    shaders().map_err(|e| format!("Launch shader build failed: {e}"))?;
     let bin = match target {
         Target::Editor => "UnrealEditor",
         Target::Runtime => "UnrealGame",

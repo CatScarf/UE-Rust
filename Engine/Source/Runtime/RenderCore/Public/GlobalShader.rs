@@ -615,6 +615,14 @@ impl FGlobalShader {
         }
     }
 
+    /// Compile the color pass separately from integer hit-proxy rendering.
+    pub fn editor_arrow() -> Self {
+        Self {
+            entry: "EditorArrowPS",
+            ..Self::simple_element_hit_proxy()
+        }
+    }
+
     /// Compile the forward single-target texture channel visualization.
     pub fn simple_element_color_mask() -> Self {
         Self {

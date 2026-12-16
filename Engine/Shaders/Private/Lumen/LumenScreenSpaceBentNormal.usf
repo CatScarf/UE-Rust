@@ -38,39 +38,50 @@ struct FScreenBentNormal
     float visibility;
 };
 
+// Map a primary sample to its pixel-centered depth receiver.
+uint2 ReflectionCoord(uint2 id);
 
-
-// Reconstruct neighboring positions relative to the receiver in camera coordinates.
-float HorizonCandidate(float2 source,float2 offset,float3 axis,float depth,float3 view,float low)
+// Transform primary depth UVs into view positions without rounding the slice to pixel centers.
+float3 HorizonViewPosition(float2 depthUV,float2 bufferSize,float depth)
 {
-    float2 samplePixel=source+offset;
-    if(any(samplePixel<0)||any(samplePixel>=ViewExtent))return low;
-    float z=SceneViewDepth(int3(samplePixel,0));
+    float2 invFocal=Scene[5].zw*float2(1,-1);
+    float2 scale=bufferSize*(float2(ViewExtent)/PrimaryExtent)*invFocal;
+    float2 bias=(float2(ViewMin)-float2(Scene[1].w,Scene[2].w))*invFocal;
+    return float3((depthUV*scale+bias)*depth,depth);
+}
+
+// Evaluate projected elevation before fading foreground samples toward the low horizon.
+float HorizonCandidate(float2 screen,float2 bufferSize,float3 receiver,float3 view,float low)
+{
+    if(any(abs(screen)>=1))return low;
+    float2 halfSize=0.5*float2(PrimaryExtent)/bufferSize;
+    float2 uv=screen*float2(halfSize.x,-halfSize.y)+halfSize;
+    uint2 texel=min(uint2(uv*bufferSize),PrimaryExtent-1);
+    float z=SceneViewDepth(int3(ReflectionCoord(texel),0));
     if(z<=0)return low;
-    float dz=z-depth;
-    float relativeDepth=abs(dz)*rcp(depth*XY01.z);
-    float rejection=XY01.w==1?relativeDepth:pow(relativeDepth,XY01.w);
-    float attenuation=1-saturate(rejection);
-    // Depth is point sampled but the view ray passes through the continuous slice coordinate.
-    float3 delta=axis*dz+float3(float2(offset.x,-offset.y)*Scene[5].zw,0)*z;
-    float projection=dot(delta,view)*rsqrt(max(1e-12,dot(delta,delta)));
-    return lerp(low,clamp(projection,-1,1),attenuation);
+    float3 delta=HorizonViewPosition(uv,bufferSize,z)-receiver;
+    float distanceToSample=length(delta);
+    if(distanceToSample==0)return low;
+    float elevation=dot(delta,view)/distanceToSample;
+    float reject=abs(delta.z)*rcp(receiver.z*XY01.z);
+    return lerp(elevation,low,saturate(pow(reject,XY01.w)));
 }
 
 // Sample both sides of one angular slice with a quadratic distribution of step lengths.
-float2 SearchHorizons(float2 source,float2 direction,float3 axis,float depth,float3 view,
+float2 SearchHorizons(float2 screen,float2 direction,float2 bufferSize,float3 receiver,float3 view,
                       float normalSine,float jitter)
 {
     float2 low=float2(-normalSine,normalSine);
     float2 horizon=low;
-    float2 stride=direction*float2(1,-1);
-    float2 radius=2.0*ProbeSpacing*float2(ViewExtent)/float2(PrimaryExtent);
+    float2 invSize=rcp(float2(PrimaryExtent));
+    float2 radialStep=(2.0*ProbeSpacing*invSize)/(XY01.y*XY01.y);
     [loop] for(uint stepIndex=0;stepIndex<uint(XY01.y);stepIndex++)
     {
-        float t=(stepIndex+jitter)/XY01.y;
-        float2 offset=stride*(1+radius*t*t);
-        horizon.x=max(horizon.x,HorizonCandidate(source,offset,axis,depth,view,low.x));
-        horizon.y=max(horizon.y,HorizonCandidate(source,-offset,axis,depth,view,low.y));
+        float sampleIndex=stepIndex+jitter;
+        float2 radius=sampleIndex*sampleIndex*radialStep;
+        float2 offset=2.0*(radius+invSize)*direction;
+        horizon.x=max(horizon.x,HorizonCandidate(screen+offset,bufferSize,receiver,view,low.x));
+        horizon.y=max(horizon.y,HorizonCandidate(screen-offset,bufferSize,receiver,view,low.y));
     }
 #if UE_EXTERNAL_BRDF
     return float2(-acosFast(horizon.y),acosFast(horizon.x));
@@ -96,14 +107,17 @@ float IntegrateHorizonArc(float2 arc,float angle,float normalCos,float normalSin
 }
 
 // Normalize by the integral of the unobstructed projected hemisphere at grazing angles.
-FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldView,float depth)
+FScreenBentNormal ScreenSpaceBentNormal(uint2 primary,float3 normal,float depth)
 {
     float3x3 basis=float3x3(Scene[1].xyz,Scene[2].xyz,Scene[3].xyz);
-    float3 view=mul(basis,worldView);
     float3 n=mul(basis,normal);
-    float3 axis=view/min(-1e-6,view.z);
-    float2 source=pixel-ViewMin;
-    float2 random=ScreenNoiseVector(uint2(source*PrimaryExtent/ViewExtent),LumenViewFrameIndex());
+    float2 bufferSize=float2((PrimaryExtent+7u)&~7u);
+    float2 uv=(primary+0.5)*rcp(bufferSize);
+    float2 halfSize=0.5*float2(PrimaryExtent)*rcp(bufferSize);
+    float2 screen=(uv-halfSize)/float2(halfSize.x,-halfSize.y);
+    float3 receiver=HorizonViewPosition(uv,bufferSize,depth);
+    float3 view=-receiver/length(receiver);
+    float2 random=ScreenNoiseVector(primary,LumenViewFrameIndex());
     float total=0;
     float weight=0;
     float3 accumulated=0;
@@ -125,7 +139,7 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
 #else
         float angle=orientation*acos(trig.x);
 #endif
-        float2 arc=SearchHorizons(source,direction,axis,depth,view,trig.y,random.y);
+        float2 arc=SearchHorizons(screen,direction,bufferSize,receiver,view,trig.y,random.y);
         float3 moment;
         float visibilityWeight=XY01.x==1?1:scale;
         total+=visibilityWeight*IntegrateHorizonArc(arc,angle,trig.x,trig.y,lateral,view,moment);
@@ -133,7 +147,7 @@ FScreenBentNormal ScreenSpaceBentNormal(float2 pixel,float3 normal,float3 worldV
         accumulated+=moment*scale;
     }
     FScreenBentNormal result;
-    result.visibility=weight>1e-6?clamp(total/weight,0.03,1):1;
+    result.visibility=weight>0?max(total/weight,0.03):1;
     result.direction=dot(accumulated,accumulated)>1e-8?mul(normalize(accumulated),basis):normal;
     return result;
 }

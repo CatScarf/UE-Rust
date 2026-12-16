@@ -290,8 +290,40 @@ fn tag(name: u32, types: &[(u32, u32)], value: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// Validate the live tint path independently of mounted editor content.
+fn editor_emissive() {
+    use ue_engine::material_compiler::{
+        EMaterialParameterSource, FMaterialParameterBinding, FMaterialProgram,
+    };
+    let mut program = FMaterialProgram {
+        instructions: vec![
+            [2., 0., 0., 0.],
+            [41., 0., 0., 0.],
+            [28., 0., 1., 0.],
+            [0., 0., 0., 0.],
+            [6., 2., 3., 0.],
+        ],
+        parameters: vec![FMaterialParameterBinding {
+            name: "Tint".into(),
+            source: EMaterialParameterSource::Rgb,
+            register: 3,
+            default: [0.; 3],
+        }],
+        emissive_output: Some(4),
+        ..Default::default()
+    };
+    assert!(program.editor_emissive("Other").is_err());
+    let Ok(shader) = program.editor_emissive("Tint") else {
+        panic!("Missing editor emissive program")
+    };
+    assert!(shader.contains("r3=Tint;") && shader.contains("r4=r2*r3;"));
+    program.instructions[2][1] = 4.;
+    assert!(program.editor_emissive("Tint").is_err());
+}
+
 /// Generate independent native tagged fields, follow a local graph link and reject a bad output.
 pub fn graph() {
+    editor_emissive();
     use core_uobject::resource::{FObjectExport, FObjectImport};
     use core_uobject::{
         package::{FPackage, FPackageFileSummary, Table},

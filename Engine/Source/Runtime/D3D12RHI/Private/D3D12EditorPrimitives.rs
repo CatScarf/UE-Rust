@@ -214,6 +214,7 @@ impl FEditorPrimitives {
     ) -> Result<Self, String> {
         let root = FSimpleElementBuffers::signature(device, false)
             .map_err(|e| format!("Editor primitive signature: {e}"))?;
+        let ps = screen.map_or(ps, |shaders| shaders.editor_arrow.as_slice());
         let pipeline = Self::geometry(device, &root, vs, ps, 1)
             .map_err(|e| format!("Single-sample editor: {e}"))?;
         let mut pipelines = Vec::new();
@@ -279,7 +280,8 @@ impl FEditorPrimitives {
         ps: &[u8],
         samples: u32,
     ) -> Result<ID3D12PipelineState, String> {
-        let elements = FSimpleElementBuffers::layout();
+        let mut elements = FSimpleElementBuffers::layout();
+        elements[3].Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_SNORM;
         FD3D12DynamicRHI::graphics_pipeline(device, root, vs, ps, |desc| {
             desc.SampleDesc.Count = samples;
             desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {

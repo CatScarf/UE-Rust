@@ -400,6 +400,7 @@ pub(super) fn compile(
     dxc: &Path,
     base: &FShaderCompilerInput,
     shader: &FGlobalShader,
+    editor_material: Option<&str>,
 ) -> Result<(), String> {
     let mount = mount
         .canonicalize()
@@ -549,6 +550,20 @@ pub(super) fn compile(
                 shader_compiler_common::minifier::standalone_body(&source, &["Common.ush"])
                     .map_err(|e| format!("Prepare simple element shader: {e}"))?,
             );
+            if shader.entry == FGlobalShader::editor_arrow().entry {
+                linked.extend_from_slice(b"\nfloat3 ArrowEmission(float3 VertexNormal,float3 CameraVector,float3 Tint){\n");
+                linked.extend_from_slice(editor_material.unwrap_or("return Tint;").as_bytes());
+                linked.extend_from_slice(br#"
+}
+// Recover the camera direction from perspective-correct view coordinates and reciprocal W.
+float4 EditorArrowPS(float2 viewXY:TEXCOORD0,float4 normal:TEXCOORD1,float4 color:TEXCOORD2,float4 pixel:SV_Position):SV_Target0
+{
+    float3 toEye=-normalize(float3(viewXY*pixel.w,1));
+    float3 tint=select(color.rgb<=0.04045,color.rgb/12.92,pow((color.rgb+0.055)/1.055,2.4));
+    return float4(ArrowEmission(normal.xyz,toEye,tint),1);
+}
+"#);
+            }
             linked.as_slice()
         }
         "vs_6_0" => {

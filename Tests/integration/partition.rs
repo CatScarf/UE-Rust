@@ -308,11 +308,15 @@ fn check_arrow(source: &ue_engine::FSceneView) -> Result<(), String> {
     assert_eq!(arrow.view_scale(&view), 0.5);
     let mut faces = Vec::new();
     arrow.project(&view, |face| faces.push(face));
-    assert_eq!(faces.len(), 96);
+    let cone_faces = 32;
+    let shaft_sides = 16;
+    let cap_faces = 2 * (shaft_sides - 1);
+    assert_eq!(faces.len(), cone_faces + cap_faces + 2 * shaft_sides);
     let tip = view
         .project([200., 40., 0.])
         .ok_or("Missing projected arrow tip")?;
-    assert!(faces[64..].iter().all(|f| f[0] == tip));
+    assert!(faces[..cone_faces].iter().all(|f| f[0] == tip));
+    assert!(faces[cone_faces..].iter().all(|f| !f.contains(&tip)));
     arrow.transform.translation[0] = 800.;
     assert_eq!(arrow.view_scale(&view), 1.);
     arrow.transform.translation[0] = -200.;

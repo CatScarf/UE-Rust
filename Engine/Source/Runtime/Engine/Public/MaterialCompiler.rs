@@ -177,6 +177,54 @@ pub struct FMaterialShader {
     occlusion: Option<Register>,
 }
 
+impl FMaterialProgram {
+    /// Specialize unlit editor expressions without persisting any material data in the shader tree.
+    pub fn editor_emissive(&self, parameter: &str) -> Result<String, String> {
+        let shader = FMaterialShader::translate(self)
+            .map_err(|e| format!("Validate editor expressions: {e}"))?;
+        let output = shader
+            .emissive
+            .ok_or("Editor material lacks an emissive output")?;
+        let binding = self
+            .parameters
+            .iter()
+            .find(|p| {
+                p.name.eq_ignore_ascii_case(parameter)
+                    && matches!(p.source, EMaterialParameterSource::Rgb)
+            })
+            .ok_or_else(|| format!("Missing editor vector parameter {parameter}"))?;
+        let mut source = String::new();
+        for (index, &(op, [a, b, c])) in shader.expressions.iter().enumerate() {
+            let expression = if binding.register == index {
+                "Tint".to_owned()
+            } else {
+                match op {
+                    0 => {
+                        let [_, x, y, z] = self.instructions[index];
+                        if ![x, y, z].into_iter().all(f32::is_finite) {
+                            return Err(format!("Non-finite editor literal at {index}"));
+                        }
+                        format!("float3({x:?},{y:?},{z:?})")
+                    }
+                    2 => "VertexNormal".into(),
+                    4 => format!("r{a}+r{b}"),
+                    5 => format!("r{a}-r{b}"),
+                    6 => format!("r{a}*r{b}"),
+                    10 => format!("lerp(r{a},r{b},r{c})"),
+                    27 => format!("clamp(r{a},r{b},r{c})"),
+                    28 => format!("dot(r{a},r{b}).xxx"),
+                    33 => format!("pow(max(r{a},0),r{b})"),
+                    41 => "CameraVector".into(),
+                    _ => return Err(format!("Unsupported editor expression {index} opcode {op}")),
+                }
+            };
+            source.push_str(&format!("float3 r{index}={expression};\n"));
+        }
+        source.push_str(&format!("return r{output};\n"));
+        Ok(source)
+    }
+}
+
 impl FMaterialShader {
     /// Validate the instruction graph and preserve only its register dependencies.
     pub fn translate(program: &FMaterialProgram) -> Result<Self, String> {

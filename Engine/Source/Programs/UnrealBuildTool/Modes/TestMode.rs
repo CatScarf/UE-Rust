@@ -44,8 +44,7 @@ pub fn execute(suite: Suite, params: &[String]) -> Outcome<()> {
         name,
     ];
     if matches!(suite, Suite::Visual | Suite::Performance) {
-        shader_format_d3d::compile(&root())
-            .map_err(|e| format!("Visual shader build failed: {e}"))?;
+        build::shaders().map_err(|e| format!("Visual shader build failed: {e}"))?;
         args.extend([
             "--features",
             if suite == Suite::Performance {

@@ -4,6 +4,7 @@ pub(super) struct FGeometryKey {
     revision: Weak<()>,
     primitive: u32,
     stride: usize,
+    cast_shadow: bool,
 }
 
 impl FGeometryKey {
@@ -11,6 +12,7 @@ impl FGeometryKey {
     pub(super) fn matches(&self, geometry: &rhi::FRHIRayTracingGeometry<'_>) -> bool {
         self.primitive == geometry.primitive
             && self.stride == geometry.stride
+            && self.cast_shadow == geometry.cast_shadow
             && self.revision.ptr_eq(&geometry.source.revision())
     }
 }
@@ -50,6 +52,13 @@ impl FBuildGeometry {
         if !extra.is_empty() || !matches!(stride, 3 | 5) {
             return Err(format!("Invalid triangle stride {stride}"));
         }
+        if rows.len() > 1usize << 31 {
+            return Err(format!(
+                "Ray tracing geometry exceeds 31-bit row offsets: {} rows",
+                rows.len()
+            ));
+        }
+        let flags = u32::from(!source.cast_shadow) << 31;
         let mut row = 0;
         while row < rows.len() {
             let high = rows.get(row + 1).ok_or("Incomplete hierarchy node")?;
@@ -84,13 +93,15 @@ impl FBuildGeometry {
                 }
                 self.triangles
                     .extend_from_slice(&source.primitive.to_le_bytes());
+                let address = row as u32;
                 self.triangles
-                    .extend_from_slice(&(row as u32).to_le_bytes());
+                    .extend_from_slice(&(address | flags).to_le_bytes());
                 row += stride;
             }
         }
         self.keys.push(FGeometryKey {
             revision: source.source.revision(),
+            cast_shadow: source.cast_shadow,
             primitive: source.primitive,
             stride,
         });

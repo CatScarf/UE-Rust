@@ -14,6 +14,7 @@ pub struct FRHIRayTracingGeometry<'a> {
     pub source: &'a FShaderParameters,
     pub primitive: u32,
     pub stride: usize,
+    pub cast_shadow: bool,
 }
 
 #[derive(Clone)]

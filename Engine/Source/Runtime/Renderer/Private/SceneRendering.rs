@@ -404,17 +404,17 @@ impl FSceneRenderer {
                         shape
                             .batches(view.surface_override.is_some())
                             .filter(|b| view.surface_override.is_some() || !b.is_volume())
-                            .map(|batch| (i, actor, Some(batch))),
+                            .map(|batch| (i, actor, Some(batch), entry.cast_shadow)),
                     );
                 } else {
-                    draws.push((i, actor, None))
+                    draws.push((i, actor, None, entry.cast_shadow))
                 }
             }
         }
         if start == 0 {
             layout
                 .primitive_labels
-                .extend(draws.iter().map(|(_, actor, batch)| {
+                .extend(draws.iter().map(|(_, actor, batch, _)| {
                     (
                         actor.label.as_str(),
                         batch.map_or("", |b| b.mesh.package.as_str()),
@@ -485,7 +485,7 @@ impl FSceneRenderer {
         let film = response.film_table();
         let draw_grid = view.grid && (view.parallel || view.grid_transform.is_some());
         let mut adjusted = Vec::new();
-        for &(_, actor, batch) in &draws {
+        for &(_, actor, batch, _) in &draws {
             if batch.is_some_and(|b| b.is_empty()) {
                 adjusted.push(Some(ue_engine::AActor {
                     location: actor.location,
@@ -508,7 +508,7 @@ impl FSceneRenderer {
         let candidates: Vec<_> = draws
             .iter()
             .zip(&adjusted)
-            .map(|(&(_, actor, _), bound)| bound.as_ref().unwrap_or(actor))
+            .map(|(&(_, actor, _, _), bound)| bound.as_ref().unwrap_or(actor))
             .collect();
         let projected = lights.iter().enumerate().all(|(index, light)| {
             !light.cast_shadows
@@ -572,7 +572,7 @@ impl FSceneRenderer {
             );
             let scene = lumen_mesh_cards::FLumenSceneFrameTemporaries::prepare(
                 &mut state.surface_cache,
-                draws.iter().map(|(_, _, batch)| *batch),
+                draws.iter().map(|(_, _, batch, _)| *batch),
                 view,
                 surface_cache,
                 card_view,
@@ -848,7 +848,7 @@ impl FSceneRenderer {
 
         let mut programs = std::collections::BTreeMap::new();
         if view.surface_override.is_none() {
-            for &(_, _, batch) in &draws {
+            for &(_, _, batch, _) in &draws {
                 let Some(program) = batch.and_then(|b| b.resource()?.program.as_deref()) else {
                     continue;
                 };
@@ -866,7 +866,7 @@ impl FSceneRenderer {
         }
         let mesh_rows = draws
             .iter()
-            .filter_map(|(_, _, batch)| batch.map(|b| b.layout().0))
+            .filter_map(|(_, _, batch, _)| batch.map(|b| b.layout().0))
             .sum();
         let texture_base = offset;
         let pool =
@@ -877,7 +877,7 @@ impl FSceneRenderer {
         timings.resident_textures += unique;
         timings.shared_textures += shared;
         timings.evicted_mips += evicted;
-        for (&(i, _, batch), actor) in draws.iter().zip(&candidates) {
+        for (&(i, _, batch, _), actor) in draws.iter().zip(&candidates) {
             data.push(actor.location, f32::from(view.is_selected(i)));
             data.push(actor.size.map(|v| v * 0.5), f32::from_bits(root));
             let (rows, stride) = batch.map_or((0, 3), |b| b.layout());
@@ -984,9 +984,9 @@ impl FSceneRenderer {
             && view.post_process.lumen_hardware_ray_tracing
             && !draws
                 .iter()
-                .any(|(_, _, batch)| batch.is_some_and(|s| s.is_transient()));
+                .any(|(_, _, batch, _)| batch.is_some_and(|s| s.is_transient()));
 
-        for (primitive, (_, _, batch)) in draws.into_iter().enumerate() {
+        for (primitive, (_, _, batch, cast_shadow)) in draws.into_iter().enumerate() {
             if let Some(section) = batch
                 && !section.is_empty()
             {
@@ -994,6 +994,7 @@ impl FSceneRenderer {
                     layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
                         source: section.geometry(),
                         primitive: primitive as u32,
+                        cast_shadow,
                         stride: section.layout().1,
                     });
                 }

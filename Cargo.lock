@@ -92,6 +92,7 @@ dependencies = [
 name = "audio-mixer"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-queue",
  "hashbrown",
  "signal-processing",
  "smallvec",

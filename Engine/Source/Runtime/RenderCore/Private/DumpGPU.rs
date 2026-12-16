@@ -1911,12 +1911,18 @@ impl FCapture {
         let mut desc = json!({"Name":r.name,"UniqueResourceName":uid,"ByteSize":bytes.len(),"Format":r.format,
             "ExtentX":w,"ExtentY":h,"Depth":r.depth,"NumMips":1,"NumSamples":1,"ArraySize":1,
             "File":file,"Subresource":sub,"Pass":r.pass,"Flags":[]});
-        if r.format == "ReflectionHistory" && r.name == "ReflectionTemporal" {
-            let offset = (w as usize)
-                .checked_mul(h as usize)
-                .and_then(|n| n.checked_mul(16))
-                .and_then(|n| n.checked_add(4))
-                .ok_or("Reflection moment offset overflow")?;
+        if r.format == "ReflectionHistory"
+            && matches!(r.name.as_str(), "ReflectionResolve" | "ReflectionTemporal")
+        {
+            let offset = if r.name == "ReflectionResolve" {
+                12
+            } else {
+                (w as usize)
+                    .checked_mul(h as usize)
+                    .and_then(|n| n.checked_mul(16))
+                    .and_then(|n| n.checked_add(4))
+                    .ok_or("Reflection moment offset overflow")?
+            };
             let raw = bytes
                 .get(offset..)
                 .and_then(|tail| tail.first_chunk::<4>())

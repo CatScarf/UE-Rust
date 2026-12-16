@@ -30,6 +30,7 @@ bool CardShadowOccluded(FCardLightLayout layout,FLumenSurfaceCacheData receiver,
             return true;
         }
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        if(!LumenCastsShadow(query.CandidatePrimitiveIndex()))continue;
         float3 hit=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
         if(AcceptLumenIntersection(layout.PrimitiveStart,query.CandidatePrimitiveIndex(),
                                     query.CandidateTriangleBarycentrics(),hit,ray.Direction))

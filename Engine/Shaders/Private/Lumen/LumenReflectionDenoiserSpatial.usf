@@ -15,7 +15,8 @@ void LumenReflectionDenoiserSpatialCS(uint3 id:SV_DispatchThreadID,uint3 group:S
             MountedLumenReflectionDenoiserSpatialCS(group.xy,lane.xy);
             if(ReflectionWritten)
             {
-                result=EncodeSceneColor(ReflectionRadianceStorage(FilteredReflection/LightingPreExposure()));
+                float3 filtered=ReflectionResolveStorage(FilteredReflection);
+                result=EncodeSceneColor(filtered/LightingPreExposure());
                 result.y|=0x3c000000u;
             }
         }

@@ -7,7 +7,7 @@ uint LumenTriangleAddress(uint first,uint triangleIndex,out uint primitive)
 {
     uint2 record=LumenTriangleMap[triangleIndex];
     primitive=first+5*record.x;
-    return asuint(Scene[primitive+2].x)+record.y;
+    return asuint(Scene[primitive+2].x)+(record.y&0x7fffffffu);
 }
 
 // Recover interpolants from the original uncompressed vertex-instance stream.
@@ -37,6 +37,12 @@ bool AcceptLumenIntersection(uint first,uint triangleIndex,float2 bary,float3 po
     return TestMaterialMask(program,optics,position,LumenFaceNormal(face,direction),LumenHitUV(face,primitive,bary));
 }
 
+// Mirror the opaque shadow instance mask for sections sharing a single acceleration structure.
+bool LumenCastsShadow(uint triangleIndex)
+{
+    return (LumenTriangleMap[triangleIndex].y&0x80000000u)==0;
+}
+
 // Stop at the first opaque or alpha-tested blocker on a secondary light path.
 bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight light)
 {
@@ -57,6 +63,7 @@ bool LumenShadowRay(uint first,float3 position,float3 normal,FIncidentLight ligh
     while(query.Proceed())
     {
         if(query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+        if(!LumenCastsShadow(query.CandidatePrimitiveIndex()))continue;
         float3 candidatePosition=ray.Origin+ray.Direction*query.CandidateTriangleRayT();
         if(AcceptLumenIntersection(first,query.CandidatePrimitiveIndex(),
             query.CandidateTriangleBarycentrics(),candidatePosition,ray.Direction))

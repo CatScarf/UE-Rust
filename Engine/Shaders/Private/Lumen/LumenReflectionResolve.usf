@@ -5,16 +5,41 @@ struct FReflectionGather
     float weight;
 };
 
-// Keep the radiance buffer in scene units while compressing highlights in the view's exposure range.
+#if UE_EXTERNAL_BRDF
+// Use the same luminance transform in resolve and both denoiser passes.
+float3 ReflectionLuminanceFactors();
+#endif
+
+// Calculate luminance before applying the shared denoiser transfer function.
+float ReflectionResolveLuminance(float3 value)
+{
+#if UE_EXTERNAL_BRDF
+    return dot(value,ReflectionLuminanceFactors());
+#else
+    return dot(value,float3(0.2126390059,0.7151686788,0.0721923154));
+#endif
+}
+
+// Compress pre-exposed samples before applying reconstruction weights.
 float3 CompressReflection(float3 color,float range)
 {
-    return color/(1+range*dot(color,float3(0.2126,0.7152,0.0722)));
+    float weight=rcp(1.0f+ReflectionResolveLuminance(color)*range);
+    return color*weight;
 }
 
 // Undo luminance compression after averaging a neighborhood.
 float3 ExpandReflection(float3 color,float range)
 {
-    return color/max(1-range*dot(color,float3(0.2126,0.7152,0.0722)),1e-6);
+    return color*rcp(1.0f-ReflectionResolveLuminance(color)*range);
+}
+
+// Preserve the native resolve target precision when passing lighting to the temporal kernel.
+float3 ReflectionResolveStorage(float3 color)
+{
+#if UE_EXTERNAL_BRDF
+    if(ReflectionTraceDistance>0)return UnpackR11G11B10F(PackR11G11B10F(max(color,0)));
+#endif
+    return color;
 }
 
 // Reconstruct the camera-relative receiver position at the trace's full-resolution texel.
@@ -47,6 +72,7 @@ struct FReflectionKernel
     float3 receiver;
     float distanceLimit;
     float compression;
+    float exposure;
     bool spatial;
 };
 
@@ -79,7 +105,7 @@ void GatherReflection(int2 q,FReflectionKernel kernel,FReflectionRay ray,float c
     }
     if(weight<=1e-6)return;
     float3 color=f16tof32(uint3(bits.x&65535,bits.x>>16,bits.y&65535));
-    float3 value=CompressReflection(color,kernel.compression);
+    float3 value=CompressReflection(color*kernel.exposure,kernel.compression);
     sum.sum+=value*weight;
     float distanceToHit=asfloat(SceneInput[2*area+index].x);
     if(!center)distanceToHit=min(distanceToHit,kernel.distanceLimit);
@@ -138,7 +164,7 @@ FReflectionGather ReconstructTraceCenter(uint2 pixel,FReflectionKernel kernel,FR
         int2 coord=coords[tap];
         uint i=coord.y*kernel.extent.x+coord.x;
         float3 color=UnpackReflectionRay(SceneInput[i]).rgb;
-        result.sum+=CompressReflection(color,kernel.compression)*weights[tap];
+        result.sum+=CompressReflection(color*kernel.exposure,kernel.compression)*weights[tap];
         if(weights[tap]>largest)
         {
             representative=coord;
@@ -167,6 +193,7 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
     kernel.extent=(PrimaryExtent+kernel.scale-1)/kernel.scale;
     kernel.receiver=ReflectionReceiver(ReflectionCoord(p),ray.depth);
     kernel.compression=compression;
+    kernel.exposure=LightingPreExposure();
     uint samples=ReflectionTraceFlags>>11;
     float average=(kernel.scale.x+kernel.scale.y)*0.5f;
     float radius=ExposurePercentiles.x*average*saturate(ray.roughness*8);
@@ -174,7 +201,7 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
     int2 base=int2(p/kernel.scale);
     uint area=kernel.extent.x*kernel.extent.y;
     float2 centerHit=asfloat(SceneInput[2*area+base.y*kernel.extent.x+base.x]);
-    kernel.distanceLimit=centerHit.x>0?centerHit.x:ReflectionTraceDistance;
+    kernel.distanceLimit=centerHit.x;
     if(kernel.scale.x==1)GatherReflection(base,kernel,ray,1,true,sum);
     else
     {
@@ -190,7 +217,6 @@ FReflectionGather ReconstructReflection(uint2 p,FReflectionRay ray,float compres
         {
             float2 offset=UniformSampleDiskConcentric(Hammersley16(tap,samples,seed))*radius;
             int2 pixel=int2(float2(p)+offset+0.5);
-            if(any(pixel<0)||any(pixel>=int2(PrimaryExtent)))continue;
             int2 neighbor=pixel/int2(kernel.scale);
             GatherReflection(neighbor,kernel,ray,1,false,neighbors);
         }
@@ -226,12 +252,12 @@ void LumenReflectionResolveCS(uint3 id:SV_DispatchThreadID)
     if(any(id.xy>=PrimaryExtent))return;
     uint index=2*(id.y*PrimaryExtent.x+id.x);
     FReflectionRay ray=MakeReflectionRay(ReflectionCoord(id.xy));
-    float compression=LightingPreExposure()*ExposureLuminance.y;
+    float compression=ExposureLuminance.y;
     FReflectionGather gather=ReconstructReflection(id.xy,ray,compression);
     bool valid=gather.weight>1e-6;
     float3 resolved=valid?ExpandReflection(gather.sum/max(gather.weight,1e-6),compression):0;
-    uint2 packed=EncodeSceneColor(ReflectionRadianceStorage(resolved));
+    uint2 packed=EncodeSceneColor(ReflectionResolveStorage(resolved));
     packed.y|=valid?0x3c000000:0;
     SceneOutput[index]=packed;
-    SceneOutput[index+1]=asuint(float2(ReflectionHitDistance(gather.minDistance,false),ray.depth));
+    SceneOutput[index+1]=asuint(float2(ReflectionHitDistance(gather.minDistance,false),LightingPreExposure()));
 }

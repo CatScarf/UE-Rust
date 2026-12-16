@@ -63,10 +63,24 @@ FLumenMaterialData ReadReflectionMaterial(FLumenMaterialCoord coord,float maxRou
     return ReadReflectionMaterial(coord.SvPosition,stochastic);
 }
 
+// Express the aligned scene texture independently of the dense dispatch rectangle.
+float4 ReflectionBufferSize()
+{
+    float2 extent=float2((PrimaryExtent+7u)&~7u);
+    return float4(extent,rcp(extent));
+}
+
+// Transform clip coordinates into the valid part of the aligned history texture.
+float4 ReflectionScreenScaleBias()
+{
+    float2 halfExtent=float2(PrimaryExtent)*0.5f*ReflectionBufferSize().zw;
+    return float4(halfExtent.x,-halfExtent.y,halfExtent.y,halfExtent.x);
+}
+
 // Express reconstructed positions in the current camera's translated frame.
 float3 ReflectionPositionFromUV(float2 uv,float depth)
 {
-    float2 position=ViewMin+uv*ViewExtent;
+    float2 position=ViewMin+(uv*ReflectionBufferSize().xy)*(float2(ViewExtent)/PrimaryExtent);
     float2 offset=(position-float2(Scene[1].w,Scene[2].w))*Scene[5].zw;
     return (Scene[3].xyz+Scene[1].xyz*offset.x-Scene[2].xyz*offset.y)*depth;
 }
@@ -102,7 +116,7 @@ float3 ReflectionResolvedColor(uint2 pixel)
     uint i=pixel.y*PrimaryExtent.x+pixel.x;
     uint2 encoded=SceneInput[2*i];
     if((encoded.y>>16)==0)return INVALID_LIGHTING;
-    return UnpackReflectionRay(encoded).rgb*LightingPreExposure();
+    return UnpackReflectionRay(encoded).rgb;
 }
 
 // Fetch the closest hit distance selected by spatial reconstruction.
@@ -230,10 +244,10 @@ float3 ReflectionFinite(float3 value)
     return select(isfinite(value),value,0);
 }
 
-// Measure view luminance for the mounted denoiser.
+// Resolve luminance against the mounted shader's working color space.
 float ReflectionLuminance(float3 color)
 {
-    return dot(color,float3(0.2126,0.7152,0.0722));
+    return dot(color,ReflectionLuminanceFactors());
 }
 
 // Preserve the vector operation in the neighborhood moment reduction.
@@ -261,10 +275,10 @@ float ReflectionSquare(float value)
 #define ReflectionsStateFrameIndexMod8 (LumenViewFrameIndex()&7u)
 #define MaxRoughnessToTrace ReflectionMaxRoughness
 #define ReflectionDownsampleFactorXY ReflectionTraceFactor()
-#define HistoryScreenPositionScaleBias float4(0.5,-0.5,0.5,0.5)
-#define HistoryBufferSizeAndInvSize float4(PrimaryExtent,rcp(float2(PrimaryExtent)))
-#define HistoryUVMinMax float4(0,0,1,1)
-#define HistoryGatherUVMinMax float4(0.51/PrimaryExtent,1-0.51/PrimaryExtent)
+#define HistoryScreenPositionScaleBias ReflectionScreenScaleBias()
+#define HistoryBufferSizeAndInvSize ReflectionBufferSize()
+#define HistoryUVMinMax float4(0,0,float2(PrimaryExtent)*ReflectionBufferSize().zw)
+#define HistoryGatherUVMinMax (float4(0.51f,0.51f,float2(PrimaryExtent)-0.51f)*ReflectionBufferSize().zwzw)
 #define InvSubstrateMaxClosureCount 1.0
 #define SHARED_TILE_BORDER 2
 #define SHARED_TILE_SIZE 12
@@ -373,7 +387,7 @@ float3 ReflectionColor(float3 channels)
 }
 
 // Cache each valid reconstructed texel once per group, including off-tile neighbors.
-void LoadReflectionTile(uint2 group,uint lane,float exposure,float compression)
+void LoadReflectionTile(uint2 group,uint lane,float compression)
 {
     [loop]for(uint i=lane;i<144;i+=64)
     {
@@ -384,7 +398,7 @@ void LoadReflectionTile(uint2 group,uint lane,float exposure,float compression)
             uint2 packed=SceneInput[2*(q.y*PrimaryExtent.x+q.x)];
             if((packed.y>>16)!=0)
             {
-                float3 color=UnpackReflectionRay(packed).rgb*exposure;
+                float3 color=UnpackReflectionRay(packed).rgb;
                 float3 channels=ReflectionChannels(CompressReflection(color,compression));
                 value=float4(f16tof32(f32tof16(channels)),1);
             }
@@ -576,7 +590,7 @@ void LumenReflectionDenoiserTemporalCS(uint3 id:SV_DispatchThreadID,uint3 group:
 {
     float exposure=LightingPreExposure();
     float compression=ReflectionTraceDistance>0?0.1:0;
-    LoadReflectionTile(group.xy,lane,exposure,compression);
+    LoadReflectionTile(group.xy,lane,compression);
     GroupMemoryBarrierWithGroupSync();
     if(any(id.xy>=PrimaryExtent))return;
     uint pixel=id.y*PrimaryExtent.x+id.x;

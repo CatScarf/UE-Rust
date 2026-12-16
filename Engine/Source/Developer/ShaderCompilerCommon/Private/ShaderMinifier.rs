@@ -1061,11 +1061,11 @@ fn reflection_view(source: &mut String) -> Result<(), String> {
     }
     for (field, value) in [
         ("View.ViewRectMinAndSize", "int4(0,0,PrimaryExtent)"),
+        ("View.BufferSizeAndInvSize", "ReflectionBufferSize()"),
         (
-            "View.BufferSizeAndInvSize",
-            "float4(PrimaryExtent,rcp(float2(PrimaryExtent)))",
+            "View.ScreenPositionScaleBias",
+            "ReflectionScreenScaleBias()",
         ),
-        ("View.ScreenPositionScaleBias", "float4(0.5,-0.5,0.5,0.5)"),
         (
             "GetTranslatedWorldPositionFromScreenUV(",
             "ReflectionPositionFromUV(",
@@ -1269,6 +1269,21 @@ pub fn lumen_reflection_denoiser(
     let shared = FShaderDefinitions::parse(sources.denoiser)
         .map_err(|e| format!("Index reflection transforms: {e}"))?;
     let mut output = Vec::new();
+    let factors = common
+        .conditional("LuminanceFactors", &[])
+        .map_err(|e| format!("Select working space luminance: {e}"))?;
+    let factors =
+        std::str::from_utf8(factors).map_err(|e| format!("Decode working space luminance: {e}"))?;
+    output.extend_from_slice(
+        factors
+            .replace("LuminanceFactors", "ReflectionLuminanceFactors")
+            .replace(
+                "#if WORKING_COLOR_SPACE_IS_SRGB || MATERIAL_DOMAIN_UI",
+                "#if 1",
+            )
+            .as_bytes(),
+    );
+    output.push(b'\n');
     let atan = common
         .definition("AtanFast", Some(&["MaterialFloat"]))
         .map_err(|e| format!("Load lobe angle approximation: {e}"))?;

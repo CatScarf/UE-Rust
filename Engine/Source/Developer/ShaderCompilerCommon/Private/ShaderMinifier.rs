@@ -2519,6 +2519,299 @@ SamplerState GlobalPointClampedSampler : register(s0);
     Ok(result)
 }
 
+/// Assemble the read-only cache permutation separately from the writable gather lattice.
+pub fn lumen_radiance_interpolation(source: &[u8], common: &[u8]) -> Result<Vec<u8>, String> {
+    let geometry = FShaderDefinitions::parse(common)
+        .map_err(|e| format!("Index cache projection helpers: {e}"))?;
+    let sphere = geometry
+        .definition("RayIntersectSphere", Some(&["float3", "float3", "float4"]))
+        .map_err(|e| format!("Link radiance sphere intersection: {e}"))?;
+    let definitions = FShaderDefinitions::parse(source)
+        .map_err(|e| format!("Index radiance cache interpolation: {e}"))?;
+    let mut output = sphere.to_vec();
+    for ty in ["FRadianceCacheCoverage", "FRadianceCacheSample"] {
+        output.push(b'\n');
+        output.extend_from_slice(
+            definitions
+                .structure(ty)
+                .map_err(|e| format!("Link cache payload {ty}: {e}"))?,
+        );
+    }
+    definitions
+        .append(
+            &mut output,
+            &[
+                ("GetRadianceProbeCoordFloat", &["float3", "uint"]),
+                (
+                    "GetProbeTranslatedWorldPositionNoOffset",
+                    &["uint3", "uint"],
+                ),
+                ("GetRadianceProbeClipmap", &["float3", "float"]),
+                ("InitRadianceCacheCoverage", &[]),
+                ("GetRadianceCacheCoverage", &["float3", "float3", "float"]),
+            ],
+        )
+        .map_err(|e| format!("Link cache coverage and query interval: {e}"))?;
+    append_cache_sampling(&definitions, &mut output)
+        .map_err(|e| format!("Link directional probe queries: {e}"))?;
+    let mut library = String::from_utf8(output)
+        .map_err(|e| format!("Decode cache interpolation library: {e}"))?;
+    bind_shader_operand(
+        &mut library,
+        "GetProbeTranslatedWorldPosition(ProbeCoord, ProbeClipmapIndex, ProbeIndex)",
+        "GetProbeTranslatedWorldPositionNoOffset(ProbeCoord, ProbeClipmapIndex)",
+    )
+    .map_err(|e| format!("Bind radiance-only probe center: {e}"))?;
+    bind_shader_operand(&mut library,
+        "FProbeDepth ProbeDepth = DecodeProbeDepth(RadianceCacheDepthAtlas[ProbeAtlasCoord + ProbeTexelCoord].x)",
+        "FProbeDepth ProbeDepth = DecodeProbeDepth(RadianceCacheDepthAtlas.Load(int3(uint2(ProbeAtlasCoord + ProbeTexelCoord),0)))")
+        .map_err(|e| format!("Bind depth texture load: {e}"))?;
+    Ok(library.into_bytes())
+}
+
+/// Select both atlas overloads before linking parallax, trilinear reconstruction and sky resolve.
+fn append_cache_sampling(
+    definitions: &FShaderDefinitions<'_>,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    let entries: &[(&str, &[&str])] = &[
+        ("SampleRadianceCacheProbe", &["float2", "float2", "float"]),
+        ("SampleRadianceCacheProbe", &["uint", "float3", "float"]),
+        (
+            "SampleRadianceCacheProbeWithParallaxCorrection",
+            &["uint3", "uint", "float3", "float3", "float"],
+        ),
+        (
+            "LerpRadianceCacheSample",
+            &["FRadianceCacheSample", "FRadianceCacheSample", "float"],
+        ),
+        (
+            "RadianceCacheResolveSky",
+            &["FRadianceCacheSample", "float3"],
+        ),
+        (
+            "SampleRadianceCacheInterpolated",
+            &[
+                "FRadianceCacheCoverage",
+                "float3",
+                "float3",
+                "float",
+                "float",
+            ],
+        ),
+    ];
+    for (name, types) in entries {
+        let body = definitions
+            .conditional(name, types)
+            .map_err(|e| format!("Link cache sample {name}({types:?}): {e}"))?;
+        output.push(b'\n');
+        output.extend_from_slice(body);
+    }
+    output.push(b'\n');
+    Ok(())
+}
+
+/// Map the mounted gather's texture operands to the packed source and the actual typed history.
+fn bind_radiance_probe_gather(kernel: &mut String) -> Result<(), String> {
+    for (source, target) in [
+        (
+            "GetProbeTraceDataNoOffset(ProbeTraceData[ProbeTraceIndex])",
+            "LoadCacheTrace(ProbeTraceIndex)",
+        ),
+        (
+            "RadianceProbeAtlasTexture[ProbeTexelCoord + ProbeAtlasBaseCoord].xyz",
+            "CacheSourceRadiance(ProbeTexelCoord + ProbeAtlasBaseCoord)",
+        ),
+        (
+            "RadianceProbeAtlasTexture[NeighborTexelCoord + NeighborProbeAtlasBaseCoord].xyz",
+            "CacheSourceRadiance(NeighborTexelCoord + NeighborProbeAtlasBaseCoord)",
+        ),
+        (
+            "DepthProbeAtlasTexture[ProbeTexelCoord + ProbeAtlasBaseCoord]",
+            "CacheSourceDepth(ProbeTexelCoord + ProbeAtlasBaseCoord)",
+        ),
+        (
+            "DepthProbeAtlasTexture[NeighborTexelCoord + NeighborProbeAtlasBaseCoord]",
+            "CacheSourceDepth(NeighborTexelCoord + NeighborProbeAtlasBaseCoord)",
+        ),
+        (
+            "DepthProbeAtlasTexture[ProbeTexelCoordForNeighborOcclusionPosition + ProbeAtlasBaseCoord]",
+            "CacheSourceDepth(ProbeTexelCoordForNeighborOcclusionPosition + ProbeAtlasBaseCoord)",
+        ),
+        (
+            "DepthProbeAtlasTexture[NeighborProbeTexelCoordForOcclusionPosition + NeighborProbeAtlasBaseCoord]",
+            "CacheSourceDepth(NeighborProbeTexelCoordForOcclusionPosition + NeighborProbeAtlasBaseCoord)",
+        ),
+        (
+            "ProbeWorldOffset[TraceData.ProbeIndex].xyz",
+            "CacheRadianceOffset()",
+        ),
+        (
+            "GetProbeTranslatedWorldPosition(NeighborCoord, TraceData.ClipmapIndex, NeighborProbeIndirection.ProbeIndex)",
+            "GetProbeTranslatedWorldPositionNoOffset(NeighborCoord, TraceData.ClipmapIndex)",
+        ),
+        (
+            "BlueNoiseScalar(ProbeTexelCoord + ProbeAtlasBaseCoord, View.StateFrameIndexMod8)",
+            "ScreenNoiseScalar(ProbeTexelCoord + ProbeAtlasBaseCoord, LumenViewFrameIndex() & 7u)",
+        ),
+        (
+            "uint2 TempProbeCoord = uint2(ProbeTraceIndex & TempProbeAtlasResolutionModuloMask, ProbeTraceIndex >> TempProbeAtlasResolutionDivideShift);",
+            "",
+        ),
+        (
+            "RadianceProbeResolution * TempProbeCoord",
+            "CacheTempProbeBase(ProbeTraceIndex)",
+        ),
+        (
+            "RWRadianceProbeAtlasTexture[ProbeTexelCoord + TempProbeAtlasBaseCoord]",
+            "RWFinalRadianceAtlasMip0[ProbeTexelCoord + TempProbeAtlasBaseCoord]",
+        ),
+    ] {
+        bind_shader_operand(kernel, source, target)
+            .map_err(|e| format!("Bind radiance gather resource {source}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Replace one standalone permutation guard while keeping nested preprocessor branches intact.
+pub fn bind_runtime_permutation(
+    kernel: &str,
+    symbol: &str,
+    condition: &str,
+) -> Result<String, String> {
+    let spans = tokens(kernel).map_err(|e| format!("Index {symbol} directives: {e}"))?;
+    let word = |i| {
+        spans
+            .get(i)
+            .map(|span: &Range<usize>| &kernel[span.clone()])
+    };
+    let mut matches = (0..spans.len()).filter(|&i| {
+        word(i) == Some("#") && word(i + 1) == Some("if") && word(i + 2) == Some(symbol)
+    });
+    let begin = matches
+        .next()
+        .ok_or_else(|| format!("Missing #if {symbol}"))?;
+    if matches.next().is_some() {
+        return Err(format!("Ambiguous #if {symbol}"));
+    }
+    let start = spans[begin + 2].end;
+    let next = spans.get(begin + 3).map_or(kernel.len(), |span| span.start);
+    let gap = &kernel[start..next];
+    if !gap.contains('\n')
+        || gap
+            .lines()
+            .next()
+            .is_some_and(|line| line.trim_end().ends_with('\\'))
+    {
+        return Err(format!("Compound condition for {symbol}"));
+    }
+    let mut nesting = 0;
+    for i in begin + 3..spans.len() {
+        if word(i) != Some("#") {
+            continue;
+        }
+        match word(i + 1) {
+            Some("if" | "ifdef" | "ifndef") => nesting += 1,
+            Some("elif" | "else") if nesting == 0 => {
+                return Err(format!("Unexpected alternate branch for {symbol}"));
+            }
+            Some("endif") if nesting == 0 => {
+                let prefix = &kernel[..spans[begin].start];
+                let body = &kernel[start..spans[i].start];
+                let suffix = &kernel[spans[i + 1].end..];
+                return Ok(format!("{prefix}if ({condition}) {{{body}}}{suffix}"));
+            }
+            Some("endif") => nesting -= 1,
+            _ => {}
+        }
+    }
+    Err(format!("Unclosed #if {symbol}"))
+}
+
+/// Connect the native uniform tile generator to the selected trace list and its compact output.
+fn append_uniform_probe_tiles(source: &str, output: &mut Vec<u8>) -> Result<(), String> {
+    let mut kernel = compute_kernel(source, "GenerateUniformProbeTraceTilesCS")
+        .map_err(|e| format!("Load uniform trace tile kernel: {e}"))?;
+    for (operand, binding) in [
+        (
+            "ProbeTraceAllocator[0]",
+            "SceneOutput[ProbeTraceAllocator].x",
+        ),
+        ("MaxProbesToTrace", "SceneOutput[ProbeTraceAllocator].y"),
+        (
+            "RWProbeTraceData[ProbeTraceIndex]",
+            "CachePackedTrace(ProbeTraceIndex)",
+        ),
+        (
+            "ProbeTraceData[ProbeTraceIndex]",
+            "CachePackedTrace(ProbeTraceIndex)",
+        ),
+        (
+            "GetDistanceToCameraFromViewVectorSqr(PrimaryView.TranslatedWorldCameraOrigin - TraceData.ProbeTranslatedWorldCenter)",
+            "dot(TraceData.ProbeTranslatedWorldCenter,TraceData.ProbeTranslatedWorldCenter)",
+        ),
+        ("ForcedUniformLevel", "asuint(ExposurePercentiles.x)"),
+        ("DownsampleDistanceFromCameraSq", "ExposureLogRange.x"),
+        (
+            "RWProbeTraceTileAllocator[0]",
+            "SceneOutput[ProbeTraceTileAllocator].x",
+        ),
+        (
+            "RWProbeTraceTileData[GlobalTraceOffset + TraceTileIndex]",
+            "SceneOutput[ProbeTraceTileData + GlobalTraceOffset + TraceTileIndex]",
+        ),
+    ] {
+        bind_shader_operand(&mut kernel, operand, binding)
+            .map_err(|e| format!("Bind uniform trace tile operand {operand}: {e}"))?;
+    }
+    output.extend_from_slice(b"\n#define USE_RW_PROBE_TRACE_DATA 1\n");
+    output.extend_from_slice(kernel.as_bytes());
+    output.extend_from_slice(b"\n#undef USE_RW_PROBE_TRACE_DATA\n#undef DEBUG_UNIFORM_TRACES\n");
+    Ok(())
+}
+
+/// Link the clipmap math, history blend and six-neighbor visibility kernel from the mounted library.
+pub fn lumen_radiance_gather(interpolation: &[u8], cache: &[u8]) -> Result<Vec<u8>, String> {
+    let coords = FShaderDefinitions::parse(interpolation)
+        .map_err(|e| format!("Index radiance clipmap helpers: {e}"))?;
+    let mut output = Vec::new();
+    coords
+        .append(
+            &mut output,
+            &[
+                ("GetRadianceProbeCoordFloat", &["float3", "uint"]),
+                ("GetRadianceProbeCoord", &["float3", "uint"]),
+                (
+                    "GetProbeTranslatedWorldPositionNoOffset",
+                    &["uint3", "uint"],
+                ),
+            ],
+        )
+        .map_err(|e| format!("Link radiance clipmap transform: {e}"))?;
+    let definitions = FShaderDefinitions::parse(cache)
+        .map_err(|e| format!("Index radiance gather history: {e}"))?;
+    definitions
+        .append(
+            &mut output,
+            &[("UpdateProbeLightingHistory", &["float3", "uint2", "float"])],
+        )
+        .map_err(|e| format!("Link probe history blend: {e}"))?;
+    let source =
+        std::str::from_utf8(cache).map_err(|e| format!("Decode mounted radiance cache: {e}"))?;
+    append_uniform_probe_tiles(source, &mut output)
+        .map_err(|e| format!("Link uniform probe tiles: {e}"))?;
+    let mut kernel = compute_kernel(source, "FilterProbeRadianceWithGatherCS")
+        .map_err(|e| format!("Extract radiance gather: {e}"))?;
+    bind_radiance_probe_gather(&mut kernel)
+        .map_err(|e| format!("Connect radiance source atlas: {e}"))?;
+    let bound = bind_runtime_permutation(&kernel, "SPATIAL_FILTER", "CacheSpatialFilterEnabled()")
+        .map_err(|e| format!("Select radiance gather permutation: {e}"))?;
+    output.push(b'\n');
+    output.extend_from_slice(bound.as_bytes());
+    output.push(b'\n');
+    Ok(output)
+}
+
 /// Link the native probe depth codec, directional offset and priority calculation.
 pub fn lumen_radiance_cache(
     interpolation: &[u8],

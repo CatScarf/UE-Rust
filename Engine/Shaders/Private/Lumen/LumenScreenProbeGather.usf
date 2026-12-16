@@ -441,16 +441,10 @@ bool TraceScreenProbeSurface(float3 direction,uint2 coord,float limit,out float 
     return SampleLumenScreenHistory(coord,trace.hitUVz.xy,trace.hitUVz.z,PreviousRight.w,lighting);
 }
 
-// Restrict near-field tracing to the occlusion interval of the selected clipmap.
-float ScreenProbeTraceLimit(FCacheCoverage grid,bool covered)
+// Select the cache interval only for a fully populated receiver footprint.
+float ScreenProbeTraceLimit(FRadianceCacheCoverage coverage)
 {
-    float maximum=ExposurePercentiles.x;
-    if(covered)
-    {
-        float diagonal=sqrt(3.0f)*grid.cell;
-        maximum=min(maximum,diagonal+diagonal);
-    }
-    return maximum;
+    return coverage.bValid?min(ExposurePercentiles.x,coverage.MinTraceDistanceBeforeInterpolation):ExposurePercentiles.x;
 }
 
 // Continue a rejected or incomplete screen trace through the resident Lumen mesh cards.
@@ -486,10 +480,10 @@ float3 CompleteProbeLighting(float3 color,float3 direction,float travel,bool hit
 
 // Keep terminal black hits distinct from misses eligible for the distant cache and sky.
 float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
-                                  uint2 coord,FCacheCoverage grid,bool covered,float screenDistance,
+                                  uint2 coord,FRadianceCacheCoverage coverage,float screenDistance,
                                   out float distanceToHit,out uint primitive)
 {
-    float maximum=ScreenProbeTraceLimit(grid,covered);
+    float maximum=ScreenProbeTraceLimit(coverage);
     FRayTracedLightingResult result=TraceHardwareScreenProbe(first,descriptor,direction,
         screenDistance,maximum);
     distanceToHit=StoredProbeTraceDistance(min(result.travel,ExposurePercentiles.x));
@@ -500,18 +494,25 @@ float3 ResolveHardwareScreenProbe(uint first,uint descriptor,float3 direction,
         float3 lighting=CompleteProbeLighting(result.radiance,direction,result.travel,true);
         return StoreTraceHit(lighting,ProbeSampleCenter(ProbeSampling).y);
     }
-    if(covered)
+    float3 sky;
+    if(coverage.bValid)
     {
-        float4 distant;
-        if(SampleRadianceCache(grid,ProbePosition,direction,distant))
-        {
-            distanceToHit=StoredProbeTraceDistance(distant.w>=65504.0f?ExposurePercentiles.x:distant.w);
-            return StoreTraceMiss(CompleteProbeLighting(distant.rgb,direction,distant.w,false),coord);
-        }
+        float side=float(ProbeTraceResolution(descriptor));
+        float cone=acosFast(1.0f-rcp(side*side));
+        FRadianceCacheSample distant=SampleRadianceCacheInterpolated(
+            coverage,ProbePosition-Scene[0].xyz,direction,cone,0.5f);
+        sky=distant.Radiance;
+        distanceToHit=distant.TraceHitDistance;
     }
-    distanceToHit=ExposurePercentiles.x;
-    float3 sky=covered?0:CacheSkyRadiance(direction,ProbeTraceResolution(descriptor));
-    return StoreTraceMiss(CompleteProbeLighting(sky,direction,distanceToHit,false),coord);
+    else
+    {
+        sky=CacheSkyRadiance(direction,ProbeTraceResolution(descriptor));
+        distanceToHit=ExposurePercentiles.x;
+    }
+    float3 lighting=CompleteProbeLighting(sky,direction,distanceToHit,false);
+    if(distanceToHit>=65504.0f)distanceToHit=ExposurePercentiles.x;
+    distanceToHit=StoredProbeTraceDistance(distanceToHit);
+    return StoreTraceMiss(lighting,coord);
 }
 #endif
 
@@ -563,8 +564,13 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
 #ifdef DEFERRED_SCREEN_PROBES
     GenerateProbeRays(size,probe,lane);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    FRadianceCacheCoverage coverage=GetRadianceCacheCoverage(
+        ProbePosition-Scene[0].xyz,float3(0,0,0),0.0f);
+#else
     FCacheCoverage grid=CacheCoverage(ProbePosition,false);
     bool covered=ReceiverId!=0 && HasProbeCoverage(grid);
+#endif
 #endif
     uint rayCount=ProbeDirectionWidth()*ProbeDirectionWidth();
     [loop] for(uint sampleIndex=lane;sampleIndex<rayCount;sampleIndex+=64)
@@ -601,7 +607,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
 
                 float depth=dot(ProbePosition-Scene[0].xyz,Scene[3].xyz);
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-                float maximum=ScreenProbeTraceLimit(grid,covered);
+                float maximum=ScreenProbeTraceLimit(coverage);
                 bool retained=TraceScreenProbeSurface(ray,coord,maximum,distance,primitive,lighting);
                 screenDistance=distance;
                 if(retained)
@@ -629,7 +635,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
             }
 #endif
 #if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-            color=ResolveHardwareScreenProbe(first,descriptor,ray,coord,grid,covered,screenDistance,
+            color=ResolveHardwareScreenProbe(first,descriptor,ray,coord,coverage,screenDistance,
                 distanceToHit,update.primitive);
             update.radiance=color;
 #else

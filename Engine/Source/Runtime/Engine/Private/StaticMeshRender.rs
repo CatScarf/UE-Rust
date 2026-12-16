@@ -76,6 +76,32 @@ impl<'a> FStaticMeshBatch<'a> {
             .is_some_and(|r| r.start <= first && r.end > last)
     }
 
+    /// Find a font page even when a single-section primitive bypasses the section array.
+    fn text_page(self) -> Option<&'a super::text_motion::FTextSection> {
+        let group = match self.section {
+            Some(section) => section.polygon_group,
+            None if self.mesh.sections.len() == 1 => self.mesh.sections.first()?.polygon_group,
+            None => return None,
+        };
+        self.mesh.labels.iter().find(|label| label.group == group)
+    }
+
+    /// Resolve indexed local geometry for a font page outside the mesh card owner range.
+    pub fn text_ray_geometry(
+        self,
+    ) -> Option<(
+        usize,
+        &'a super::FPositionVertexBuffer,
+        ue_core::transform::FTransform,
+    )> {
+        self.text_page().map(|label| label.ray_geometry())
+    }
+
+    /// Resolve the component shadow policy for a dynamic text batch.
+    pub fn text_ray_shadow(self) -> Option<bool> {
+        self.text_page().map(|label| label.casts_shadow())
+    }
+
     /// Resolve component bounds only for an intact source interval.
     pub fn ray_tracing_bounds(
         self,
@@ -83,6 +109,9 @@ impl<'a> FStaticMeshBatch<'a> {
         crate::primitive_scene_proxy::FPrimitiveSceneProxy,
         ue_core::box_sphere_bounds::FBoxSphereBounds,
     )> {
+        if let Some(page) = self.text_page() {
+            return Some(page.trace_bounds());
+        }
         if self.mesh.is_displaced() || self.is_transient() {
             return None;
         }

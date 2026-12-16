@@ -44,36 +44,65 @@ impl FSceneProxyRayTracingMaskInfo {
     }
 }
 
-/// Convert each local-to-world basis into the three affine rows consumed by the TLAS.
+/// Convert a component pose to the three affine rows consumed by a TLAS instance.
+fn local_instance(
+    first_face: usize,
+    buffers: &ue_engine::mesh::FPositionVertexBuffer,
+    pose: ue_core::transform::FTransform,
+) -> rhi::FRayTracingGeometryInstance<'_> {
+    let axes: [[f64; 3]; 3] = std::array::from_fn(|axis| {
+        let mut v = [0.; 3];
+        v[axis] = pose.scale[axis];
+        pose.rotation.rotate(v)
+    });
+    let transform = std::array::from_fn(|row| {
+        [
+            axes[0][row] as f32,
+            axes[1][row] as f32,
+            axes[2][row] as f32,
+            pose.translation[row] as f32,
+        ]
+    });
+    rhi::FRayTracingGeometryInstance {
+        first_face,
+        positions: &buffers.positions,
+        indices: &buffers.indices,
+        transform,
+    }
+}
+
+/// Resolve the shared instance list once per primitive, independent of its material count.
 pub(super) fn geometry_instances(
     batch: FStaticMeshBatch<'_>,
 ) -> Option<Arc<[rhi::FRayTracingGeometryInstance<'_>]>> {
     let instances = batch.mesh.ray_tracing_instances()?;
     Some(
         instances
-            .map(|(first_face, buffers, pose)| {
-                let axes: [[f64; 3]; 3] = std::array::from_fn(|axis| {
-                    let mut v = [0.; 3];
-                    v[axis] = pose.scale[axis];
-                    pose.rotation.rotate(v)
-                });
-                let transform = std::array::from_fn(|row| {
-                    [
-                        axes[0][row] as f32,
-                        axes[1][row] as f32,
-                        axes[2][row] as f32,
-                        pose.translation[row] as f32,
-                    ]
-                });
-                rhi::FRayTracingGeometryInstance {
-                    first_face,
-                    positions: &buffers.positions,
-                    indices: &buffers.indices,
-                    transform,
-                }
-            })
+            .map(|(face, buffers, pose)| local_instance(face, buffers, pose))
             .collect(),
     )
+}
+
+/// Build a standalone text instance without allocating a surface-cache card for its font page.
+pub(super) fn text_instance(
+    batch: FStaticMeshBatch<'_>,
+) -> Option<(
+    rhi::FRayTracingInstanceMaskAndFlags,
+    rhi::FRayTracingGeometryInstance<'_>,
+)> {
+    let (first, buffers, pose) = batch.text_ray_geometry()?;
+    let (proxy, _) = batch.ray_tracing_bounds()?;
+    let mut mask = FSceneProxyRayTracingMaskInfo::from(proxy).query_mask();
+    if let Some(material) = batch.resource() {
+        mask.disable_triangle_culling = material.two_sided;
+        mask.dynamic_geometry = material
+            .program
+            .as_ref()
+            .is_some_and(|p| p.vertex_shader.is_some());
+    }
+    mask.reverse_culling = proxy.reverse_culling
+        ^ (mask.dynamic_geometry && pose.scale.into_iter().product::<f64>() < 0.);
+    Some((mask, local_instance(first, buffers, pose)))
 }
 
 /// Aggregate flags across all material sections before choosing one representation per instance.
@@ -109,46 +138,49 @@ pub(super) fn instance_masks(
             sections[index].1 |= wpo;
         });
     }
-    mesh.mesh_card_proxies()
+    let mut sources = mesh
+        .mesh_card_proxies()
         .zip(mesh.mesh_card_bounds())
-        .zip(sections)
-        .enumerate()
-        .map(
-            |(index, (((proxy, _), (bounds, transform)), (two_sided, uses_wpo)))| {
-                let world = bounds.transform_by(transform).scaled(proxy.bounds_scale);
-                if !(proxy.visible_in_ray_tracing || proxy.ray_tracing_far_field)
-                    || (!mesh.is_displaced()
-                        && !mesh.has_component_motion()
-                        && culling.should_cull_instance(proxy, &world))
-                {
-                    return Default::default();
-                }
-                let policy = ray_tracing_wpo::resolve_ray_tracing_wpo_config(
-                    ray_tracing_wpo::FRayTracingWPOInputs {
-                        instanced: proxy.instanced,
-                        nanite_proxy_mesh: mesh.is_nanite_card_instance(index),
-                        materials_use_world_position_offset: uses_wpo,
-                        evaluate_world_position_offset: proxy.evaluate_world_position_offset,
-                        evaluate_world_position_offset_in_ray_tracing: proxy
-                            .evaluate_world_position_offset_in_ray_tracing,
-                        ..Default::default()
-                    },
-                    settings,
-                );
-                if !policy.has_ray_tracing_representation {
-                    return Default::default();
-                }
-                let mut mask = FSceneProxyRayTracingMaskInfo::from(proxy).query_mask();
-                mask.disable_triangle_culling = two_sided;
-                mask.dynamic_geometry = policy.evaluate_in_view(origin, &world, settings);
-                // DXR evaluates local winding before applying the instance transform.
-                let baked = mask.dynamic_geometry || mesh.has_component_motion();
-                mask.reverse_culling = proxy.reverse_culling
-                    ^ (baked && transform.scale.into_iter().product::<f64>() < 0.);
-                mask
-            },
-        )
-        .collect()
+        .zip(sections);
+    let mut masks = Vec::with_capacity(sources.len());
+    let movable = mesh.is_displaced() || mesh.has_component_motion();
+    for (component, bounds) in mesh.ray_tracing_component_bounds() {
+        for (index, (((proxy, _), (_, transform)), (two_sided, uses_wpo))) in
+            component.zip(sources.by_ref())
+        {
+            if !(proxy.visible_in_ray_tracing || proxy.ray_tracing_far_field)
+                || (!movable && culling.should_cull_instance(proxy, &bounds))
+            {
+                masks.push(Default::default());
+                continue;
+            }
+            let policy = ray_tracing_wpo::resolve_ray_tracing_wpo_config(
+                ray_tracing_wpo::FRayTracingWPOInputs {
+                    instanced: proxy.instanced,
+                    nanite_proxy_mesh: mesh.is_nanite_card_instance(index),
+                    materials_use_world_position_offset: uses_wpo,
+                    evaluate_world_position_offset: proxy.evaluate_world_position_offset,
+                    evaluate_world_position_offset_in_ray_tracing: proxy
+                        .evaluate_world_position_offset_in_ray_tracing,
+                    ..Default::default()
+                },
+                settings,
+            );
+            if !policy.has_ray_tracing_representation {
+                masks.push(Default::default());
+                continue;
+            }
+            let mut mask = FSceneProxyRayTracingMaskInfo::from(proxy).query_mask();
+            mask.disable_triangle_culling = two_sided;
+            mask.dynamic_geometry = policy.evaluate_in_view(origin, &bounds, settings);
+            // DXR evaluates local winding before applying the instance transform.
+            let baked = mask.dynamic_geometry || mesh.has_component_motion();
+            mask.reverse_culling = proxy.reverse_culling
+                ^ (baked && transform.scale.into_iter().product::<f64>() < 0.);
+            masks.push(mask);
+        }
+    }
+    masks.into()
 }
 
 /// Evaluate animated positions in the same leaf order as the immutable material stream.

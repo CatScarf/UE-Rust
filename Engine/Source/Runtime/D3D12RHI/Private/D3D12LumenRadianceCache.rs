@@ -223,6 +223,45 @@ pub(super) enum EProbeDispatch {
     Trace,
     Filter,
     Fixup,
+    Allocate,
+    GenerateTiles,
+}
+
+/// Identify which GPU counter became available at this point in the update.
+#[derive(Clone, Copy)]
+pub(super) enum EProbeSetup {
+    Allocated,
+    Selected,
+    Tiles,
+}
+
+impl EProbeSetup {
+    /// Select the single-lane setup kernel without changing the view parameters.
+    fn mode(self) -> u32 {
+        match self {
+            Self::Allocated => 0xffff_fffc,
+            Self::Selected => 0xffff_fffd,
+            Self::Tiles => 0xffff_fffe,
+        }
+    }
+
+    /// Identify the producer and the indirect consumers in the capture graph.
+    fn event(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::Allocated => (
+                "Scene/Lumen/RadianceCache/SetupAllocatedProbesIndirectArgs",
+                &["MaxUpdateBucket"],
+            ),
+            Self::Selected => (
+                "Scene/Lumen/RadianceCache/SetupGenerateProbeTraceTilesIndirectArgs",
+                &["ProbeTraceCost"],
+            ),
+            Self::Tiles => (
+                "Scene/Lumen/RadianceCache/SetupTraceFromProbesIndirectArgs",
+                &["ProbeTraceTileData"],
+            ),
+        }
+    }
 }
 
 impl EProbeDispatch {
@@ -238,7 +277,7 @@ pub(super) struct FProbeDispatch {
 }
 
 impl FProbeDispatch {
-    const COUNT: u32 = EProbeDispatch::Fixup as u32 + 1;
+    const COUNT: u32 = EProbeDispatch::GenerateTiles as u32 + 1;
     const WORDS: u32 = Self::COUNT * 3;
     const NAME: &'static str = "Lumen.RadianceCache.ProbeIndirectArgs";
 
@@ -278,7 +317,7 @@ impl FProbeDispatch {
             },
         };
         #[allow(unsafe_code)]
-        // SAFETY: The view covers exactly three tightly packed dispatch records.
+        // SAFETY: The UAV spans the complete array of tightly packed dispatch records.
         unsafe {
             device.CreateUnorderedAccessView(
                 write.then_some(&self.arguments),
@@ -294,19 +333,18 @@ impl FProbeDispatch {
         &self,
         list: &ID3D12GraphicsCommandList,
         mut dimensions: [u32; 8],
+        stage: EProbeSetup,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
-        dump.begin(
-            "Scene/Lumen/RadianceCache/SetupTraceFromProbesIndirectArgs",
-            &["ProbeTraceTileData"],
-        );
+        let (event, inputs) = stage.event();
+        dump.begin(event, inputs);
         FD3D12DynamicRHI::transition(
             list,
             &self.arguments,
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         );
-        dimensions[7] = 0xffff_fffe;
+        dimensions[7] = stage.mode();
         #[allow(unsafe_code)]
         // SAFETY: Setup uses one group and its first lane owns the argument UAV.
         unsafe {
@@ -314,7 +352,12 @@ impl FProbeDispatch {
             list.Dispatch(1, 1, 1);
         }
         dump.end();
-        let result = dump.buffer(Self::NAME, &self.arguments, "PF_R32_UINT", [3, Self::COUNT]);
+        let result = match stage {
+            EProbeSetup::Tiles => {
+                dump.buffer(Self::NAME, &self.arguments, "PF_R32_UINT", [3, Self::COUNT])
+            }
+            _ => Ok(()),
+        };
         FD3D12DynamicRHI::transition(
             list,
             &self.arguments,
@@ -844,6 +887,12 @@ impl FRadianceCache {
                 }
                 match phase {
                     3 => list.Dispatch(groups[0], groups[1], RESOLUTION.div_ceil(4)),
+                    6 => schedule
+                        .textures
+                        .dispatch_cache(list, EProbeDispatch::Allocate),
+                    9 => schedule
+                        .textures
+                        .dispatch_cache(list, EProbeDispatch::GenerateTiles),
                     7 => schedule
                         .textures
                         .dispatch_cache(list, EProbeDispatch::Trace),
@@ -922,12 +971,16 @@ impl FRadianceCache {
                 };
                 dump.buffer(name, storage, "RadianceCache", [words, 1])
                     .map_err(|e| format!("Read back {event}: {e}"))?;
-                if phase == 9 {
-                    schedule
-                        .textures
-                        .setup_probe_indirect_args(list, dimensions, dump)
-                        .map_err(|e| format!("Schedule probe traces: {e}"))?;
-                }
+                let setup = match phase {
+                    5 => EProbeSetup::Allocated,
+                    6 => EProbeSetup::Selected,
+                    9 => EProbeSetup::Tiles,
+                    _ => continue,
+                };
+                schedule
+                    .textures
+                    .setup_probe_indirect_args(list, dimensions, setup, dump)
+                    .map_err(|e| format!("Schedule probe work after {event}: {e}"))?;
             }
             schedule
                 .textures

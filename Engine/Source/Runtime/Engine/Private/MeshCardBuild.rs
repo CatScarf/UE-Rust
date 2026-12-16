@@ -614,7 +614,7 @@ impl FStaticMeshInstance {
     )> {
         let index = self.card_instance(first)?;
         let source = self.card_build.get(index)?;
-        if !source.range.contains(&last) {
+        if source.proxy.instanced || !source.range.contains(&last) {
             return None;
         }
         let bounds = source
@@ -623,6 +623,32 @@ impl FStaticMeshInstance {
             .transform_by(source.transform)
             .scaled(source.proxy.bounds_scale);
         Some((source.proxy, bounds))
+    }
+
+    /// Build one visibility bound per component while retaining the original TLAS slot ranges.
+    pub fn ray_tracing_component_bounds(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            std::ops::Range<usize>,
+            ue_core::box_sphere_bounds::FBoxSphereBounds,
+        ),
+    > + '_ {
+        use ue_core::box_sphere_bounds::FBoxSphereBoundsBuilder;
+        self.mesh_card_components().map(|range| {
+            let sources = &self.card_build[range.clone()];
+            let first = &sources[0];
+            let bounds = if first.proxy.instanced {
+                let mut builder = FBoxSphereBoundsBuilder::default();
+                for source in sources {
+                    builder.append_transformed_box(source.task.bounds, source.transform);
+                }
+                builder.finish().unwrap_or_default()
+            } else {
+                first.task.bounds.transform_by(first.transform)
+            };
+            (range, bounds.scaled(first.proxy.bounds_scale))
+        })
     }
 
     /// Keep source component spans intact after flattening sections into a shared draw.

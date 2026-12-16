@@ -671,12 +671,13 @@ impl FSceneTextures {
         &self,
         list: &ID3D12GraphicsCommandList,
         dimensions: [u32; 8],
+        stage: radiance_cache::EProbeSetup,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
         self.bind_sky_table(list, FSkyLightCapture::SETUP_TABLE);
         self.probe_atlas
             .dispatch
-            .setup(list, dimensions, dump)
+            .setup(list, dimensions, stage, dump)
             .map_err(|e| format!("Set up cache dispatches: {e}"))?;
         self.sample_sky(list);
         Ok(())

@@ -1054,7 +1054,12 @@ impl FSceneRenderer {
             if let Some(section) = batch
                 && !section.is_empty()
             {
-                if inline && !ray_culling.should_cull_batch(section) {
+                let text_shadow = section.text_ray_shadow();
+                if inline
+                    && (hardware.text_meshes || text_shadow.is_none())
+                    && !ray_culling.should_cull_batch(section)
+                {
+                    let cast_shadow = text_shadow.unwrap_or(cast_shadow);
                     use lumen_hardware_ray_tracing_materials::FHitGroupRootConstants;
                     let surface = section.resource();
                     let blend = surface
@@ -1076,23 +1081,37 @@ impl FSceneRenderer {
                         .transpose()
                         .map_err(|e| format!("Resolve hardware draw {primitive}: {e}"))?
                         .unwrap_or(rhi::FRayTracingSceneInstanceId::INVALID);
+                    let page = ray_tracing_instance_mask::text_instance(section);
+                    let scene_base = if page.is_some() {
+                        rhi::FRayTracingSceneInstanceId::INVALID
+                    } else {
+                        scene_base
+                    };
                     let id = (section.mesh.render_id(), scene_base);
-                    let (_, masks, instances) = previous_masks
-                        .take()
-                        .filter(|(key, _, _)| *key == id)
-                        .unwrap_or_else(|| {
-                            (
-                                id,
-                                ray_tracing_instance_mask::instance_masks(
-                                    section,
-                                    view.surface_override.is_some(),
-                                    &ray_culling,
-                                    hardware,
-                                    view.origin.map(f64::from),
-                                ),
-                                ray_tracing_instance_mask::geometry_instances(section),
-                            )
-                        });
+                    let (_, masks, instances) = if let Some((mask, instance)) = page {
+                        (
+                            id,
+                            std::sync::Arc::<[_]>::from([mask]),
+                            Some(std::sync::Arc::<[_]>::from([instance])),
+                        )
+                    } else {
+                        previous_masks
+                            .take()
+                            .filter(|(key, _, _)| *key == id)
+                            .unwrap_or_else(|| {
+                                (
+                                    id,
+                                    ray_tracing_instance_mask::instance_masks(
+                                        section,
+                                        view.surface_override.is_some(),
+                                        &ray_culling,
+                                        hardware,
+                                        view.origin.map(f64::from),
+                                    ),
+                                    ray_tracing_instance_mask::geometry_instances(section),
+                                )
+                            })
+                    };
                     layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
                         scene_base,
                         dynamic: ray_tracing_instance_mask::dynamic_geometry(
@@ -1102,6 +1121,7 @@ impl FSceneRenderer {
                         local: instances
                             .as_ref()
                             .map(|instances| rhi::FRayTracingGeometrySource {
+                                standalone: page.is_some(),
                                 instances: std::sync::Arc::clone(instances),
                                 face_order: section.ray_tracing_face_order(),
                             }),
@@ -1110,7 +1130,9 @@ impl FSceneRenderer {
                         user_data: binding.user_data(),
                         stride: section.layout().1,
                     });
-                    previous_masks = Some((id, masks, instances));
+                    if page.is_none() {
+                        previous_masks = Some((id, masks, instances));
+                    }
                 }
                 layout
                     .geometry(section.geometry())

@@ -148,13 +148,29 @@ fn validate_dispatches(frame: &Frame, updates: usize) -> Outcome<()> {
     let words =
         counters(frame, &file).map_err(|e| format!("Read indirect dispatch dimensions: {e}"))?;
     let (records, tail) = words.as_chunks::<3>();
-    if records.len() != 3 || !tail.is_empty() {
+    if !matches!(records.len(), 3 | 5) || !tail.is_empty() {
         return Err(format!(
-            "Expected three dispatch records, found {} words",
+            "Expected three or five dispatch records, found {} words",
             words.len()
         ));
     }
     let count = u32::try_from(updates).map_err(|e| format!("Convert probe allocation: {e}"))?;
+    if let [_, _, _, resident, selected] = records {
+        let expected = [count.div_ceil(64), 1, 1];
+        if selected != &expected {
+            return Err(format!(
+                "GenerateUniformProbeTraceTiles dispatched {selected:?}, expected {expected:?}"
+            ));
+        }
+        if resident[1..] != [1, 1]
+            || resident[0] > (128u32 * 128).div_ceil(64)
+            || resident[0] < selected[0]
+        {
+            return Err(format!(
+                "Invalid allocation dispatch {resident:?} for {selected:?} selected groups"
+            ));
+        }
+    }
     let wrapped = trace_groups(frame, updates).map_err(|e| format!("Validate trace tiles: {e}"))?;
     let stages = [
         ("TraceProbes", 32u32),

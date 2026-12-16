@@ -142,6 +142,7 @@ r.LumenScene.Radiosity.ProbeOcclusionStrength=0.625
 r.LumenScene.Radiosity.Temporal.FixedJitterIndex=-1
 r.LumenScene.Radiosity.SpatialFilterProbes=1
 r.LumenScene.Radiosity.SpatialFilterProbes.KernelSize=2
+r.RayTracing.Geometry.Text=0
 r.RayTracing.Geometry.StaticMeshes.WPO.CullingRadius=2000
 r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO=-1
 r.RayTracing.Geometry.NaniteProxies.WPO=0
@@ -232,6 +233,7 @@ r.Lumen.Reflections.DistantScreenTraces.StepOffsetBias=-0.25
             .map_err(|e| format!("Encode any-hit mode: {e}"))?,
         0xa0003000
     );
+    assert!(!quality.hardware_ray_tracing.text_meshes);
     check_wpo_policy(quality.hardware_ray_tracing);
     assert!(!trace.mesh_section_visibility_test);
     assert!(trace.force_two_sided_shadows);
@@ -439,6 +441,7 @@ fn check_indexed_instances() -> Result<(), String> {
         user_data: 4,
         stride: 5,
         local: Some(FRayTracingGeometrySource {
+            standalone: false,
             instances: [instance(0, 3.), instance(2, -7.)].into(),
             face_order,
         }),
@@ -488,6 +491,39 @@ fn check_indexed_instances() -> Result<(), String> {
             .collect::<Vec<_>>(),
         [3., 0.]
     );
+    let mut glyphs = render_core::FShaderParameters::default();
+    glyphs.push([0.; 3], 0.);
+    glyphs.push([1.; 3], 2.);
+    for _ in 0..2 {
+        for _ in 0..4 {
+            glyphs.push([0.; 3], 0.);
+        }
+        glyphs.push([0., 0., f32::from_bits(u32::MAX)], 0.);
+    }
+    let page = rhi::FRHIRayTracingGeometry {
+        source: &glyphs,
+        scene_base: rhi::FRayTracingSceneInstanceId::INVALID,
+        local: Some(FRayTracingGeometrySource {
+            standalone: true,
+            instances: [instance(10, 7.)].into(),
+            face_order: &[11, 10],
+        }),
+        instance_masks: [rhi::FRayTracingInstanceMaskAndFlags::new(
+            true, true, true, true,
+        )]
+        .into(),
+        user_data: 1 << 28,
+        stride: 5,
+        dynamic: None,
+    };
+    let text = FRayTracingSceneBuildParams::collect(&[page])
+        .map_err(|e| format!("Trace standalone font page: {e}"))?;
+    assert_eq!(text.segments[0].mask, 0x31);
+    assert_eq!(text.positions, positions);
+    assert_eq!(text.indices16, indices.map(|i| i as u16));
+    assert!(text.instances().any(|(_, instance)| instance.id
+        == rhi::FRayTracingSceneInstanceId::INVALID
+        && instance.transform[0][3] == 7.));
     let mut overflow = make(&[1, 2, 0, 3]);
     overflow.scene_base = rhi::FRayTracingSceneInstanceId::new(0x00ff_fffe)
         .map_err(|e| format!("Reserve last valid TLAS entry: {e}"))?;
@@ -608,6 +644,22 @@ fn check_render_bounds() -> Result<(), String> {
         .map_err(|e| format!("Apply extension: {e}"))?;
     assert_eq!(component.mesh_data_box(), [[19., -2., -3.], [58., 2., 3.]]);
     assert!(FBoxSphereBounds::from_property(&bytes[..27]).is_err());
+    let local = FBoxSphereBounds {
+        origin: [0.; 3],
+        box_extent: [1., 2., 2.],
+        sphere_radius: 2.,
+    };
+    let mut group = FBoxSphereBoundsBuilder::default();
+    let mut pose = FTransform::identity();
+    pose.translation = [-4., 0., 0.];
+    group.append_transformed_box(local, pose);
+    pose.translation = [4., 0., 0.];
+    pose.scale = [-1., 1., 1.];
+    group.append_transformed_box(local, pose);
+    let world = group.finish().ok_or("Missing instance bounds")?.scaled(2.);
+    assert_eq!(world.origin, [0.; 3]);
+    assert_eq!(world.box_extent, [10., 4., 4.]);
+    assert_eq!(world.sphere_radius, 2. * 33f64.sqrt());
     use ue_engine::static_material::{FMeshMaterialKey, FMeshSectionInfo, FMeshSectionInfoMap};
     let mut sections = FMeshSectionInfoMap::default();
     sections.set(

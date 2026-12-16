@@ -118,8 +118,7 @@ uint CachePriority(uint2 age,uint level)
 void UpdatePriorityHistogram(uint slot,uint3 coord,uint level,float3 relative)
 {
     uint bucket=CachePriority(SceneOutput[CacheAge+slot],level);
-    float distanceToCamera=length(relative);
-    uint cost=distanceToCamera*distanceToCamera>=ExposureLogRange.x?1:4;
+    uint cost=dot(relative,relative)>=ExposureLogRange.x?1u:4u;
     uint position=coord.x|(coord.y<<8)|(coord.z<<16)|(level<<24);
     SceneOutput[CacheWork+slot]=uint2(position|0x80000000u,bucket|(uint(cost==4)<<4));
     InterlockedAdd(SceneOutput[CacheHistogram+bucket].x,cost);
@@ -271,11 +270,17 @@ void StoreCacheTrace(uint index,uint slot,uint cell,bool forceHalf,bool first)
     SceneOutput[address+1]=words.zw;
 }
 
+// Read the two packed records shared by tile generation and the trace dispatch.
+float4 CachePackedTrace(uint index)
+{
+    uint address=ProbeTraceData+2*index;
+    return asfloat(uint4(SceneOutput[address],SceneOutput[address+1]));
+}
+
 // Decode the same payload for ray generation, neighboring taps and final border generation.
 FProbeTraceData LoadCacheTrace(uint index)
 {
-    uint address=ProbeTraceData+2*index;
-    uint4 words=uint4(SceneOutput[address],SceneOutput[address+1]);
+    uint4 words=asuint(CachePackedTrace(index));
 #if UE_EXTERNAL_BRDF
     return GetProbeTraceDataNoOffset(asfloat(words));
 #else
@@ -329,6 +334,7 @@ void AllocateProbeTraces(uint slot)
     SceneOutput[2+cell].y=cost;
 }
 
+#if !UE_EXTERNAL_BRDF || !UE_INLINE_RAY_TRACING
 // Reserve contiguous 8x8 tiles for one allocated probe at its selected resolution.
 void GenerateUniformProbeTraceTiles(uint index)
 {
@@ -358,3 +364,4 @@ void GenerateUniformProbeTraceTiles(uint index)
         SceneOutput[ProbeTraceTileData+base+i]=tile;
     }
 }
+#endif

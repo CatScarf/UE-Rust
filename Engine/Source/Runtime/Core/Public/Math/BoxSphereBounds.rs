@@ -19,6 +19,10 @@ impl FBoxSphereBoundsBuilder {
             None => next,
         });
     }
+    /// Accumulate a transformed instance box using its world diagonal as the enclosing radius.
+    pub fn append_transformed_box(&mut self, bounds: FBoxSphereBounds, transform: FTransform) {
+        self.append(bounds.transformed_box(transform));
+    }
 
     /// Distinguish empty input from a point at the origin.
     pub fn finish(self) -> Option<FBoxSphereBounds> {
@@ -130,6 +134,13 @@ impl FBoxSphereBounds {
             box_extent: extent,
             sphere_radius: (scale * self.sphere_radius).min((x * x + y * y + z * z).sqrt()),
         }
+    }
+
+    /// Form a sphere after transforming the local box into world space.
+    pub fn transformed_box(self, transform: FTransform) -> Self {
+        let mut world = self.transform_by(transform);
+        world.sphere_radius = Self::length(world.box_extent);
+        world
     }
 
     /// Apply the component bounds scale about the world-space center.

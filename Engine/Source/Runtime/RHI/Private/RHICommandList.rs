@@ -21,6 +21,8 @@ pub struct FRayTracingGeometryInstance<'a> {
 
 /// Map acceleration structure primitives to the original packed material leaves.
 pub struct FRayTracingGeometrySource<'a> {
+    /// A component-local page carries one transform and no mesh card owner index.
+    pub standalone: bool,
     pub instances: Arc<[FRayTracingGeometryInstance<'a>]>,
     pub face_order: &'a [usize],
 }

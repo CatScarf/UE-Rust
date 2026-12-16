@@ -659,6 +659,9 @@ impl FStaticMeshInstance {
         self.faces = faces;
         self.normals = normals;
         self.tangents = Self::world_tangents(&self.local_tangents, next);
+        for label in &mut self.labels {
+            label.refit(next);
+        }
         for build in &mut self.card_build {
             build.transform = next.child(build.local, [false; 3]);
         }
@@ -1234,6 +1237,7 @@ impl FStaticMeshScene {
                                         index,
                                         first,
                                         batch.layout,
+                                        *transform,
                                     ));
                                     text_materials.insert(index, batch.resource);
                                 }

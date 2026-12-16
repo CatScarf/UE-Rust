@@ -5,16 +5,13 @@
 #include "../ReflectionEnvironmentShaders.usf"
 
 // Round radiance in the pre-exposed R11G11B10 target before returning to scene units.
-uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale,bool filtered)
+uint2 StoreCacheLighting(float3 value,uint slot,uint2 texel,uint scale)
 {
     uint frame=LumenViewFrameIndex()&7u;
-    uint2 xy=uint2(slot%128,slot/128)*CacheSide+texel;
+    uint2 xy=CacheAtlasTile(slot)*CacheSide+texel;
     float3 color=max(value,0.)*(1./16.);
 #if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
-    if(filtered)
-        color=QuantizeForFloatRenderTarget(color,ScreenNoiseScalar(xy,frame));
-    else
-        color=QuantizeForFloatRenderTarget(color,int3(xy/scale,frame));
+    color=QuantizeForFloatRenderTarget(color,int3(xy/scale,frame));
     float3 stored=UnpackR11G11B10F(PackR11G11B10F(max(color,0)));
     return EncodeSHRecord(float4(stored*16.,0));
 #else
@@ -70,7 +67,7 @@ void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
     depth=distance>=1e9?65535u:((f32tof16(min(abs(distance),65503))&0x7ffe)|(distance>0?32768u:0u));
 #endif
     if(distance>=1e9)radiance=CacheSkyRadiance(direction,side);
-    uint2 record=StoreCacheLighting(radiance,slot,coord*scale,scale,false);
+    uint2 record=StoreCacheLighting(radiance,slot,coord*scale,scale);
     record.y|=depth<<16;
     uint address=CacheAtlas+slot*CacheSide*CacheSide+scale*(coord.y*CacheSide+coord.x);
     SceneOutput[address]=record;
@@ -121,6 +118,195 @@ uint2 TempProbeAtlasBase(uint traceIndex,uint width)
     return uint2(traceIndex&(columns-1),traceIndex>>firstbithigh(columns))*CacheSide;
 }
 
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+// Resolve a native atlas address into a slot-major raw trace record.
+uint2 CacheSourceRecord(uint2 coord)
+{
+    if(any(coord>=ProbeAtlasSize*CacheSide))return 0;
+    uint2 tile=coord/CacheSide;
+    uint slot=tile.x+tile.y*ProbeColumns;
+    uint2 texel=coord%CacheSide;
+    return SceneOutput[CacheAtlas+(slot*CacheSide+texel.y)*CacheSide+texel.x];
+}
+
+// Keep the gather and history interpolation in cached lighting pre-exposure.
+float3 CacheSourceRadiance(uint2 coord)
+{
+    return CacheColor(CacheSourceRecord(coord))*(1.0f/16.0f);
+}
+
+// Preserve both material flags for the mounted depth decoder.
+uint CacheSourceDepth(uint2 coord)
+{
+    return CacheSourceRecord(coord).y>>16;
+}
+
+// Use the temporary atlas row pitch selected for this trace budget.
+uint2 CacheTempProbeBase(uint traceIndex)
+{
+    uint width,height;
+    RWFinalRadianceAtlasMip0.GetDimensions(width,height);
+    return TempProbeAtlasBase(traceIndex,width);
+}
+
+// Match the radiance-only permutation where relocation is reserved for irradiance probes.
+float3 CacheRadianceOffset()
+{
+    return float3(0,0,0);
+}
+
+// Select the same permutation for every thread in a dispatch.
+bool CacheSpatialFilterEnabled()
+{
+    return asuint(ExposureLogRange.y)!=0;
+}
+
+// Recover the translated clipmap corner from the live update buffer.
+float3 GetRadianceProbeClipmapCornerTWS(uint level)
+{
+    return CacheClipmap(level,true).xyz;
+}
+
+// Recover cell spacing independently for each clipmap.
+float GetRadianceProbeClipmapCellSize(uint level)
+{
+    return CacheClipmap(level,true).w;
+}
+
+// Start radiance queries beyond the far corner of the interpolation cell.
+float GetRadianceProbeTMin(uint level)
+{
+    return sqrt(3.0f)*GetRadianceProbeClipmapCellSize(level);
+}
+
+struct FProbeIndirectionDesc
+{
+    uint ProbeIndex;
+    bool bValid;
+};
+
+// Convert the sparse table's one-based references into physical atlas indices.
+FProbeIndirectionDesc GetProbeIndirection(uint3 cell,uint level)
+{
+    uint key=SceneOutput[2+CacheCellID(level,cell)].x;
+    FProbeIndirectionDesc desc;
+    desc.ProbeIndex=key-1;
+    desc.bValid=key!=0 && key<=CacheSlots;
+    return desc;
+}
+
+// Discard non-finite history before stochastic format conversion.
+float3 CacheFiniteLighting(float3 value)
+{
+    return select(isfinite(value),value,0.0f);
+}
+
+#define MakeFinite CacheFiniteLighting
+#define RadianceProbeResolution CacheSide
+#define RadianceProbeClipmapResolution CacheGrid
+#define ProbeAtlasResolutionModuloMask (ProbeColumns-1u)
+#define ProbeAtlasResolutionDivideShift firstbithigh(ProbeColumns)
+#define FinalProbeResolution FinalProbeSide
+#define FinalRadianceAtlasMaxMip 0u
+#define RADIANCE_CACHE_SKY_VISIBILITY 0
+#define SpatialFilterMaxRadianceHitAngle AdaptationSpeed.x
+#define NewDataTemporalWeight AdaptationSpeed.y
+#include "/Engine/Generated/LumenRadianceCacheGather.ush"
+
+// Resolve the finalized indirection table independently of the allocation UAV.
+uint CacheReadProbeIndex(uint3 coord,uint level)
+{
+    uint key=ReflectionSceneColor[2+CacheCellID(level,coord)].x;
+    return key!=0 && key<=CacheSlots?key-1u:0xffffffffu;
+}
+
+// Bind the translated corner and spacing from the completed clipmap.
+float3 CacheReadCorner(uint level)
+{
+    return CacheClipmap(level,false).xyz;
+}
+
+// Preserve the clipmap's native floating point spacing for parallax and occlusion.
+float CacheReadCellSize(uint level)
+{
+    return CacheClipmap(level,false).w;
+}
+
+// Use the same interval for marking, ray continuation and sphere projection.
+float CacheReadTMin(uint level)
+{
+    return sqrt(3.0f)*CacheReadCellSize(level);
+}
+
+// Reduce axis fades in their declared order.
+float CacheClipmapMinimum(float x,float y,float z)
+{
+    return min(min(x,y),z);
+}
+
+#define RayIntersectSphere CacheIntersectSphere
+#define GetRadianceProbeCoordFloat CacheReadProbeCoordFloat
+#define GetProbeTranslatedWorldPositionNoOffset CacheReadProbeCenter
+#define GetProbeIndexFromIndirectionTexture CacheReadProbeIndex
+#define GetRadianceProbeClipmapCornerTWS CacheReadCorner
+#define GetRadianceProbeClipmapCellSize CacheReadCellSize
+#define GetRadianceProbeTMin CacheReadTMin
+#define NumRadianceProbeClipmaps CacheLevels
+#define InvClipmapFadeSize 1.0f
+#define min3 CacheClipmapMinimum
+#define GlobalTrilinearClampedSampler RadianceCacheSampler
+#define ProbeAtlasResolutionInProbes ProbeAtlasSize
+#define InvProbeAtlasResolutionInProbes rcp(float2(ProbeAtlasSize))
+#define RadianceProbeUVToFinalUVScaleBias (float2(CacheSide,ProbeBorder)/float(FinalProbeSide))
+#define ReprojectionRadiusScale asfloat(ReflectionSceneColor[CacheInterpolation].x)
+#define RadianceCacheOneOverCachedLightingPreExposure 16.0f
+#define RADIANCE_CACHE_STOCHASTIC_INTERPOLATION 0
+#define RADIANCE_CACHE_DEPTH_TEST_SPHERE_PARALLAX 0
+#define INVALID_PROBE_INDEX 0xffffffffu
+#ifndef FLATTEN
+#define CACHE_DEFINED_FLATTEN 1
+#define FLATTEN [flatten]
+#endif
+#include "/Engine/Generated/LumenRadianceCacheInterpolation.ush"
+#ifdef CACHE_DEFINED_FLATTEN
+#undef FLATTEN
+#undef CACHE_DEFINED_FLATTEN
+#endif
+#undef INVALID_PROBE_INDEX
+#undef RADIANCE_CACHE_DEPTH_TEST_SPHERE_PARALLAX
+#undef RADIANCE_CACHE_STOCHASTIC_INTERPOLATION
+#undef RadianceCacheOneOverCachedLightingPreExposure
+#undef ReprojectionRadiusScale
+#undef RadianceProbeUVToFinalUVScaleBias
+#undef InvProbeAtlasResolutionInProbes
+#undef ProbeAtlasResolutionInProbes
+#undef GlobalTrilinearClampedSampler
+#undef min3
+#undef InvClipmapFadeSize
+#undef NumRadianceProbeClipmaps
+#undef GetRadianceProbeTMin
+#undef GetRadianceProbeClipmapCellSize
+#undef GetRadianceProbeClipmapCornerTWS
+#undef GetProbeIndexFromIndirectionTexture
+#undef GetProbeTranslatedWorldPositionNoOffset
+#undef GetRadianceProbeCoordFloat
+#undef RayIntersectSphere
+#undef DEBUG_VISUALIZE_INVALID_COVERAGE
+#undef VISUALIZE_PROBE_DEPTH
+#undef TRACE_THROUGH_PROBE_DEPTHS_REFERENCE
+#undef SIMPLE_SPHERE_PARALLAX
+
+#undef NewDataTemporalWeight
+#undef SpatialFilterMaxRadianceHitAngle
+#undef RADIANCE_CACHE_SKY_VISIBILITY
+#undef FinalRadianceAtlasMaxMip
+#undef FinalProbeResolution
+#undef ProbeAtlasResolutionDivideShift
+#undef ProbeAtlasResolutionModuloMask
+#undef RadianceProbeClipmapResolution
+#undef RadianceProbeResolution
+#undef MakeFinite
+#else
 // Apply the visibility-weighted gather before blending a reprojected probe.
 void FilterRadianceCache(FProbeTraceData traceData,uint traceIndex,uint ray)
 {
@@ -183,9 +369,11 @@ void FilterRadianceCache(FProbeTraceData traceData,uint traceIndex,uint ray)
     RWFinalRadianceAtlasMip0.GetDimensions(width,height);
     uint2 dst=TempProbeAtlasBase(traceIndex,width)+coordInProbe;
     if(any(dst>=uint2(width,height)))return;
-    uint2 value=StoreCacheLighting(filtered,slot,coordInProbe,1,true);
+    uint2 value=StoreCacheLighting(filtered,slot,coordInProbe,1);
     RWFinalRadianceAtlasMip0[dst]=CacheColor(value)*(1./16.);
 }
+#endif
+
 
 // Translate a padded texel into the canonical equal-area direction tile.
 uint2 WrapCacheBorder(uint2 pixel)
@@ -230,6 +418,14 @@ void WriteProbeDispatch(uint pass,uint2 groups,uint count)
     RWProbeIndirectArgs[pass*3+2]=count;
 }
 
+// Schedule only resident slots or selected traces after their producing dispatch.
+void SetupProbeWork(bool allocated)
+{
+    uint2 traces=SceneOutput[ProbeTraceAllocator];
+    uint count=allocated?min(SceneOutput[0].y,CacheSlots):min(traces.x,traces.y);
+    WriteProbeDispatch(allocated?3u:4u,uint2((count+63u)/64u,1u),1u);
+}
+
 // Clamp the live allocator to physical capacity before issuing any indirect work.
 void SetupTraceFromProbesIndirectArgs()
 {
@@ -270,7 +466,12 @@ void DispatchFilterTile(uint3 group,uint lane)
 {
     uint2 coord=group.xy*8+uint2(lane&7,lane>>3);
     if(any(coord>=CacheSide))return;
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    uint2 local=uint2(lane&7,lane>>3);
+    FilterProbeRadianceWithGatherCS(group,uint3(local,0),uint3(coord,0));
+#else
     FilterRadianceCache(LoadCacheTrace(group.z),group.z,coord.y*CacheSide+coord.x);
+#endif
 }
 
 // Execute separate reset, allocation and tracing dispatches with UAV ordering between them.
@@ -280,6 +481,8 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
     uint mode=(IntegrateProbes>>16)&15u;
     if(IntegrateProbes==0xffffffffu)FixupCacheBorders(group,lane);
+    else if(IntegrateProbes==0xfffffffcu){if(lane==0)SetupProbeWork(true);}
+    else if(IntegrateProbes==0xfffffffdu){if(lane==0)SetupProbeWork(false);}
     else if(IntegrateProbes==0xfffffffeu){if(lane==0)SetupTraceFromProbesIndirectArgs();}
     else if(mode>=14)DispatchSkyCapture(group.xy,lane,IntegrateProbes>>20,mode==15);
     else if(mode==0)PrepareRadianceCache(group.x*64+lane);
@@ -292,7 +495,11 @@ void UpdateRadianceCacheCS(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     else if(mode==5){if(lane==0)SelectMaxPriorityBucket();}
 
     else if(mode==6)AllocateProbeTraces(group.x*64+lane);
+#if UE_EXTERNAL_BRDF && UE_INLINE_RAY_TRACING
+    else if(mode==9)GenerateUniformProbeTraceTilesCS(group.x*64+lane);
+#else
     else if(mode==9)GenerateUniformProbeTraceTiles(group.x*64+lane);
+#endif
     else if(mode==7)DispatchTraceTile(group,lane);
     else DispatchFilterTile(group,lane);
 }

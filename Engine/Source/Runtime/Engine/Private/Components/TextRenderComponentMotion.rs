@@ -1,11 +1,13 @@
 use super::{FStaticMeshInstance, scene_proxy::FDisplacedMesh};
 use crate::text_render::{FTextLayout, UTextRenderComponent};
 use std::collections::BTreeMap;
+use ue_core::box_sphere_bounds::FBoxSphereBounds;
 use ue_core::transform::FTransform;
 
 pub(super) struct FTextSection {
     name: String,
     relative: FTransform,
+    world: FTransform,
     pub(super) group: usize,
     first: usize,
     layout: FTextLayout,
@@ -19,10 +21,12 @@ impl FTextSection {
         group: usize,
         first: usize,
         layout: FTextLayout,
+        parent: FTransform,
     ) -> Self {
         Self {
             name: label.name.clone(),
             relative: label.relative,
+            world: parent.child(label.relative, [false; 3]),
             group,
             first,
             layout,
@@ -33,6 +37,36 @@ impl FTextSection {
     /// Identify actors with transient label geometry for the hardware upload pass.
     pub(super) fn changed(&self) -> bool {
         self.live.is_some()
+    }
+
+    /// Keep paragraph culling in step with the parent actor pose.
+    pub(super) fn refit(&mut self, parent: FTransform) {
+        self.world = parent.child(self.relative, [false; 3]);
+    }
+
+    /// Place the aligned page in the component's local-to-world frame.
+    pub(super) fn ray_geometry(&self) -> (usize, &super::FPositionVertexBuffer, FTransform) {
+        let bounds = self.layout.local_bounds;
+        let mut pose = self.world;
+        pose.translation = pose.position([0., 0., bounds.origin[2] + bounds.box_extent[2]]);
+        (self.first, &self.layout.vertices, pose)
+    }
+
+    /// Read the shadow policy from the primitive that owns the glyphs.
+    pub(super) fn casts_shadow(&self) -> bool {
+        self.layout.casts_shadow()
+    }
+
+    /// Enclose the transformed paragraph box in its world-space diagonal sphere.
+    pub(super) fn trace_bounds(
+        &self,
+    ) -> (
+        crate::primitive_scene_proxy::FPrimitiveSceneProxy,
+        FBoxSphereBounds,
+    ) {
+        let proxy = self.layout.proxy();
+        let bounds = self.layout.local_bounds.transformed_box(self.world);
+        (proxy, bounds.scaled(proxy.bounds_scale))
     }
 
     /// Return the inherited label without allocating a replacement string.
@@ -115,7 +149,9 @@ impl FStaticMeshInstance {
         let mut spans = Vec::with_capacity(self.labels.len());
         for label in &self.labels {
             let text = label.resolve(values);
-            let mut glyphs = label.layout.geometry(text);
+            let (mut glyphs, bounds) = label.layout.geometry(text);
+            let vertices = FTextLayout::page_vertices(&glyphs, bounds)
+                .map_err(|e| format!("Update font page {}: {e}", label.name))?;
             let start = suffix.mesh.triangles.len();
             if !glyphs.triangles.is_empty() {
                 glyphs.materials.push(label.name.clone());
@@ -131,7 +167,7 @@ impl FStaticMeshInstance {
                 .ok_or_else(|| format!("No section for {}", label.name))?;
             let range = first + start..first + suffix.mesh.triangles.len();
             let live = (text != label.initial()).then(|| text.to_owned());
-            spans.push((index, range, live));
+            spans.push((index, range, live, bounds, vertices));
         }
         let mesh = suffix.mesh;
         let points: Vec<_> = mesh
@@ -159,7 +195,10 @@ impl FStaticMeshInstance {
         self.uv0.extend(mesh.uv0);
         self.groups.truncate(first);
         self.groups.extend(mesh.polygon_groups);
-        for (label, (index, range, live)) in self.labels.iter_mut().zip(spans) {
+        for (label, (index, range, live, bounds, vertices)) in self.labels.iter_mut().zip(spans) {
+            label.layout.vertices = vertices;
+            label.layout.local_bounds = bounds;
+            label.refit(parent);
             label.first = range.start;
             label.live = live;
             self.sections[index].set_text_range(range);

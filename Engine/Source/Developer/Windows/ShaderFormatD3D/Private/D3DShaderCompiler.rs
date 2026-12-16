@@ -220,6 +220,8 @@ struct FSceneShaderLibrary {
     feedback_compaction: Vec<u8>,
     eye_adaptation: Vec<u8>,
     radiance_cache: Vec<u8>,
+    radiance_gather: Vec<u8>,
+    radiance_interpolation: Vec<u8>,
     sky_atmosphere: Vec<u8>,
     reflection_environment: Vec<u8>,
     radiosity: Vec<u8>,
@@ -632,9 +634,22 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             .map_err(|e| format!("Read Lumen sky lookup: {e}"))?,
     )
     .map_err(|e| format!("Link reflection environment: {e}"))?;
+    let interpolation = read("/Engine/Private/Lumen/LumenRadianceCacheInterpolation.ush")
+        .map_err(|e| format!("Read radiance cache depth header: {e}"))?;
+    let radiance_interpolation = shader_compiler_common::minifier::lumen_radiance_interpolation(
+        &interpolation,
+        &read("/Engine/Private/Common.ush")
+            .map_err(|e| format!("Read radiance probe geometry: {e}"))?,
+    )
+    .map_err(|e| format!("Build mounted radiance interpolation: {e}"))?;
+    let radiance_gather = shader_compiler_common::minifier::lumen_radiance_gather(
+        &interpolation,
+        &read("/Engine/Private/Lumen/LumenRadianceCache.usf")
+            .map_err(|e| format!("Read radiance probe filter: {e}"))?,
+    )
+    .map_err(|e| format!("Build mounted radiance gather: {e}"))?;
     let radiance_cache = shader_compiler_common::minifier::lumen_radiance_cache(
-        &read("/Engine/Private/Lumen/LumenRadianceCacheInterpolation.ush")
-            .map_err(|e| format!("Read radiance cache depth header: {e}"))?,
+        &interpolation,
         &read("/Engine/Private/Lumen/LumenRadianceCacheTracingCommon.ush")
             .map_err(|e| format!("Read radiance cache trace header: {e}"))?,
         &read("/Engine/Private/Lumen/LumenRadianceCacheUpdate.usf")
@@ -762,6 +777,8 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
         feedback_compaction,
         eye_adaptation,
         radiance_cache,
+        radiance_gather,
+        radiance_interpolation,
         reflection_environment,
         radiosity,
         sky_atmosphere,
@@ -961,6 +978,8 @@ fn compile_stage(
         key.append(&bytes.feedback_compaction);
         key.append(&bytes.eye_adaptation);
         key.append(&bytes.radiance_cache);
+        key.append(&bytes.radiance_gather);
+        key.append(&bytes.radiance_interpolation);
         key.append(&bytes.sky_atmosphere);
         key.append(&bytes.reflection_environment);
         key.append(&bytes.radiosity);
@@ -1117,6 +1136,14 @@ fn compile_stage(
         generated.push((
             "/Engine/Generated/LumenRadianceCache.ush".into(),
             library.radiance_cache.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenRadianceCacheGather.ush".into(),
+            library.radiance_gather.clone(),
+        ));
+        generated.push((
+            "/Engine/Generated/LumenRadianceCacheInterpolation.ush".into(),
+            library.radiance_interpolation.clone(),
         ));
         generated.push((
             "/Engine/Generated/LumenRadiosity.ush".into(),

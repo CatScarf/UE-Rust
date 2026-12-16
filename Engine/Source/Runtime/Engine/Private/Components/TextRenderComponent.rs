@@ -5,6 +5,7 @@ use crate::material_input::{FMaterialInputs, FMaterialResource};
 use crate::mesh::FMeshDescription;
 use core_uobject::{package::FPackage, property::FPropertyTag, resource::FObjectExport};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use ue_core::box_sphere_bounds::FBoxSphereBounds;
 use ue_core::{archive::FArchive, internationalization::FText, transform::FTransform};
 
 #[derive(Clone, Copy)]
@@ -25,6 +26,15 @@ enum EVertical {
 pub(crate) struct FTextProperties {
     pub text: Option<String>,
     visible: Option<bool>,
+    cast_shadow: Option<bool>,
+    visible_in_ray_tracing: Option<bool>,
+    hidden_in_game: Option<bool>,
+    cast_hidden_shadow: Option<bool>,
+    ray_tracing_far_field: Option<bool>,
+    affect_indirect_lighting_while_hidden: Option<bool>,
+    affect_dynamic_indirect_lighting: Option<bool>,
+    min_draw_distance: Option<f32>,
+    bounds_scale: Option<f32>,
     horizontal: Option<EHorizontal>,
     vertical: Option<EVertical>,
     font: Option<String>,
@@ -89,6 +99,21 @@ impl FTextProperties {
                     )
                 }
                 "bVisible" => result.visible = Some(field.flags & 16 != 0),
+                "CastShadow" => result.cast_shadow = Some(field.flags & 16 != 0),
+                "bVisibleInRayTracing" => {
+                    result.visible_in_ray_tracing = Some(field.flags & 16 != 0)
+                }
+                "bHiddenInGame" => result.hidden_in_game = Some(field.flags & 16 != 0),
+                "bCastHiddenShadow" => result.cast_hidden_shadow = Some(field.flags & 16 != 0),
+                "bRayTracingFarField" => result.ray_tracing_far_field = Some(field.flags & 16 != 0),
+                "bAffectIndirectLightingWhileHidden" => {
+                    result.affect_indirect_lighting_while_hidden = Some(field.flags & 16 != 0)
+                }
+                "bAffectDynamicIndirectLighting" => {
+                    result.affect_dynamic_indirect_lighting = Some(field.flags & 16 != 0)
+                }
+                "MinDrawDistance" => result.min_draw_distance = Some(number()?),
+                "BoundsScale" => result.bounds_scale = Some(number()?),
                 "HorizontalAlignment" => {
                     result.horizontal = Some(match label()?.as_str() {
                         "EHTA_Left" => EHorizontal::Left,
@@ -133,6 +158,19 @@ impl FTextProperties {
         self.font = self.font.take().or_else(|| other.font.clone());
         self.material = self.material.take().or_else(|| other.material.clone());
         self.visible = self.visible.or(other.visible);
+        self.cast_shadow = self.cast_shadow.or(other.cast_shadow);
+        self.visible_in_ray_tracing = self.visible_in_ray_tracing.or(other.visible_in_ray_tracing);
+        self.hidden_in_game = self.hidden_in_game.or(other.hidden_in_game);
+        self.cast_hidden_shadow = self.cast_hidden_shadow.or(other.cast_hidden_shadow);
+        self.ray_tracing_far_field = self.ray_tracing_far_field.or(other.ray_tracing_far_field);
+        self.affect_indirect_lighting_while_hidden = self
+            .affect_indirect_lighting_while_hidden
+            .or(other.affect_indirect_lighting_while_hidden);
+        self.affect_dynamic_indirect_lighting = self
+            .affect_dynamic_indirect_lighting
+            .or(other.affect_dynamic_indirect_lighting);
+        self.min_draw_distance = self.min_draw_distance.or(other.min_draw_distance);
+        self.bounds_scale = self.bounds_scale.or(other.bounds_scale);
         self.color = self.color.or(other.color);
         self.horizontal = self.horizontal.or(other.horizontal);
         self.vertical = self.vertical.or(other.vertical);
@@ -242,7 +280,11 @@ impl<'a> FLine<'a> {
 
 impl FTextProperties {
     /// Lay out offline glyphs in the local negative Y and negative Z text plane.
-    fn layout(&self, font: &UFont, text: &str) -> BTreeMap<usize, FMeshDescription> {
+    fn layout(
+        &self,
+        font: &UFont,
+        text: &str,
+    ) -> (BTreeMap<usize, FMeshDescription>, FBoxSphereBounds) {
         let height = font.max_height as f32;
         let size = self.world_size.unwrap_or(height) / height;
         let scale = [
@@ -272,6 +314,10 @@ impl FTextProperties {
             EVertical::Center => -total * 0.5,
             EVertical::QuadTop => lines.first().map_or(0., |l| l.height),
         };
+        let offset = f64::from(y);
+        let mut left = f64::MAX;
+        let mut width = f64::from(f32::MIN_POSITIVE);
+        let mut paragraph_height = 0.0;
         let mut meshes = BTreeMap::new();
         for line in lines {
             let x = match self.horizontal.unwrap_or(EHorizontal::Left) {
@@ -279,6 +325,9 @@ impl FTextProperties {
                 EHorizontal::Center => -line.width * 0.5,
                 EHorizontal::Right => -line.width,
             };
+            left = left.min(f64::from(x));
+            width = width.max(f64::from(line.width));
+            paragraph_height += f64::from(advance(&line));
             for &(pen, g) in &line.glyphs {
                 let mesh = meshes
                     .entry(g.page)
@@ -287,7 +336,19 @@ impl FTextProperties {
             }
             y += advance(&line);
         }
-        meshes
+        if text.is_empty() {
+            return (meshes, FBoxSphereBounds::default());
+        }
+        let half_width = width * 0.5;
+        let half_height = paragraph_height * 0.5;
+        (
+            meshes,
+            FBoxSphereBounds {
+                origin: [0., -left - half_width, -offset - half_height],
+                box_extent: [0., half_width, half_height],
+                sphere_radius: half_width.hypot(half_height),
+            },
+        )
     }
 
     /// Emit two indexed faces with the atlas UVs and text tangent basis.
@@ -322,18 +383,67 @@ impl FTextProperties {
 }
 
 pub(crate) struct FTextLayout {
+    pub local_bounds: FBoxSphereBounds,
+    pub vertices: crate::mesh::FPositionVertexBuffer,
     pub properties: FTextProperties,
     font: Arc<UFont>,
     pub page: usize,
 }
 
 impl FTextLayout {
-    /// Reuse the originating font atlas and paragraph style when a component changes its text.
-    pub(crate) fn geometry(&self, text: &str) -> FMeshDescription {
-        self.properties
-            .layout(&self.font, text)
-            .remove(&self.page)
-            .unwrap_or_default()
+    /// Keep glyph positions in the font-page frame and place vertical alignment in the instance.
+    pub(crate) fn page_vertices(
+        mesh: &FMeshDescription,
+        bounds: FBoxSphereBounds,
+    ) -> Result<crate::mesh::FPositionVertexBuffer, String> {
+        let mut vertices = crate::mesh::FPositionVertexBuffer::from_mesh_description(mesh)
+            .map_err(|e| format!("Index font page: {e}"))?;
+        let top = (bounds.origin[2] + bounds.box_extent[2]) as f32;
+        for vertex in &mut vertices.positions {
+            vertex[2] -= top;
+        }
+        Ok(vertices)
+    }
+
+    /// Snapshot text-specific primitive flags independently from the attached static mesh.
+    pub(crate) fn proxy(&self) -> crate::primitive_scene_proxy::FPrimitiveSceneProxy {
+        let defaults = crate::primitive_component::UPrimitiveComponent::default();
+        let source = &self.properties;
+        crate::primitive_component::UPrimitiveComponent {
+            visible_in_ray_tracing: source
+                .visible_in_ray_tracing
+                .unwrap_or(defaults.visible_in_ray_tracing),
+            hidden_in_game: source.hidden_in_game.unwrap_or(defaults.hidden_in_game),
+            cast_hidden_shadow: source
+                .cast_hidden_shadow
+                .unwrap_or(defaults.cast_hidden_shadow),
+            ray_tracing_far_field: source
+                .ray_tracing_far_field
+                .unwrap_or(defaults.ray_tracing_far_field),
+            affect_indirect_lighting_while_hidden: source
+                .affect_indirect_lighting_while_hidden
+                .unwrap_or(defaults.affect_indirect_lighting_while_hidden),
+            affect_dynamic_indirect_lighting: source
+                .affect_dynamic_indirect_lighting
+                .unwrap_or(defaults.affect_dynamic_indirect_lighting),
+            min_draw_distance: source
+                .min_draw_distance
+                .unwrap_or(defaults.min_draw_distance),
+            bounds_scale: source.bounds_scale.unwrap_or(defaults.bounds_scale),
+            ..defaults
+        }
+        .into()
+    }
+
+    /// Text components inherit the primitive shadow default instead of the mesh default.
+    pub(crate) fn casts_shadow(&self) -> bool {
+        self.properties.cast_shadow.unwrap_or(false)
+    }
+
+    /// Measure the whole paragraph even when updating a single font page.
+    pub(crate) fn geometry(&self, text: &str) -> (FMeshDescription, FBoxSphereBounds) {
+        let (mut pages, bounds) = self.properties.layout(&self.font, text);
+        (pages.remove(&self.page).unwrap_or_default(), bounds)
     }
 }
 
@@ -402,7 +512,7 @@ impl FTextRenderSceneProxy {
         }
         let (bytes, package) = self.graphs.get(path).ok_or("Missing text graph")?;
         let mut batches = Vec::new();
-        let mut pages = properties.layout(font, text);
+        let (mut pages, local_bounds) = properties.layout(font, text);
         for page in 0..font.pages.len() {
             let mut mesh = pages.remove(&page).unwrap_or_default();
             let color = properties.color.unwrap_or([255; 4]);
@@ -447,6 +557,9 @@ impl FTextRenderSceneProxy {
             mesh.materials.push(path.into());
             batches.push(FTextBatch {
                 layout: FTextLayout {
+                    local_bounds,
+                    vertices: FTextLayout::page_vertices(&mesh, local_bounds)
+                        .map_err(|e| format!("Prepare font page {page}: {e}"))?,
                     properties: properties.clone(),
                     font: font.clone(),
                     page,

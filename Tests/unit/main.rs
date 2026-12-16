@@ -538,6 +538,23 @@ pub fn run() -> Result<(), String> {
         }
     })
     .map_err(|e| format!("Shader mount validation failed: {e}"))?;
+    check("mounted radiance permutations", || {
+        use shader_compiler_common::minifier::bind_runtime_permutation;
+        let source = "// #if GATHER\r\n#if GATHER\r\n#ifdef SKY\nread();\n#else\nstore();\n#endif\n#endif\nfinish();";
+        assert_eq!(
+            bind_runtime_permutation(source,"GATHER","enabled()").as_deref(),
+            Ok("// #if GATHER\r\nif (enabled()) {\r\n#ifdef SKY\nread();\n#else\nstore();\n#endif\n}\nfinish();")
+        );
+        for invalid in [
+            "#if GATHER && SKY\n#endif",
+            "#if GATHER\n#else\n#endif",
+            "#if GATHER\n#if SKY\n#endif",
+            "#if GATHER\n#endif\n#if GATHER\n#endif",
+        ] {
+            assert!(bind_runtime_permutation(invalid,"GATHER","enabled()").is_err());
+        }
+    })
+    .map_err(|e| format!("Bind mounted filter permutation: {e}"))?;
     check("shader cache", || {
         let mut input = shader_compiler_common::FShaderCompilerInput::default();
         input.append(b"VS");

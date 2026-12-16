@@ -131,6 +131,17 @@ impl FInstanceGroups {
         } else {
             (u32::MAX, Default::default())
         };
+        let owner = if source.local.as_ref().is_some_and(|local| local.standalone) {
+            if owner != u32::MAX
+                || source.instance_masks.len() != 1
+                || source.scene_base != FRayTracingSceneInstanceId::INVALID
+            {
+                return Err(format!("Invalid standalone primitive at row {row}"));
+            }
+            0
+        } else {
+            owner
+        };
         let visibility = if owner == u32::MAX {
             let mut all = FRayTracingInstanceMaskAndFlags::new(true, true, true, true);
             all.disable_triangle_culling = source.user_data & (1 << 30) != 0;

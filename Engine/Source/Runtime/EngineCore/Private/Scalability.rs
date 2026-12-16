@@ -415,6 +415,7 @@ pub enum EAvoidSelfIntersectionsMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FLumenHardwareRayTracingSettings {
     pub avoid_self_intersections: EAvoidSelfIntersectionsMode,
+    pub text_meshes: bool,
     pub static_meshes_wpo: i32,
     pub instances_evaluate_wpo: i32,
     pub nanite_proxies_wpo: bool,
@@ -439,6 +440,7 @@ impl Default for FLumenHardwareRayTracingSettings {
     fn default() -> Self {
         Self {
             avoid_self_intersections: Default::default(),
+            text_meshes: true,
             static_meshes_wpo: 1,
             instances_evaluate_wpo: 0,
             nanite_proxies_wpo: true,
@@ -549,6 +551,14 @@ impl FLumenHardwareRayTracingSettings {
                 _ => EAvoidSelfIntersectionsMode::AnyHit,
             },
             max_iterations: iterations.max(1) as u32,
+            text_meshes: Self::integer(
+                config,
+                section,
+                "r.RayTracing.Geometry.Text",
+                i32::from(self.text_meshes),
+            )
+            .map_err(|e| format!("Read text ray tracing policy: {e}"))?
+                != 0,
             static_meshes_wpo: Self::integer(
                 config,
                 section,

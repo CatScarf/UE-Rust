@@ -5,6 +5,7 @@ mod docking;
 mod geometry_core_ue6_parity;
 mod material;
 mod movie_scene_ue6_parity;
+mod nav_system_ue6_parity;
 mod niagara_ue6_parity;
 mod partition;
 mod paths;
@@ -105,6 +106,7 @@ pub fn run() -> Result<(), String> {
             ("chaos-reference", chaos_ue6_parity::run),
             ("geometry-core-reference", geometry_core_ue6_parity::run),
             ("movie-scene-reference", movie_scene_ue6_parity::run),
+            ("nav-system-reference", nav_system_ue6_parity::run),
             ("audio-parity", audio_ue6_parity::run),
             ("audio-reference", audio_ue6_reference::run),
             ("vector-vm-golden", vector_vm_golden::run),

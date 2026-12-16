@@ -20,6 +20,7 @@ niagara = { path = "../Engine/Plugins/FX/Niagara/Source/Niagara" }
 rig-vm = { path = "../Engine/Plugins/Runtime/RigVM/Source/RigVM" }
 rhi = { path = "../Engine/Source/Runtime/RHI" }
 movie-scene = { path = "../Engine/Source/Runtime/MovieScene" }
+navigation-system = { path = "../Engine/Source/Runtime/NavigationSystem" }
 skeleton-editor = { path = "../Engine/Source/Editor/SkeletonEditor" }
 input-core = { path = "../Engine/Source/Runtime/InputCore" }
 ue_launch = { package = "UnrealGame", path = "../Engine/Source/Runtime/Launch" }

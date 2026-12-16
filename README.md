@@ -51,4 +51,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
 | | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~15.02%** | **422.7k engine LOC (490.5k total)**; M1.1–1.2 done, M1.3 active |
+| **Total** | **UE-Rust Overall** | **~15.05%** | **423.5k engine LOC (491.5k total)**; M1.1–1.2 done, M1.3 active |

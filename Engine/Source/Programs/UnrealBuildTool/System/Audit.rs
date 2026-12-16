@@ -30,6 +30,18 @@ pub fn source(text: &str, engine: bool) -> Outcome<()> {
     Ok(())
 }
 
+/// Identify runtime EQS scoring nodes in the engine's EnvironmentQuery hierarchy.
+pub fn is_environment_query_source(path: &Path) -> bool {
+    path.parent().is_some_and(|parent| {
+        parent.ends_with("Engine/Source/Runtime/AIModule/Private/EnvironmentQuery/Tests")
+    }) && path.extension().is_some_and(|ext| ext == "rs")
+        && path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|stem| stem.strip_prefix("EnvQueryTest_"))
+            .is_some_and(|node| !node.is_empty() && node.bytes().all(|v| v.is_ascii_alphanumeric()))
+}
+
 /// Count nested sources up to the next package boundary.
 fn scan(dir: &Path, engine: bool) -> Outcome<usize> {
     let entries = fs::read_dir(dir)
@@ -37,7 +49,13 @@ fn scan(dir: &Path, engine: bool) -> Outcome<usize> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Failed to enumerate {}: {e}", dir.display()))?;
     let package = dir.join("Cargo.toml").is_file();
-    if engine && (dir.ends_with("tests") || dir.ends_with("Tests")) {
+    if engine
+        && (dir.ends_with("tests") || dir.ends_with("Tests"))
+        && (entries.is_empty()
+            || entries.iter().any(|entry| {
+                !is_environment_query_source(&entry.path()) || !entry.path().is_file()
+            }))
+    {
         return Err(format!("Test directory inside Engine: {}", dir.display()));
     }
     let mut count = 0;

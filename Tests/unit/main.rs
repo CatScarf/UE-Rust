@@ -612,6 +612,11 @@ pub fn run() -> Result<(), String> {
     })
     .map_err(|e| format!("Command routing: {e}"))?;
     check("audit",||{
+        let eqs = std::path::Path::new("Engine/Source/Runtime/AIModule/Private/EnvironmentQuery/Tests");
+        assert!(audit::is_environment_query_source(&eqs.join("EnvQueryTest_Distance.rs")));
+        assert!(!audit::is_environment_query_source(&eqs.join("smoke.rs")));
+        assert!(!audit::is_environment_query_source(std::path::Path::new("Engine/Tests/EnvQueryTest_Distance.rs")));
+        assert!(audit::source("#[cfg(test)]",true).is_err());
         assert!(audit::source("#[test]",true).is_err());
         assert!(audit::source("#[test]",false).is_ok());
         assert!(audit::source("unsafe { operation() }",false).is_err());

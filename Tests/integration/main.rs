@@ -100,7 +100,11 @@ pub fn run() -> Result<(), String> {
             ("browser-navigation", paths::run),
             ("viewport", viewport::run),
             ("docking", docking::run),
-            ("reference-suites", run_references),
+            ("chaos-reference", chaos_ue6_parity::run),
+            ("audio-parity", audio_ue6_parity::run),
+            ("audio-reference", audio_ue6_reference::run),
+            ("vector-vm-golden", vector_vm_golden::run),
+            ("niagara-reference", niagara_ue6_parity::run),
         ];
         let mut workers = Vec::with_capacity(fixtures.len());
         for &(name, run) in fixtures {
@@ -121,16 +125,6 @@ pub fn run() -> Result<(), String> {
         editor.map_err(|e| format!("Editor integration: {e}"))
     })
     .map_err(|e| format!("Run integration fixtures: {e}"))
-}
-
-/// Keep reference consumers in order while independent editors exercise their own state.
-fn run_references() -> Result<(), String> {
-    chaos_ue6_parity::run().map_err(|e| format!("Chaos UE6 parity: {e}"))?;
-    audio_ue6_parity::run().map_err(|e| format!("Audio UE6 parity: {e}"))?;
-    audio_ue6_reference::run().map_err(|e| format!("Audio UE6 reference: {e}"))?;
-    vector_vm_golden::run().map_err(|e| format!("VectorVM UE6 golden: {e}"))?;
-    niagara_ue6_parity::run().map_err(|e| format!("Niagara UE6 parity: {e}"))?;
-    Ok(())
 }
 
 /// Paint independent headless drawers without sharing editor input state.

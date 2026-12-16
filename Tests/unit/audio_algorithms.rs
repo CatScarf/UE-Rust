@@ -501,6 +501,62 @@ fn constant_q() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify SPCAP horizontal panning power and fallback behavior.
+fn spcap_panning() -> Result<(), String> {
+    use signal_processing::spcap::FSpcap2D;
+    use signal_processing::vbap::{FInputParams, FOutputParams, FSpeaker, IDiscretePanner};
+    let speakers = [
+        FSpeaker {
+            azimuth_degrees: -30.0,
+            elevation_degrees: 0.0,
+            channel_id: 1,
+            channel_index: 0,
+        },
+        FSpeaker {
+            azimuth_degrees: 30.0,
+            elevation_degrees: 0.0,
+            channel_id: 2,
+            channel_index: 1,
+        },
+        FSpeaker {
+            azimuth_degrees: 90.0,
+            elevation_degrees: 45.0,
+            channel_id: 3,
+            channel_index: 2,
+        },
+    ];
+    let panner = FSpcap2D::new(&speakers, 1.0);
+    let params = FInputParams {
+        azimuth_degrees: 0.0,
+        elevation_degrees: 0.0,
+        b_allow_azimuth_mirroring: false,
+    };
+    let mut output = FOutputParams::default();
+    assert!(panner.compute_gains(&params, &mut output));
+    assert_eq!(output.results.len(), 2);
+    let power: f32 = output
+        .results
+        .iter()
+        .map(|result| result.gain * result.gain)
+        .sum();
+    assert!(close(power, 1.0));
+    assert!(close(output.results[0].gain, output.results[1].gain));
+    let fallback = FSpcap2D::new(
+        &[FSpeaker {
+            azimuth_degrees: 180.0,
+            elevation_degrees: 0.0,
+            channel_id: 5,
+            channel_index: 0,
+        }],
+        1.0,
+    );
+    let mut fallback_output = FOutputParams::default();
+    assert!(fallback.compute_gains(&params, &mut fallback_output));
+    assert_eq!(fallback_output.results.len(), 1);
+    assert!(close(fallback_output.results[0].gain, 1.0));
+    Ok(())
+}
+
 /// Verify multithreaded patch input, mixer and splitter routing.
 fn multithreaded_patching() -> Result<(), String> {
     use signal_processing::multithreaded_patching::{
@@ -1106,6 +1162,7 @@ pub fn run() -> Result<(), String> {
     audio_channel_utils().map_err(|e| format!("Audio channel utils: {e}"))?;
     wav_format_utils().map_err(|e| format!("WAV format utils: {e}"))?;
     multithreaded_patching().map_err(|e| format!("Multithreaded patching: {e}"))?;
+    spcap_panning().map_err(|e| format!("SPCAP panning: {e}"))?;
     constant_q().map_err(|e| format!("Constant Q: {e}"))?;
     directed_graph_algo().map_err(|e| format!("Directed graph algorithms: {e}"))?;
     checked_audio_buffer().map_err(|e| format!("Checked audio buffer: {e}"))?;

@@ -178,6 +178,8 @@ pub mod sin_osc;
 pub mod sine_wave_table_osc;
 #[path = "SlidingWindow.rs"]
 pub mod sliding_window;
+#[path = "Spcap.rs"]
+pub mod spcap;
 #[path = "SpectralPitchShifter.rs"]
 pub mod spectral_pitch_shifter;
 #[path = "../SpectralPitchShifterInternal.rs"]
@@ -190,6 +192,8 @@ pub mod tap_delay_pitch_shifter;
 pub mod uniform_partition_convolution;
 #[path = "VariablePoleFilter.rs"]
 pub mod variable_pole_filter;
+#[path = "Vbap.rs"]
+pub mod vbap;
 #[path = "../VectorLinearResampler.rs"]
 pub mod vector_linear_resampler;
 #[path = "Viterbi.rs"]

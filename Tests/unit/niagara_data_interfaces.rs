@@ -519,6 +519,165 @@ struct FTestGraphCachedData;
 
 impl niagara::graph_cached_data_base::FNiagaraGraphCachedDataBase for FTestGraphCachedData {}
 
+struct FTestSharedData {
+    invalidated: std::sync::atomic::AtomicBool,
+}
+
+impl niagara::niagara_data_manager::INiagaraSharedData for FTestSharedData {
+    /// Return whether this test shared data was invalidated.
+    fn is_invalidated(&self) -> bool {
+        self.invalidated.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Verify cooked script bindings are validated against both parameter arrays.
+fn script_runtime_cooked_data() -> Result<(), String> {
+    use niagara::niagara_script_runtime_cooked_data::{
+        FNiagaraBoundParameter, FNiagaraScriptRuntimeCookedData,
+    };
+    let mut cooked = FNiagaraScriptRuntimeCookedData {
+        cooked_execution_parameter_store: vec![0; 32],
+        ..FNiagaraScriptRuntimeCookedData::default()
+    };
+    cooked
+        .cooked_rapid_iteration_bindings
+        .push(FNiagaraBoundParameter {
+            parameter_size: 8,
+            src_offset: 0,
+            dest_offset: 24,
+        });
+    assert!(cooked.validate_with_script(16));
+    assert!(!cooked.validate_with_script(7));
+    cooked.cooked_rapid_iteration_bindings[0].dest_offset = 25;
+    assert!(!cooked.validate_with_script(16));
+    Ok(())
+}
+
+/// Verify Niagara data channel publish and update context defaults.
+fn data_channel_requests() -> Result<(), String> {
+    use niagara::niagara_data_channel_common::FNiagaraDataChannelUpdateContext;
+    use niagara::niagara_data_channel_publish_request::FNiagaraDataChannelPublishRequest;
+    use std::sync::Arc;
+    let request = FNiagaraDataChannelPublishRequest::default();
+    assert!(request.data.is_none());
+    assert!(!request.b_visible_to_game);
+    assert!(!request.b_visible_to_cpu_sims);
+    assert!(!request.b_visible_to_gpu_sims);
+    assert_eq!(request.lwc_tile, [0.0, 0.0, 0.0]);
+    let data = Arc::new(7u32);
+    let request = FNiagaraDataChannelPublishRequest::with_visibility(
+        Some(data),
+        true,
+        true,
+        false,
+        [1.0, 2.0, 3.0],
+    );
+    assert!(request.b_visible_to_game);
+    assert!(request.b_visible_to_cpu_sims);
+    assert!(!request.b_visible_to_gpu_sims);
+    assert_eq!(
+        request
+            .data
+            .as_ref()
+            .and_then(|value| value.downcast_ref::<u32>()),
+        Some(&7)
+    );
+    assert_eq!(request.lwc_tile, [1.0, 2.0, 3.0]);
+    let context = FNiagaraDataChannelUpdateContext::new(None, 1, 4, 3);
+    assert_eq!(context.first_new_data_index, 1);
+    assert_eq!(context.last_new_data_index, 4);
+    assert_eq!(context.new_element_count, 3);
+    Ok(())
+}
+
+/// Verify Niagara data channel variable type conversion rules.
+fn data_channel_variable() -> Result<(), String> {
+    use niagara::niagara_data_channel_variable::{
+        FNiagaraDataChannelVariable, FNiagaraTypeDefinition,
+    };
+    assert_eq!(
+        FNiagaraDataChannelVariable::to_data_channel_type(FNiagaraTypeDefinition::Vec3),
+        FNiagaraTypeDefinition::Vector
+    );
+    assert_eq!(
+        FNiagaraDataChannelVariable::to_data_channel_type(FNiagaraTypeDefinition::Float),
+        FNiagaraTypeDefinition::Double
+    );
+    assert_eq!(
+        FNiagaraDataChannelVariable::to_data_channel_type(FNiagaraTypeDefinition::Quat),
+        FNiagaraTypeDefinition::Quat
+    );
+    assert!(FNiagaraDataChannelVariable::is_allowed_type(
+        FNiagaraTypeDefinition::Vector
+    ));
+    assert!(!FNiagaraDataChannelVariable::is_allowed_type(
+        FNiagaraTypeDefinition::Half
+    ));
+    assert!(!FNiagaraDataChannelVariable::is_allowed_type(
+        FNiagaraTypeDefinition::DataInterface
+    ));
+    let mut variable = FNiagaraDataChannelVariable {
+        type_definition: FNiagaraTypeDefinition::Vec3,
+        version: 1,
+    };
+    variable.fix_up_loaded_type();
+    assert_eq!(variable.type_definition, FNiagaraTypeDefinition::Vector);
+    Ok(())
+}
+
+/// Verify Niagara built-in event names and collision payload defaults.
+fn niagara_events() -> Result<(), String> {
+    use niagara::niagara_events::{
+        FNiagaraCollisionEventPayload, NIAGARA_BUILTIN_EVENTNAME_COLLISION,
+        NIAGARA_BUILTIN_EVENTNAME_DEATH, NIAGARA_BUILTIN_EVENTNAME_SPAWN,
+        UNiagaraEventReceiverEmitterAction_SpawnParticles,
+    };
+    assert_eq!(
+        NIAGARA_BUILTIN_EVENTNAME_COLLISION,
+        "NiagaraSystem_Collision"
+    );
+    assert_eq!(NIAGARA_BUILTIN_EVENTNAME_SPAWN, "Spawn");
+    assert_eq!(NIAGARA_BUILTIN_EVENTNAME_DEATH, "Death");
+    let payload = FNiagaraCollisionEventPayload::default();
+    assert_eq!(payload.collision_pos, [0.0, 0.0, 0.0]);
+    assert_eq!(payload.particle_index, 0);
+    let mut action = UNiagaraEventReceiverEmitterAction_SpawnParticles { num_particles: 4 };
+    action.perform_action();
+    Ok(())
+}
+
+/// Verify Niagara data manager registration and invalid-data cleanup.
+fn data_manager() -> Result<(), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let mut manager = niagara::niagara_data_manager::UNiagaraDataManager::new();
+    assert!(!manager.is_initialized());
+    manager
+        .init()
+        .map_err(|error| format!("Initialize manager: {error}"))?;
+    assert!(manager.is_initialized());
+    let shared = Arc::new(FTestSharedData {
+        invalidated: AtomicBool::new(false),
+    });
+    let shared_trait: Arc<dyn niagara::niagara_data_manager::INiagaraSharedData> = shared.clone();
+    manager
+        .register_referencing_system(11, Arc::clone(&shared_trait))
+        .map_err(|error| format!("Register shared data: {error}"))?;
+    manager
+        .register_referencing_system(11, Arc::clone(&shared_trait))
+        .map_err(|error| format!("Register duplicate shared data: {error}"))?;
+    assert_eq!(manager.get_num_components(), 1);
+    assert_eq!(manager.get_num_shared_data(11), 1);
+    shared
+        .invalidated
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    manager.end_frame();
+    assert_eq!(manager.get_num_components(), 0);
+    manager.on_referencing_system_finished(11);
+    assert_eq!(manager.get_num_components(), 0);
+    Ok(())
+}
+
 /// Verify Niagara static float buffer deduplication.
 fn system_static_buffers() -> Result<(), String> {
     let mut buffers = niagara::niagara_system_static_buffers::FNiagaraSystemStaticBuffers::new();
@@ -665,5 +824,10 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Niagara graph cache and tick behavior: {e}"))?;
     array_niagara_id().map_err(|e| format!("Niagara ID array: {e}"))?;
     system_static_buffers().map_err(|e| format!("Niagara static buffers: {e}"))?;
+    data_manager().map_err(|e| format!("Niagara data manager: {e}"))?;
+    niagara_events().map_err(|e| format!("Niagara events: {e}"))?;
+    data_channel_variable().map_err(|e| format!("Niagara data channel variable: {e}"))?;
+    data_channel_requests().map_err(|e| format!("Niagara data channel requests: {e}"))?;
+    script_runtime_cooked_data().map_err(|e| format!("Niagara script runtime cooked data: {e}"))?;
     Ok(())
 }

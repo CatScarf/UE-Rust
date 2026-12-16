@@ -47,24 +47,36 @@ pub mod niagara_data_channel_publish_request;
 pub mod niagara_data_channel_variable;
 #[path = "../Classes/NiagaraDataInterfaceCurveBase.rs"]
 pub mod niagara_data_interface_curve_base;
+#[path = "../Classes/NiagaraDataInterfaceSpline.rs"]
+pub mod niagara_data_interface_spline;
 #[path = "../Classes/NiagaraDataInterfaceVector2DCurve.rs"]
 pub mod niagara_data_interface_vector2d_curve;
+#[path = "../Classes/NiagaraDataInterfaceVector4Curve.rs"]
+pub mod niagara_data_interface_vector4_curve;
 #[path = "../Classes/NiagaraDataInterfaceVectorCurve.rs"]
 pub mod niagara_data_interface_vector_curve;
 #[path = "NiagaraDataManager.rs"]
 pub mod niagara_data_manager;
 #[path = "../Public/NiagaraDefines.rs"]
 pub mod niagara_defines;
+#[path = "../Classes/NiagaraEffectType.rs"]
+pub mod niagara_effect_type;
 #[path = "../Classes/NiagaraEvents.rs"]
 pub mod niagara_events;
+#[path = "NiagaraLightRendererProperties.rs"]
+pub mod niagara_light_renderer_properties;
 #[path = "../Public/NiagaraMessageStore.rs"]
 pub mod niagara_message_store;
+#[path = "NiagaraRendererLights.rs"]
+pub mod niagara_renderer_lights;
 #[path = "../Public/NiagaraScriptRuntimeCookedData.rs"]
 pub mod niagara_script_runtime_cooked_data;
 #[path = "../Public/NiagaraSoloReasonEnum.rs"]
 pub mod niagara_solo_reason_enum;
 #[path = "Stateless/NiagaraStatelessNoiseLUT.rs"]
 pub mod niagara_stateless_noise_lut;
+#[path = "NiagaraSystemSimulation.rs"]
+pub mod niagara_system_simulation;
 #[path = "NiagaraSystemStaticBuffers.rs"]
 pub mod niagara_system_static_buffers;
 #[path = "../Classes/NiagaraValidationRule.rs"]
@@ -113,7 +125,7 @@ pub use instance::{FMeshParticle, FNiagaraSystemInstance};
 #[path = "NiagaraEmitterInstanceImpl.rs"]
 mod burst;
 #[path = "NiagaraDataInterfaceCurve.rs"]
-mod curve;
+pub mod curve;
 #[path = "NiagaraEmitterInstance.rs"]
 mod events;
 
@@ -121,6 +133,28 @@ pub struct UNiagaraSystem {
     bindings: events::FEmitterBindings,
     pub stateless: Vec<UNiagaraStatelessEmitter>,
     pub emitters: Vec<FVersionedNiagaraEmitterData>,
+    pub effect_type: Option<niagara_effect_type::UNiagaraEffectType>,
+    pub light_renderers: Vec<niagara_light_renderer_properties::UNiagaraLightRendererProperties>,
+}
+
+impl Default for UNiagaraSystem {
+    /// Construct an empty Niagara system definition.
+    fn default() -> Self {
+        Self {
+            bindings: events::FEmitterBindings::default(),
+            stateless: Vec::new(),
+            emitters: Vec::new(),
+            effect_type: None,
+            light_renderers: Vec::new(),
+        }
+    }
+}
+
+impl UNiagaraSystem {
+    /// Construct an empty programmable Niagara system asset.
+    pub fn empty() -> Self {
+        Self::default()
+    }
 }
 
 /// Resolve a mandatory serialized field.
@@ -270,6 +304,8 @@ impl UNiagaraSystem {
             bindings,
             emitters,
             stateless,
+            effect_type: None,
+            light_renderers: Vec::new(),
         })
     }
 }

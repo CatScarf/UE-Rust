@@ -1,5 +1,5 @@
 use crate::dsp;
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use crate::spectral_pitch_shifter_internal as sh;
 use crate::stft_processor::FSTFTProcessor;
 
@@ -179,9 +179,15 @@ impl FSpectralPitchShifter {
         shifter
     }
 
-    /// Create a pitch shifter using the default FFT factory path.
+    /// Create a pitch shifter using the default FFT factory.
     pub fn new(in_settings: FSettings) -> Self {
-        Self::with_fft(in_settings, None)
+        let fft_size = in_settings
+            .window_size
+            .saturating_mul(in_settings.zero_pad_factor);
+        let fft = (fft_size > 0 && (fft_size as u32).is_power_of_two())
+            .then(|| FFFTFactory::new_fft_for_log2_size(fft_size.trailing_zeros() as i32))
+            .flatten();
+        Self::with_fft(in_settings, fft)
     }
 
     /// Clear all analysis and synthesis history.

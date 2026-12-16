@@ -70,6 +70,7 @@ mod localization;
 mod material;
 mod mesh;
 mod niagara_data_interfaces;
+mod niagara_simulation;
 mod niagara_vm;
 use std::time::{Duration, Instant};
 use ubt::{Mode, Suite, Target, audit, test_mode};
@@ -353,6 +354,7 @@ pub fn run() -> Result<(), String> {
     audio_effects::run().map_err(|e| format!("Audio effects: {e}"))?;
     niagara_vm::run().map_err(|e| format!("Niagara VM: {e}"))?;
     niagara_data_interfaces::run().map_err(|e| format!("Niagara data interfaces: {e}"))?;
+    niagara_simulation::run().map_err(|e| format!("Niagara simulation: {e}"))?;
     rig_vm::run().map_err(|e| format!("RigVM flow: {e}"))?;
     chaos_sweep::run().map_err(|e| format!("Character collision: {e}"))?;
     chaos_broadphase::run().map_err(|e| format!("Chaos broadphase: {e}"))?;

@@ -527,6 +527,49 @@ impl FNiagaraDataSet {
         self.current_data.and_then(|index| self.data.get(index))
     }
 
+    /// Return the current simulation buffer mutably.
+    pub fn get_current_data_mut(&mut self) -> Option<&mut FNiagaraDataBuffer> {
+        let index = self.current_data?;
+        self.data.get_mut(index)
+    }
+
+    /// Transfer one instance from `self`'s current buffer into `dest`'s current buffer.
+    pub fn transfer_instance_to(
+        &mut self,
+        dest: &mut FNiagaraDataSet,
+        instance_index: i32,
+        remove_from_source: bool,
+    ) -> i32 {
+        let Some(src_buf) = self.get_current_data_mut() else {
+            return -1;
+        };
+        let Some(dst_buf) = dest.get_current_data_mut() else {
+            return -1;
+        };
+        dst_buf.transfer_instance(src_buf, instance_index, remove_from_source)
+    }
+
+    /// Copy instances from `self`'s current buffer into `dest`'s current buffer.
+    pub fn copy_to(
+        &self,
+        dest: &mut FNiagaraDataSet,
+        start_idx: i32,
+        num_instances: i32,
+        reset_destination_data: bool,
+    ) {
+        let Some(src_buf) = self.get_current_data() else {
+            return;
+        };
+        let Some(dst_buf) = dest.get_current_data_mut() else {
+            return;
+        };
+        if reset_destination_data {
+            dst_buf.set_num_instances(0);
+        }
+        let dest_start = dst_buf.get_num_instances() as i32;
+        src_buf.copy_to(dst_buf, start_idx, dest_start, num_instances);
+    }
+
     /// Return the destination simulation buffer.
     pub fn get_destination_data(&self) -> Option<&FNiagaraDataBuffer> {
         self.destination_data.and_then(|index| self.data.get(index))

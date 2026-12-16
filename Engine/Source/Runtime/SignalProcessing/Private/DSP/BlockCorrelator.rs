@@ -1,6 +1,6 @@
 use crate::audio_fft::{EWindowType, FWindow};
 use crate::dsp;
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 
 /// Settings for a block correlator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,15 @@ pub struct FBlockCorrelator {
 }
 
 impl FBlockCorrelator {
+    /// Create a correlator using the default FFT factory.
+    pub fn with_default_fft(in_settings: FBlockCorrelatorSettings) -> Self {
+        let log2_fft_size = in_settings.log2_num_values_in_block.max(0) + 1;
+        Self::new(
+            in_settings,
+            FFFTFactory::new_fft_for_log2_size(log2_fft_size),
+        )
+    }
+
     /// Create a correlator with the requested settings and optional FFT.
     pub fn new(
         in_settings: FBlockCorrelatorSettings,

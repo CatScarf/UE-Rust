@@ -2,7 +2,7 @@ use crate::audio_fft::{EWindowType, ceil_log2};
 use crate::block_correlator::{FBlockCorrelator, FBlockCorrelatorSettings};
 use crate::circular_audio_buffer::TCircularAudioBuffer;
 use crate::dsp;
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use crate::filter::{EBiquadFilter, FBiquadFilter};
 
 const DELAY_BAND_HIGH_PASS_HZ: f32 = 80.0;
@@ -81,8 +81,32 @@ pub struct FReferenceDelayEstimator {
     last_confidence: f32,
 }
 
+/// Compute the block correlator log2 input length needed for in_settings.
+fn correlator_log2_block_size(in_settings: &FSettings) -> i32 {
+    let decimation = in_settings.decimation_factor.max(1);
+    let analysis_sample_rate = (in_settings.sample_rate / decimation as f32).max(1.0);
+    let ms_to_samples = analysis_sample_rate / 1000.0;
+    let window_samples = (in_settings.acquire_window_seconds * analysis_sample_rate)
+        .round()
+        .max(1.0) as i32;
+    let min_lag_samples = (in_settings.min_delay_ms * ms_to_samples).round().max(1.0) as i32;
+    let max_lag_samples = (in_settings.max_delay_ms * ms_to_samples)
+        .round()
+        .max((min_lag_samples + 1) as f32) as i32;
+    ceil_log2(window_samples + max_lag_samples).max(1)
+}
+
 impl FReferenceDelayEstimator {
-    /// Create an estimator that requires an external FFT for correlation.
+    /// Create a delay estimator using the default FFT factory.
+    pub fn new(in_settings: FSettings) -> Self {
+        let log2_fft_size = correlator_log2_block_size(&in_settings) + 1;
+        Self::with_fft(
+            in_settings,
+            FFFTFactory::new_fft_for_log2_size(log2_fft_size),
+        )
+    }
+
+    /// Create an estimator with an optional explicit FFT backend.
     pub fn with_fft(in_settings: FSettings, fft_algorithm: Option<Box<dyn IFFTAlgorithm>>) -> Self {
         let decimation = in_settings.decimation_factor.max(1);
         let analysis_sample_rate = (in_settings.sample_rate / decimation as f32).max(1.0);

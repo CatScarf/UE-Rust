@@ -1,5 +1,5 @@
 use crate::audio_fft::{EWindowType, FWindow};
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use crate::integer_delay::FIntegerDelay;
 use crate::reference_delay_estimator::{FReferenceDelayEstimator, FSettings as EstimatorSettings};
 use crate::sliding_window::{TSlidingBuffer, TSlidingWindow};
@@ -119,17 +119,19 @@ impl FReferenceEchoCanceller {
             reference_delay_ms_to_samples(in_settings.reference_delay_ms, in_settings.sample_rate);
         let reference_delay = FIntegerDelay::new(delay_capacity, delay_samples, 0);
         let delay_estimator = if in_settings.b_auto_align_delay {
-            Some(FReferenceDelayEstimator::with_fft(
-                EstimatorSettings {
-                    sample_rate: in_settings.sample_rate,
-                    max_delay_ms: in_settings.max_delay_ms,
-                    acquire_window_seconds: in_settings.acquire_window_seconds,
-                    min_peak_to_median: in_settings.delay_min_peak_to_median,
-                    min_abs_ncc: in_settings.delay_min_abs_ncc,
-                    ..EstimatorSettings::default()
-                },
-                None,
-            ))
+            let est_settings = EstimatorSettings {
+                sample_rate: in_settings.sample_rate,
+                max_delay_ms: in_settings.max_delay_ms,
+                acquire_window_seconds: in_settings.acquire_window_seconds,
+                min_peak_to_median: in_settings.delay_min_peak_to_median,
+                min_abs_ncc: in_settings.delay_min_abs_ncc,
+                ..EstimatorSettings::default()
+            };
+            Some(if fft_algorithm.is_some() {
+                FReferenceDelayEstimator::new(est_settings)
+            } else {
+                FReferenceDelayEstimator::with_fft(est_settings, None)
+            })
         } else {
             None
         };
@@ -188,9 +190,10 @@ impl FReferenceEchoCanceller {
         canceller
     }
 
-    /// Create a canceller using the default FFT factory path.
+    /// Create a canceller using the default FFT factory.
     pub fn new(in_settings: FSettings) -> Self {
-        Self::with_fft(in_settings, None)
+        let fft = FFFTFactory::new_fft_for_log2_size(in_settings.log2_fft_size.max(1));
+        Self::with_fft(in_settings, fft)
     }
 
     /// Update the reference alignment delay.

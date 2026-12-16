@@ -1,6 +1,6 @@
-use crate::audio_fft::{EWindowType, FWindow, get_cola_hop_size_for_window};
+use crate::audio_fft::{EWindowType, FWindow, ceil_log2, get_cola_hop_size_for_window};
 use crate::circular_audio_buffer::TCircularAudioBuffer;
-use crate::fft_algorithm::{EFFTScaling, IFFTAlgorithm};
+use crate::fft_algorithm::{EFFTScaling, FFFTFactory, IFFTAlgorithm};
 
 /// Peak interpolation modes for frequency sampling.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -646,6 +646,7 @@ pub struct FSpectrumAnalyzer {
     locked_buffer_timestamp: f64,
     locked_frequency_vector: Option<Vec<f32>>,
     fft: Option<Box<dyn IFFTAlgorithm>>,
+    b_use_factory_fft: bool,
 }
 
 impl Default for FSpectrumAnalyzer {
@@ -667,6 +668,7 @@ impl Default for FSpectrumAnalyzer {
             locked_buffer_timestamp: 0.0,
             locked_frequency_vector: None,
             fft: None,
+            b_use_factory_fft: true,
         }
     }
 }
@@ -678,10 +680,12 @@ impl FSpectrumAnalyzer {
         in_sample_rate: f32,
         fft_algorithm: Option<Box<dyn IFFTAlgorithm>>,
     ) -> Self {
+        let b_use_factory_fft = fft_algorithm.is_none();
         let mut analyzer = Self {
             current_settings: in_settings,
             sample_rate: in_sample_rate,
             fft: fft_algorithm,
+            b_use_factory_fft,
             ..Self::default()
         };
         analyzer.reset_settings();
@@ -689,7 +693,7 @@ impl FSpectrumAnalyzer {
         analyzer
     }
 
-    /// Create an initialized analyzer without an FFT backend.
+    /// Create an initialized analyzer using the default FFT factory.
     pub fn new(in_settings: FSpectrumAnalyzerSettings, in_sample_rate: f32) -> Self {
         Self::with_fft(in_settings, in_sample_rate, None)
     }
@@ -726,6 +730,9 @@ impl FSpectrumAnalyzer {
         } else {
             (self.fft_size as f32 * self.current_settings.hop_size).floor() as i32
         };
+        if self.b_use_factory_fft || self.fft.is_none() {
+            self.fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(self.fft_size));
+        }
         if let Some(fft) = self.fft.as_ref() {
             self.fft_scaling = fft.forward_scaling();
             let num_input = fft.num_input_floats().max(0) as usize;

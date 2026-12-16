@@ -4,7 +4,7 @@ use crate::constant_q::{
     EPseudoConstantQNormalization, FPseudoConstantQKernelSettings,
     new_pseudo_constant_q_kernel_transform,
 };
-use crate::fft_algorithm::{EFFTScaling, IFFTAlgorithm};
+use crate::fft_algorithm::{EFFTScaling, FFFTFactory, IFFTAlgorithm};
 use crate::float_array_math;
 use crate::float_array_math::FContiguousSparse2DKernelTransform;
 
@@ -75,7 +75,13 @@ pub struct FConstantQAnalyzer {
 }
 
 impl FConstantQAnalyzer {
-    /// Create an analyzer that requires an external FFT for spectral analysis.
+    /// Create an analyzer using the default FFT factory.
+    pub fn new(in_settings: FConstantQAnalyzerSettings, in_sample_rate: f32) -> Self {
+        let fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(in_settings.fft_size));
+        Self::with_fft(in_settings, in_sample_rate, fft)
+    }
+
+    /// Create an analyzer with an optional explicit FFT backend.
     pub fn with_fft(
         in_settings: FConstantQAnalyzerSettings,
         in_sample_rate: f32,

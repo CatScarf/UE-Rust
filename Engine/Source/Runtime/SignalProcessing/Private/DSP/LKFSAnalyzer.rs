@@ -1,5 +1,5 @@
-use crate::audio_fft::EWindowType;
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::audio_fft::{EWindowType, ceil_log2};
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use crate::lkfs_utils::tune_sliding_window_hop_size;
 use crate::loudness_analyzer::{
     ELoudnessAnalyzerScalingMethod, ELoudnessCurveType, FLoudnessAnalyzer,
@@ -324,13 +324,16 @@ impl FLKFSAnalyzer {
         }
     }
 
-    /// Create an analyzer using the default FFT factory path.
+    /// Create an analyzer using the default FFT factory.
     pub fn new(
         in_num_channels: i32,
         in_sample_rate: f32,
         in_settings: FLKFSAnalyzerSettings,
     ) -> Self {
-        Self::with_fft(in_num_channels, in_sample_rate, in_settings, None)
+        let fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(
+            in_settings.loudness_analyzer_settings.fft_size,
+        ));
+        Self::with_fft(in_num_channels, in_sample_rate, in_settings, fft)
     }
 
     /// Return the analyzer settings.

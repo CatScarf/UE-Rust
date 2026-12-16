@@ -1,3 +1,4 @@
+use crate::uniform_partition_convolution::FUniformPartitionConvolutionFactory;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Settings for creating a convolution algorithm.
@@ -80,7 +81,7 @@ pub trait IConvolutionAlgorithmFactory: Send + Sync {
 /// Process-wide convolution factory registry.
 fn convolution_factory_registry() -> &'static Mutex<Vec<Arc<dyn IConvolutionAlgorithmFactory>>> {
     static FACTORIES: OnceLock<Mutex<Vec<Arc<dyn IConvolutionAlgorithmFactory>>>> = OnceLock::new();
-    FACTORIES.get_or_init(|| Mutex::new(Vec::new()))
+    FACTORIES.get_or_init(|| Mutex::new(vec![Arc::new(FUniformPartitionConvolutionFactory)]))
 }
 
 /// Register a convolution factory, replacing one with the same name.
@@ -103,6 +104,11 @@ pub fn unregister_convolution_factory(factory_name: &str) {
 }
 
 /// Remove all registered convolution factories.
+/// Restore built-in convolution factories in the global registry.
+pub fn register_default_convolution_factories() {
+    register_convolution_factory(Arc::new(FUniformPartitionConvolutionFactory));
+}
+
 pub fn clear_convolution_factories() {
     let mut factories = match convolution_factory_registry().lock() {
         Ok(guard) => guard,

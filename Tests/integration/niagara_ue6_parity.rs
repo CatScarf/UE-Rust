@@ -1,7 +1,17 @@
 use crate::integration::sim_oracle;
 use niagara::curl_noise::FNiagaraDataInterfaceCurlNoise;
+use niagara::curve::UNiagaraDataInterfaceCurve;
+use niagara::niagara_data_interface_spline as spline_mod;
+use niagara::niagara_data_interface_vector_curve::FCurveKey;
+use niagara::niagara_data_interface_vector4_curve::UNiagaraDataInterfaceVector4Curve;
+use niagara::niagara_effect_type as effect_type;
+use niagara::niagara_light_renderer_properties as light_props;
+use niagara::niagara_renderer_lights as lights;
+use niagara::niagara_system_simulation as sim;
 use niagara::simplex_noise::{jacobian_simplex_alu, simplex_noise_offset_from_seed};
 use niagara::vector_vm::FVectorVMRandomStream;
+use std::sync::Arc;
+use ue_core::transform::{FQuat, FTransform};
 
 /// Build the white-box Niagara values compared against the external oracle.
 fn whitebox_entries() -> Vec<(&'static str, Vec<u32>)> {
@@ -28,7 +38,201 @@ fn whitebox_entries() -> Vec<(&'static str, Vec<u32>)> {
     ]
 }
 
+/// Verify curve optimization and cubic Hermite spline evaluation against UE6 closed-form expectations.
+fn curve_and_spline_ue6_parity() -> Result<(), String> {
+    let mut curve = UNiagaraDataInterfaceCurve::new();
+    curve.curve.keys = vec![
+        FCurveKey {
+            time: 0.5,
+            value: 2.0,
+        },
+        FCurveKey {
+            time: 2.5,
+            value: 14.0,
+        },
+    ];
+    curve.update_lut();
+    if (curve.sample_curve_internal(0.0) - 2.0).abs() > 0.015
+        || (curve.sample_curve_internal(1.5) - 8.0).abs() > 0.015
+        || (curve.sample_curve_internal(4.0) - 14.0).abs() > 0.015
+    {
+        return Err("Curve LUT domain clamping or linear evaluation mismatch".into());
+    }
+
+    let mut rgba = UNiagaraDataInterfaceVector4Curve::new();
+    rgba.base.b_use_lut = false;
+    rgba.x_curve.keys = vec![
+        FCurveKey {
+            time: 0.0,
+            value: 1.0,
+        },
+        FCurveKey {
+            time: 1.0,
+            value: 0.0,
+        },
+    ];
+    rgba.w_curve.keys = vec![
+        FCurveKey {
+            time: 0.0,
+            value: 0.25,
+        },
+        FCurveKey {
+            time: 1.0,
+            value: 0.75,
+        },
+    ];
+    let c = rgba.sample_curve_internal(0.25);
+    if (c[0] - 0.75).abs() > 1.0e-5 || (c[3] - 0.375).abs() > 1.0e-5 {
+        return Err("Vector4 curve direct sampling diverged from expected interpolation".into());
+    }
+
+    let mut curves = spline_mod::FSplineCurves::default();
+    curves.position.points = vec![
+        spline_mod::FInterpCurvePointVector {
+            in_val: 0.0,
+            out_val: [0.0, 0.0, 0.0],
+            arrive_tangent: [0.0, 0.0, 0.0],
+            leave_tangent: [0.0, 100.0, 0.0],
+            interp_mode: spline_mod::EInterpCurveMode::CurveUser,
+        },
+        spline_mod::FInterpCurvePointVector {
+            in_val: 1.0,
+            out_val: [100.0, 0.0, 0.0],
+            arrive_tangent: [0.0, -100.0, 0.0],
+            leave_tangent: [0.0, 0.0, 0.0],
+            interp_mode: spline_mod::EInterpCurveMode::CurveUser,
+        },
+    ];
+    curves.update_spline(32);
+    let mid = curves.position.eval(0.5, [0.0; 3]);
+    let mid_deriv = curves.position.eval_derivative(0.5, [0.0; 3]);
+    if (mid[0] - 50.0).abs() > 1.0e-6 || (mid[1] - 25.0).abs() > 1.0e-6 {
+        return Err(format!("Hermite spline midpoint mismatch: {mid:?}"));
+    }
+    if (mid_deriv[0] - 150.0).abs() > 1.0e-6 || mid_deriv[1].abs() > 1.0e-6 {
+        return Err(format!("Hermite spline derivative mismatch: {mid_deriv:?}"));
+    }
+    let mut inst = spline_mod::FNDISplineInstanceData::default();
+    inst.set_spline(curves, FTransform::identity(), true, 129);
+    let len = inst.get_spline_length(false);
+    let p_direct = inst.get_location_at_distance_along_spline(
+        len * 0.5,
+        spline_mod::ESplineCoordinateSpace::Local,
+        false,
+    );
+    let p_lut = inst.get_location_at_distance_along_spline(
+        len * 0.5,
+        spline_mod::ESplineCoordinateSpace::Local,
+        true,
+    );
+    if (p_direct[0] - p_lut[0]).abs() > 0.5 || (p_direct[1] - p_lut[1]).abs() > 0.5 {
+        return Err("Spline LUT vs direct evaluation diverged beyond reparam tolerance".into());
+    }
+    Ok(())
+}
+
+/// Verify UE6 effect type culling, light renderer scaling, and system simulation state synchronization.
+fn effect_type_and_lights_parity() -> Result<(), String> {
+    let mut et = effect_type::UNiagaraEffectType {
+        cull_reaction: effect_type::ENiagaraCullReaction::DeactivateImmediate,
+        significance_handler: effect_type::ENiagaraSignificanceHandler::Age,
+        ..Default::default()
+    };
+    let sys_settings = effect_type::FNiagaraSystemScalabilitySettings {
+        b_cull_by_distance: true,
+        max_distance: 100.0,
+        b_cull_max_instance_count: true,
+        max_instances: 1,
+        ..Default::default()
+    };
+    et.system_scalability_settings.push(sys_settings);
+
+    let local_exempt = effect_type::FNiagaraScalabilityManagedEntry {
+        lod_distance: 5000.0,
+        is_local_player_owned: true,
+        age: 1.0,
+        ..Default::default()
+    };
+    if et.evaluate_culling(&local_exempt, 10, 1.0).b_culled {
+        return Err("Local player owned Niagara instance should resist culling by default".into());
+    }
+
+    let props = light_props::UNiagaraLightRendererProperties {
+        b_alpha_scales_brightness: true,
+        b_use_inverse_squared_falloff: true,
+        default_exponent: 4.0,
+        color_add: [0.1, 0.2, 0.3],
+        radius_owner_scale_mode: light_props::ENiagaraLightRadiusOwnerScaleMode::AverageXY,
+        ..Default::default()
+    };
+    let owner = FTransform {
+        rotation: FQuat([0.0, 0.0, 0.0, 1.0]),
+        translation: [10.0, 0.0, 0.0],
+        scale: [2.0, 4.0, 10.0],
+    };
+    let mut renderer = lights::FNiagaraRendererLights::new();
+    let particles = [niagara::FParticle {
+        id: 0,
+        age: 0.1,
+        lifetime: 1.0,
+        position: [1.0, 2.0, 3.0],
+        velocity: [0.0; 3],
+        color: [0.5, 0.5, 0.5, 0.5],
+        size: [1.0, 1.0],
+        rotation: 0.0,
+        velocity_aligned: false,
+        atlas: [0, 0],
+        sub_image: 0.0,
+        dynamic: [0.0; 4],
+        game_time: 0.1,
+    }];
+    renderer.dynamic_data_render =
+        renderer.generate_from_particles(&props, &particles, owner, 0.0, 1);
+    let mut light_out = lights::FSimpleLightArray::default();
+    renderer.gather_simple_lights(&mut light_out);
+    let entry = light_out
+        .instance_data
+        .first()
+        .ok_or("Missing generated simple light entry")?;
+    if entry.exponent != 0.0
+        || (entry.radius - 300.0).abs() > 1.0e-3
+        || (entry.color[0] - 0.35).abs() > 1.0e-5
+    {
+        return Err(
+            "Light renderer falloff, radius owner scale, or alpha brightness mismatch".into(),
+        );
+    }
+
+    let mut sys = niagara::UNiagaraSystem::empty();
+    sys.effect_type = Some(et);
+    let mut sim_inst = sim::FNiagaraSystemSimulation::new(Arc::new(sys), false);
+    sim_inst.fixed_tick.b_has_fixed_tick_delta = true;
+    sim_inst.fixed_tick.fixed_tick_delta_time = 0.02;
+    let key = sim_inst.add_system_instance(niagara::FNiagaraSystemInstance::new(
+        sim_inst.system.clone(),
+        FTransform::identity(),
+        true,
+        false,
+    ))?;
+    sim_inst.spawn_game_thread(0.0)?;
+    sim_inst.tick_game_thread(0.015)?;
+    sim_inst.tick_game_thread(0.015)?;
+    let age = sim_inst
+        .get_instance_slot(key)
+        .ok_or("Missing simulated instance slot")?
+        .age;
+    if (age - 0.02).abs() > 1.0e-5 {
+        return Err(format!(
+            "Fixed tick remainder carry-over expected 0.02s age, got {age}"
+        ));
+    }
+    Ok(())
+}
+
 /// Compare Niagara white-box state with the optional UE6 oracle snapshot.
 pub fn run() -> Result<(), String> {
-    sim_oracle::check_entries("niagara_whitebox.txt", &whitebox_entries())
+    sim_oracle::check_entries("niagara_whitebox.txt", &whitebox_entries())?;
+    curve_and_spline_ue6_parity()?;
+    effect_type_and_lights_parity()?;
+    Ok(())
 }

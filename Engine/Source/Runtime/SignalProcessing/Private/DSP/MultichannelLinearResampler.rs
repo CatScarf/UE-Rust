@@ -12,8 +12,14 @@ pub mod ambisonics;
 pub mod amp;
 #[path = "AudioBufferDistanceAttenuation.rs"]
 pub mod audio_buffer_distance_attenuation;
+#[path = "AudioBufferLifetime.rs"]
+pub mod audio_buffer_lifetime;
+#[path = "../AudioBufferRowPool.rs"]
+pub mod audio_buffer_row_pool;
 #[path = "AudioBufferSlotPool.rs"]
 pub mod audio_buffer_slot_pool;
+#[path = "../AudioBufferTablePool.rs"]
+pub mod audio_buffer_table_pool;
 #[path = "AudioChannelFormatConverter.rs"]
 pub mod audio_channel_format_converter;
 #[path = "AudioChannelUtils.rs"]
@@ -200,6 +206,8 @@ pub mod uniform_partition_convolution;
 pub mod variable_pole_filter;
 #[path = "Vbap.rs"]
 pub mod vbap;
+#[path = "../VectorFFT.rs"]
+pub mod vector_fft;
 #[path = "../VectorLinearResampler.rs"]
 pub mod vector_linear_resampler;
 #[path = "Viterbi.rs"]

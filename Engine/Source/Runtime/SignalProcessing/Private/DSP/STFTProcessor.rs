@@ -93,7 +93,11 @@ impl FSTFTProcessor {
         self.hop_size = in_hop_size;
         self.num_channels = in_num_channels;
         self.num_bins = in_fft_size / 2;
-        if !self.mod_fft.initialize_with_fft(in_fft_size, fft_algorithm) {
+        let fft_ready = match fft_algorithm {
+            Some(fft) => self.mod_fft.initialize_with_fft(in_fft_size, Some(fft)),
+            None => self.mod_fft.initialize(in_fft_size),
+        };
+        if !fft_ready {
             return false;
         }
         self.analysis_window = Some(FWindow::new(

@@ -252,6 +252,7 @@ fn convolution_algorithm_factory() -> Result<(), String> {
         .is_none()
     );
     convolution_algorithm::clear_convolution_factories();
+    convolution_algorithm::register_default_convolution_factories();
     Ok(())
 }
 
@@ -1191,6 +1192,394 @@ fn lkfs_utils() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify VectorFFT factory selection, scaling conventions, Parseval energy, and batch roundtrips.
+fn vector_fft_and_factory() -> Result<(), String> {
+    use signal_processing::audio_fft::scale_power_spectrum_in_place;
+    use signal_processing::fft_algorithm::{
+        EFFTScaling, FFFTFactory, FFFTSettings, IFFTAlgorithm, IFFTAlgorithmFactory,
+    };
+    use signal_processing::vector_fft::{FVectorFFTFactory, FVectorRealToComplexFFT};
+
+    let factory = FVectorFFTFactory;
+    assert_eq!(factory.get_factory_name(), "FVectorFFTFactory");
+    assert!(!factory.is_hardware_accelerated());
+    assert!(!factory.expects_128_bit_aligned_arrays());
+
+    let settings64 = FFFTSettings {
+        log2_size: 6,
+        arrays_128_bit_aligned: true,
+        enable_hardware_acceleration: true,
+    };
+    assert!(FFFTFactory::are_fft_settings_supported(&settings64, None));
+    assert!(FFFTFactory::are_fft_settings_supported(
+        &settings64,
+        Some("FVectorFFTFactory")
+    ));
+    let Some(mut fft) = FFFTFactory::new_fft_algorithm(&settings64, Some("FVectorFFTFactory"))
+    else {
+        return Err("FVectorFFTFactory failed for log2_size 6".into());
+    };
+    assert_eq!(fft.size(), 64);
+    assert_eq!(fft.num_input_floats(), 64);
+    assert_eq!(fft.num_output_floats(), 66);
+    assert_eq!(fft.forward_scaling(), EFFTScaling::MultipliedBySqrtFFTSize);
+    assert_eq!(fft.inverse_scaling(), EFFTScaling::DividedBySqrtFFTSize);
+
+    let input: Vec<f32> = (0..64)
+        .map(|i| {
+            let t = i as f32 * 2.0 * std::f32::consts::PI / 64.0;
+            0.35 + (4.0 * t).cos() + 0.5 * (13.0 * t).sin()
+        })
+        .collect();
+    let mut complex = vec![0.0f32; 66];
+    fft.forward_real_to_complex(&input, &mut complex);
+    assert!(close(complex[1], 0.0));
+    assert!(close(complex[65], 0.0));
+    assert!((complex[0] - 0.35 * 64.0).abs() < 1.0e-3);
+    assert!((complex[8] - 32.0).abs() < 1.0e-3);
+    assert!((complex[27] + 16.0).abs() < 1.0e-3);
+
+    let time_energy: f32 = input.iter().map(|v| v * v).sum();
+    let mut power: Vec<f32> = complex
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let p = c[0] * c[0] + c[1] * c[1];
+            if k == 0 || k == 32 { p } else { 2.0 * p }
+        })
+        .collect();
+    scale_power_spectrum_in_place(64, fft.forward_scaling(), EFFTScaling::None, &mut power);
+    let freq_energy: f32 = power.iter().sum();
+    assert!(
+        (time_energy - freq_energy).abs() < 1.0e-2,
+        "Parseval mismatch: time {time_energy} vs freq {freq_energy}"
+    );
+
+    let mut roundtrip = vec![0.0f32; 64];
+    fft.inverse_complex_to_real(&complex, &mut roundtrip);
+    for (expected, actual) in input.iter().zip(roundtrip.iter()) {
+        assert!((expected - actual).abs() < 1.0e-4);
+    }
+
+    let mut direct = FVectorRealToComplexFFT::new(5);
+    let batch_a = vec![1.0f32; 32];
+    let batch_b: Vec<f32> = (0..32).map(|i| (i as f32 * 0.25).sin()).collect();
+    let mut spec_a = vec![0.0f32; 34];
+    let mut spec_b = vec![0.0f32; 34];
+    direct.batch_forward_real_to_complex(&[&batch_a, &batch_b], &mut [&mut spec_a, &mut spec_b]);
+    let mut rec_a = vec![0.0f32; 32];
+    let mut rec_b = vec![0.0f32; 32];
+    direct.batch_inverse_complex_to_real(&[&spec_a, &spec_b], &mut [&mut rec_a, &mut rec_b]);
+    for ((a, ra), (b, rb)) in batch_a.iter().zip(&rec_a).zip(batch_b.iter().zip(&rec_b)) {
+        assert!((a - ra).abs() < 1.0e-4);
+        assert!((b - rb).abs() < 1.0e-4);
+    }
+
+    let small_settings = FFFTSettings {
+        log2_size: 3,
+        arrays_128_bit_aligned: false,
+        enable_hardware_acceleration: false,
+    };
+    assert!(FFFTFactory::new_fft_algorithm(&small_settings, Some("FVectorFFTFactory")).is_none());
+    let Some(small_fft) = FFFTFactory::new_fft_algorithm(&small_settings, None) else {
+        return Err("Fallback factory failed for small unaligned FFT".into());
+    };
+    assert_eq!(small_fft.size(), 8);
+    assert!(FFFTFactory::new_fft_algorithm(&settings64, Some("MissingFactory")).is_none());
+    Ok(())
+}
+
+/// Verify all SignalProcessing and AudioMixer constructors wired to the default FFT factory.
+fn default_fft_wired_analyzers() -> Result<(), String> {
+    use audio_mixer::loudness_block_meter::FLoudnessBlockMeter;
+    use signal_processing::audio_channel_utils::EAudioMixerChannel;
+    use signal_processing::audio_fft::EWindowType;
+    use signal_processing::constant_q_analyzer::{
+        EConstantQScaling, FConstantQAnalyzer, FConstantQAnalyzerSettings,
+    };
+    use signal_processing::lkfs_analyzer::{
+        FLKFSAnalyzer, FLKFSAnalyzerResults, FLKFSAnalyzerSettings,
+    };
+    use signal_processing::loudness_analyzer::{
+        ELoudnessAnalyzerScalingMethod, ELoudnessCurveType, FLoudnessAnalyzer,
+        FLoudnessAnalyzerSettings, FMultichannelLoudnessAnalyzer,
+    };
+    use signal_processing::modified_real_fft::FModifiedRealFFT;
+    use signal_processing::spectrum_analyzer::{
+        EPeakInterpolationMethod, FAsyncSpectrumAnalyzer, FSpectrumAnalyzer,
+        FSpectrumAnalyzerSettings,
+    };
+    use signal_processing::stft_processor::FSTFTProcessor;
+
+    let mut mod_fft = FModifiedRealFFT::new();
+    assert!(mod_fft.initialize(64));
+    let mod_in: Vec<f32> = (0..64).map(|i| (i as f32 * 0.2).sin()).collect();
+    let mut mod_spec = vec![0.0f32; 64];
+    let mut mod_out = vec![0.0f32; 64];
+    mod_fft.forward_real_to_complex(&mod_in, &mut mod_spec);
+    mod_fft.inverse_complex_to_real(&mod_spec, &mut mod_out);
+    for (expected, actual) in mod_in.iter().zip(&mod_out) {
+        assert!((expected - actual).abs() < 1.0e-4);
+    }
+
+    let mut stft = FSTFTProcessor::new();
+    assert!(stft.initialize(32, 64, 16, 1));
+    assert!(stft.push_audio(&vec![0.5f32; 128]) > 0);
+    while stft.has_next_frame() {
+        let _ = stft.get_spectrum(0);
+        stft.synthesize_frame(-1);
+    }
+    let mut stft_out = vec![0.0f32; 64];
+    assert!(stft.pop_output(&mut stft_out, 64) > 0);
+
+    let spec_settings = FSpectrumAnalyzerSettings {
+        window_type: EWindowType::Hann,
+        fft_size: 256,
+        hop_size: 0.5,
+    };
+    let mut spec = FSpectrumAnalyzer::new(spec_settings, 48000.0);
+    let tone_hz = 48000.0 * 16.0 / 256.0;
+    let tone: Vec<f32> = (0..512)
+        .map(|i| (2.0 * std::f32::consts::PI * tone_hz * i as f32 / 48000.0).sin())
+        .collect();
+    assert!(spec.push_audio(&tone, 512));
+    assert!(spec.perform_analysis_if_possible(false));
+    let peak = spec.get_magnitude_for_frequency(tone_hz, EPeakInterpolationMethod::Linear);
+    let off_bin =
+        spec.get_magnitude_for_frequency(tone_hz * 0.25, EPeakInterpolationMethod::Linear);
+    assert!(peak > off_bin * 5.0);
+    let async_spec = FAsyncSpectrumAnalyzer::new(48000.0);
+    assert!(async_spec.is_initialized());
+
+    let mut cqt = FConstantQAnalyzer::new(
+        FConstantQAnalyzerSettings {
+            fft_size: 64,
+            num_bands: 8,
+            scaling: EConstantQScaling::Linear,
+            ..FConstantQAnalyzerSettings::default()
+        },
+        48000.0,
+    );
+    let mut cqt_out = Vec::new();
+    cqt.calculate_cqt(&vec![0.25f32; 64], &mut cqt_out);
+    assert_eq!(cqt_out.len(), 8);
+    assert!(cqt_out.iter().all(|v| v.is_finite()));
+
+    let loud_settings = FLoudnessAnalyzerSettings {
+        fft_size: 256,
+        window_type: EWindowType::Hann,
+        loudness_curve_type: ELoudnessCurveType::None,
+        min_analysis_frequency: 0.0,
+        max_analysis_frequency: 24000.0,
+        window_size: 256,
+        scaling_method: ELoudnessAnalyzerScalingMethod::Corrected,
+    };
+    let mut loud = FLoudnessAnalyzer::new(48000.0, loud_settings.clone());
+    let sine_rms_energy = loud.calculate_perceptual_energy(&tone[..256]);
+    assert!(
+        (sine_rms_energy - 0.5).abs() < 0.08,
+        "Expected unit-sine mean-square ~0.5, got {sine_rms_energy}"
+    );
+    let mut multi_loud = FMultichannelLoudnessAnalyzer::new(48000.0, loud_settings.clone());
+    let mut ch_e = [0.0f32; 2];
+    assert!(multi_loud.calculate_perceptual_energy(&vec![0.5f32; 512], 2, &mut ch_e) > 0.0);
+
+    let mut lkfs = FLKFSAnalyzer::new(
+        2,
+        8000.0,
+        FLKFSAnalyzerSettings {
+            loudness_analyzer_settings: FLoudnessAnalyzerSettings {
+                fft_size: 64,
+                window_size: 64,
+                ..loud_settings
+            },
+            analysis_period: 0.01,
+            analysis_window_duration: 0.02,
+            short_term_loudness_duration: 0.05,
+            integrated_loudness_analysis_period: 0.02,
+            integrated_loudness_duration: 0.1,
+            b_calculate_per_channel_loudness_range: false,
+            b_calculate_overall_loudness_range: false,
+        },
+    );
+    let mut lkfs_results = FLKFSAnalyzerResults::default();
+    lkfs.analyze(&vec![0.2f32; 640], &mut lkfs_results);
+    assert!(!lkfs_results.get_loudness_results().is_empty());
+
+    let mut meter = FLoudnessBlockMeter::new(
+        &[
+            EAudioMixerChannel::FrontLeft,
+            EAudioMixerChannel::FrontRight,
+        ],
+        48000.0,
+    );
+    meter.process_audio(&vec![0.1f32; 960], |_| {});
+    Ok(())
+}
+
+/// Verify pitch shifter, correlators, delay estimator, echo canceller, and convolution factories.
+fn default_fft_wired_processors() -> Result<(), String> {
+    use signal_processing::audio_fft::EWindowType;
+    use signal_processing::block_correlator::{FBlockCorrelator, FBlockCorrelatorSettings};
+    use signal_processing::convolution_algorithm::{FConvolutionFactory, FConvolutionSettings};
+    use signal_processing::reference_delay_estimator as delay_est;
+    use signal_processing::reference_echo_canceller as echo_cancel;
+    use signal_processing::spectral_pitch_shifter::{
+        FSettings as PitchSettings, FSpectralPitchShifter,
+    };
+
+    let mut shifter = FSpectralPitchShifter::new(PitchSettings {
+        sample_rate: 48000.0,
+        num_channels: 1,
+        window_size: 32,
+        zero_pad_factor: 2,
+        overlap_factor: 4,
+    });
+    let mut shifted_out = vec![0.0f32; 64];
+    let _ = shifter.process(&vec![0.2f32; 64], &mut shifted_out);
+
+    let mut corr = FBlockCorrelator::with_default_fft(FBlockCorrelatorSettings {
+        log2_num_values_in_block: 4,
+        window_type: EWindowType::None,
+        b_do_normalize: false,
+    });
+    let mut corr_out = vec![0.0f32; corr.get_num_output_values() as usize];
+    corr.auto_correlate(&[1.0f32; 16], &mut corr_out);
+    assert!(corr_out[0] > 15.0);
+
+    let est_settings = delay_est::FSettings {
+        sample_rate: 8000.0,
+        max_delay_ms: 40.0,
+        min_delay_ms: 1.0,
+        acquire_window_seconds: 0.1,
+        decimation_factor: 4,
+        min_peak_to_median: 2.0,
+        min_abs_ncc: 0.1,
+        reattempt_interval_seconds: 0.001,
+        give_up_seconds: 1.0,
+    };
+    let mut estimator = delay_est::FReferenceDelayEstimator::new(est_settings);
+    let mut delay_ref = vec![0.0f32; 1600];
+    let mut delay_mic = vec![0.0f32; 1600];
+    delay_ref[1480] = 1.0;
+    delay_mic[1560] = 1.0;
+    estimator.process_block(&delay_mic, &delay_ref, 1600);
+    assert!(estimator.is_locked());
+    assert!((estimator.get_locked_delay_ms() - 10.0).abs() < 0.5);
+    let mut aec = echo_cancel::FReferenceEchoCanceller::new(echo_cancel::FSettings {
+        b_auto_align_delay: true,
+        ..echo_cancel::FSettings::default()
+    });
+    let mut aec_out = vec![0.0f32; 256];
+    aec.process_audio(&vec![0.1f32; 256], &vec![0.05f32; 256], &mut aec_out);
+    assert!(aec_out.iter().all(|v| v.is_finite()));
+
+    let Some(mut conv) = FConvolutionFactory::new_convolution_algorithm(
+        &FConvolutionSettings {
+            b_enable_hardware_acceleration: true,
+            block_num_samples: 32,
+            num_input_channels: 1,
+            num_output_channels: 1,
+            num_impulse_responses: 1,
+            max_num_impulse_response_samples: 64,
+        },
+        Some("UniformPartitionConvolutionFactory"),
+    ) else {
+        return Err("UniformPartitionConvolutionFactory returned None".into());
+    };
+    conv.set_impulse_response(0, &[0.5f32, 0.25, 0.125]);
+    conv.set_matrix_gain(0, 0, 0, 1.0);
+    let in_block = vec![
+        vec![1.0f32, 2.0, 0.0, 0.0]
+            .into_iter()
+            .chain(std::iter::repeat_n(0.0, 28))
+            .collect(),
+    ];
+    let mut out_block = vec![vec![0.0f32; 32]];
+    conv.process_audio_block(&in_block, &mut out_block);
+    assert!((out_block[0][0] - 0.5).abs() < 1.0e-4);
+    assert!((out_block[0][1] - 1.25).abs() < 1.0e-4);
+    assert!((out_block[0][2] - 0.625).abs() < 1.0e-4);
+    Ok(())
+}
+
+/// Verify AudioBufferLifetime generational leases, sharing/cloning, retention, and row pool reclaim.
+fn audio_buffer_lifetime_and_pool() -> Result<(), String> {
+    use signal_processing::audio_buffer_lifetime::{
+        EAudioBufferInit, ERecycleRows, FAudioBufferTable, audio_buffer_memory,
+    };
+    use signal_processing::audio_buffer_row_pool;
+    use signal_processing::audio_buffer_table_pool::FAudioBufferTableRef;
+
+    let mut table_ref = FAudioBufferTableRef::acquire(4, 32, "UnitGraph");
+    assert!(table_ref.is_valid());
+    let shared_ref = table_ref.table().ok_or("Missing leased table")?;
+    let mut h1 = table_ref
+        .with(|t| t.create_handle(1, "Writer"))
+        .ok_or("Acquire handle failed")?;
+    let mut h2 = table_ref
+        .with(|t| t.create_handle(1, "Reader"))
+        .ok_or("Acquire second handle failed")?;
+    table_ref.with_mut(|t| {
+        let view = t.get_or_create_view(&mut h1, EAudioBufferInit::Zeroed);
+        assert_eq!(view.len(), 32);
+        view[0] = 3.25;
+        t.forward(&h1, &mut h2);
+        assert_eq!(t.get_share_count(&h1), 2);
+        assert!(!t.can_claim(&h1));
+        let cloned = t.get_or_create_view(&mut h2, EAudioBufferInit::Zeroed);
+        cloned[0] = 7.5;
+        assert_eq!(t.get_num_clones(), 1);
+        assert!((t.get_view(&h1)[0] - 3.25).abs() < 1.0e-6);
+        t.set_retained(&mut h1, true);
+        t.recycle_all_rows(ERecycleRows::KeepRetained);
+        assert!(t.is_resident(&h1));
+        assert!(!t.is_resident(&h2));
+        t.recycle_all_rows(ERecycleRows::All);
+        assert!(t.is_stale(&h1));
+        assert_eq!(t.get_num_blocks(), 1);
+        assert!(t.get_num_warm_rows() > 0);
+        let reused = t.get_or_create_view(&mut h1, EAudioBufferInit::Zeroed);
+        assert!((reused[0] - 0.0).abs() < 1.0e-6);
+        assert_eq!(t.get_num_rows_reused(), 1);
+        assert!(t.can_claim(&h1));
+        t.claim(&mut h1, &mut h2);
+        assert!(!t.is_resident(&h1));
+        assert!(t.is_resident(&h2));
+        t.notify_consumer_finished(&h2);
+        assert!(!t.is_resident(&h2));
+    });
+    table_ref.reset();
+    assert!(!table_ref.is_valid());
+    let guard = match shared_ref.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    assert!(!guard.is_active());
+    assert!(guard.get_view(&h2).is_empty());
+    drop(guard);
+
+    let mut poison_table = FAudioBufferTable::new(2, 16, "PoisonCheck");
+    audio_buffer_memory::set_poison_recycled_rows(true);
+    let mut ph = poison_table.create_handle(0, "UninitNode");
+    {
+        let buf = poison_table.get_or_create_view(&mut ph, EAudioBufferInit::Uninitialized);
+        assert!(buf.iter().all(|v| v.to_bits() == 0x7FC0_DEAD));
+    }
+    poison_table.release(&mut ph);
+    audio_buffer_memory::set_poison_recycled_rows(false);
+
+    audio_buffer_memory::hold_pool_list_as_reclaim_for_test(256, true);
+    let fallback = audio_buffer_memory::malloc(256);
+    audio_buffer_memory::free(fallback);
+    assert!(audio_buffer_memory::consume_pool_heap_fallbacks() > 0);
+    audio_buffer_memory::hold_pool_list_as_reclaim_for_test(256, false);
+    let _ = audio_buffer_row_pool::reclaim();
+    let _ = audio_buffer_row_pool::trim_all();
+    Ok(())
+}
 /// Run all audio algorithm checks.
 pub fn run() -> Result<(), String> {
     circular_audio_buffer().map_err(|e| format!("Circular audio buffer: {e}"))?;
@@ -1220,5 +1609,9 @@ pub fn run() -> Result<(), String> {
     param_interpolator().map_err(|e| format!("Parameter interpolation: {e}"))?;
     viterbi().map_err(|e| format!("Viterbi: {e}"))?;
     lkfs_utils().map_err(|e| format!("LKFS utilities: {e}"))?;
+    vector_fft_and_factory().map_err(|e| format!("VectorFFT and factory: {e}"))?;
+    default_fft_wired_analyzers().map_err(|e| format!("Default FFT analyzers: {e}"))?;
+    default_fft_wired_processors().map_err(|e| format!("Default FFT processors: {e}"))?;
+    audio_buffer_lifetime_and_pool().map_err(|e| format!("AudioBuffer lifetime and pool: {e}"))?;
     Ok(())
 }

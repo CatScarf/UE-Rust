@@ -591,6 +591,7 @@ version = "0.1.0"
 dependencies = [
  "core-uobject",
  "rhi",
+ "slotmap",
  "ue-core",
  "ue-engine",
 ]
@@ -986,6 +987,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "signal-processing"
 version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
 
 [[package]]
 name = "simd-adler32"

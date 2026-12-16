@@ -1,4 +1,9 @@
+use signal_processing::audio_fft::get_power_spectrum_scaling;
+use signal_processing::convolution_algorithm::{FConvolutionFactory, FConvolutionSettings};
 use signal_processing::delay::FDelay;
+use signal_processing::delay_stereo::{EStereoDelayMode, FDelayStereo};
+use signal_processing::fft_algorithm::{EFFTScaling, FFFTFactory, FFFTSettings};
+use signal_processing::filter::EBiquadFilter;
 use signal_processing::interpolated_one_pole::{FInterpolatedHPF, FInterpolatedLPF};
 
 /// Check one value with an explicit tolerance and descriptive label.
@@ -324,10 +329,127 @@ fn interpolated_one_pole_reference() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify stereo delay routing modes and per-channel feedback biquad filtering (`DEV-006`).
+fn stereo_delay_reference() -> Result<(), String> {
+    let mut frame_delay = FDelayStereo::new();
+    frame_delay.init(1000.0, 2, 0.25);
+    frame_delay.set_mode(EStereoDelayMode::PingPong);
+    frame_delay.set_delay_time_msec(2.0);
+    frame_delay.set_feedback(0.5);
+    frame_delay.set_dry_level(0.0);
+    frame_delay.set_wet_level(1.0);
+    frame_delay.set_filter_settings(EBiquadFilter::Lowpass, 150.0, 1.0);
+    frame_delay.set_filter_enabled(true);
+
+    let mut buf_delay = FDelayStereo::new();
+    buf_delay.init(1000.0, 2, 0.25);
+    buf_delay.set_mode(EStereoDelayMode::PingPong);
+    buf_delay.set_delay_time_msec(2.0);
+    buf_delay.set_feedback(0.5);
+    buf_delay.set_dry_level(0.0);
+    buf_delay.set_wet_level(1.0);
+    buf_delay.set_filter_settings(EBiquadFilter::Lowpass, 150.0, 1.0);
+    buf_delay.set_filter_enabled(true);
+
+    let input = [
+        1.0f32, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ];
+    let mut frame_out = vec![0.0f32; input.len()];
+    for i in 0..(input.len() / 2) {
+        frame_delay.process_audio_frame(&input[i * 2..i * 2 + 2], &mut frame_out[i * 2..i * 2 + 2]);
+    }
+    let mut buf_out = vec![0.0f32; input.len()];
+    buf_delay.process_audio(&input, &mut buf_out);
+    for (idx, (a, b)) in frame_out.iter().zip(buf_out.iter()).enumerate() {
+        check(
+            &format!("stereo delay frame vs buffer[{idx}]"),
+            *a,
+            *b,
+            1.0e-6,
+        )?;
+    }
+
+    let mut cross = FDelayStereo::new();
+    cross.init(1000.0, 2, 0.1);
+    cross.set_mode(EStereoDelayMode::Cross);
+    cross.set_delay_time_msec(2.0);
+    cross.set_dry_level(0.0);
+    cross.set_wet_level(1.0);
+    let mut out = [0.0f32; 8];
+    cross.process_audio(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out);
+    check("Cross routes right input to left wet", out[4], 1.0, 1.0e-5)?;
+    check("Cross right output stays silent", out[5], 0.0, 1.0e-5)?;
+    Ok(())
+}
+
+/// Compare multi-block uniform partitioned FFT convolution against direct linear convolution.
+fn fft_convolution_reference() -> Result<(), String> {
+    let conv_settings = FConvolutionSettings {
+        b_enable_hardware_acceleration: true,
+        block_num_samples: 16,
+        num_input_channels: 1,
+        num_output_channels: 1,
+        num_impulse_responses: 1,
+        max_num_impulse_response_samples: 48,
+    };
+    let Some(mut conv) = FConvolutionFactory::new_convolution_algorithm(
+        &conv_settings,
+        Some("UniformPartitionConvolutionFactory"),
+    ) else {
+        return Err("Failed to acquire UniformPartitionConvolutionFactory".into());
+    };
+    let ir: Vec<f32> = (0..24).map(|i| 1.0 / (i as f32 + 1.0)).collect();
+    conv.set_impulse_response(0, &ir);
+    conv.set_matrix_gain(0, 0, 0, 1.0);
+
+    let signal: Vec<f32> = (0..64).map(|i| ((i as f32) * 0.31).sin()).collect();
+    let mut actual = Vec::with_capacity(64);
+    for chunk in signal.as_chunks::<16>().0 {
+        let mut out = vec![vec![0.0f32; 16]];
+        conv.process_audio_block(&[chunk.to_vec()], &mut out);
+        actual.extend_from_slice(&out[0]);
+    }
+    for (n, actual_val) in actual.iter().enumerate() {
+        let mut expected = 0.0f32;
+        for (k, h) in ir.iter().enumerate() {
+            if n >= k {
+                expected += signal[n - k] * h;
+            }
+        }
+        check(
+            &format!("FFT convolution sample[{n}]"),
+            *actual_val,
+            expected,
+            1.0e-4,
+        )?;
+    }
+
+    let scale =
+        get_power_spectrum_scaling(64, EFFTScaling::MultipliedBySqrtFFTSize, EFFTScaling::None);
+    check("VectorFFT power scaling", scale, 1.0 / 64.0, 1.0e-6)?;
+    let fft_settings = FFFTSettings {
+        log2_size: 6,
+        arrays_128_bit_aligned: true,
+        enable_hardware_acceleration: true,
+    };
+    let Some(mut fft) = FFFTFactory::new_fft_algorithm(&fft_settings, None) else {
+        return Err("Missing default VectorFFT implementation".into());
+    };
+    let mut spec = vec![0.0f32; 66];
+    let mut back = vec![0.0f32; 64];
+    fft.forward_real_to_complex(&signal, &mut spec);
+    fft.inverse_complex_to_real(&spec, &mut back);
+    for (i, (orig, rec)) in signal.iter().zip(back.iter()).enumerate() {
+        check(&format!("VectorFFT roundtrip[{i}]"), *rec, *orig, 1.0e-4)?;
+    }
+    Ok(())
+}
 /// Run all ported UE6 SignalProcessing reference checks.
 pub fn run() -> Result<(), String> {
     delay_reference().map_err(|e| format!("UE6 delay reference: {e}"))?;
     interpolated_one_pole_reference()
         .map_err(|e| format!("UE6 interpolated one-pole reference: {e}"))?;
+    stereo_delay_reference().map_err(|e| format!("UE6 stereo delay reference: {e}"))?;
+    fft_convolution_reference().map_err(|e| format!("UE6 FFT convolution reference: {e}"))?;
     Ok(())
 }

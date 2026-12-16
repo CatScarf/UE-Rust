@@ -1,5 +1,7 @@
-use crate::convolution_algorithm::IConvolutionAlgorithm;
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::convolution_algorithm::{
+    FConvolutionSettings, IConvolutionAlgorithm, IConvolutionAlgorithmFactory,
+};
+use crate::fft_algorithm::{FFFTFactory, FFFTSettings, IFFTAlgorithm};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -532,5 +534,75 @@ fn complex_multiply_add(left: &[f32], right: &[f32], output: &mut [f32]) {
         let right_imag = right[2 * index + 1];
         output[2 * index] += left_real * right_real - left_imag * right_imag;
         output[2 * index + 1] += left_real * right_imag + left_imag * right_real;
+    }
+}
+
+/// Factory constructing `FUniformPartitionConvolution` instances via `FFFTFactory`.
+pub struct FUniformPartitionConvolutionFactory;
+
+impl FUniformPartitionConvolutionFactory {
+    /// Convert uniform-partition convolution settings into matching FFT settings.
+    pub fn fft_settings_from_convolution_settings(
+        in_convolution_settings: &FConvolutionSettings,
+    ) -> FFFTSettings {
+        let log2_fft_size = if in_convolution_settings.block_num_samples > 0 {
+            in_convolution_settings.block_num_samples.trailing_zeros() as i32 + 1
+        } else {
+            0
+        };
+        FFFTSettings {
+            log2_size: log2_fft_size,
+            arrays_128_bit_aligned: true,
+            enable_hardware_acceleration: in_convolution_settings.b_enable_hardware_acceleration,
+        }
+    }
+}
+
+impl IConvolutionAlgorithmFactory for FUniformPartitionConvolutionFactory {
+    /// Return the factory name matching `UE6`'s `UniformPartitionConvolutionFactory`.
+    fn get_factory_name(&self) -> &str {
+        "UniformPartitionConvolutionFactory"
+    }
+
+    /// Report that CPU partitioned convolution does not require GPU acceleration.
+    fn is_hardware_accelerated(&self) -> bool {
+        false
+    }
+
+    /// Validate channel, IR, power-of-two block size, and backing FFT support.
+    fn are_convolution_settings_supported(&self, in_settings: &FConvolutionSettings) -> bool {
+        let valid_counts = in_settings.num_input_channels > 0
+            && in_settings.num_output_channels > 0
+            && in_settings.num_impulse_responses > 0
+            && in_settings.max_num_impulse_response_samples > 0;
+        let valid_block = in_settings.block_num_samples > 0
+            && (in_settings.block_num_samples as u32).is_power_of_two();
+        if !valid_counts || !valid_block {
+            return false;
+        }
+        let fft_settings = Self::fft_settings_from_convolution_settings(in_settings);
+        FFFTFactory::are_fft_settings_supported(&fft_settings, None)
+    }
+
+    /// Construct a `FUniformPartitionConvolution` backed by the default `FFFTFactory`.
+    fn new_convolution_algorithm(
+        &self,
+        in_settings: &FConvolutionSettings,
+    ) -> Option<Box<dyn IConvolutionAlgorithm>> {
+        if !self.are_convolution_settings_supported(in_settings) {
+            return None;
+        }
+        let fft_settings = Self::fft_settings_from_convolution_settings(in_settings);
+        let fft = FFFTFactory::new_fft_algorithm(&fft_settings, None)?;
+        let up_settings = FUniformPartitionConvolutionSettings {
+            num_input_channels: in_settings.num_input_channels,
+            num_output_channels: in_settings.num_output_channels,
+            num_impulse_responses: in_settings.num_impulse_responses,
+            max_num_impulse_response_samples: in_settings.max_num_impulse_response_samples,
+        };
+        Some(Box::new(FUniformPartitionConvolution::new(
+            up_settings,
+            fft,
+        )))
     }
 }

@@ -1,6 +1,7 @@
 use signal_processing::audio_channel_utils::EAudioMixerChannel;
+use signal_processing::audio_fft::ceil_log2;
 use signal_processing::envelope_follower::FTruePeak;
-use signal_processing::fft_algorithm::IFFTAlgorithm;
+use signal_processing::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use signal_processing::lkfs_analyzer::{
     FLKFSAnalyzer, FLKFSAnalyzerResults, FLKFSAnalyzerSettings,
 };
@@ -92,9 +93,13 @@ impl FLoudnessBlockMeter {
         meter
     }
 
-    /// Create a block meter using the default FFT factory path.
+    /// Create a block meter using the default FFT factory.
     pub fn new(in_channel_types: &[EAudioMixerChannel], in_sample_rate: f32) -> Self {
-        Self::with_fft(in_channel_types, in_sample_rate, None)
+        let settings = make_analyzer_settings();
+        let fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(
+            settings.loudness_analyzer_settings.fft_size,
+        ));
+        Self::with_fft(in_channel_types, in_sample_rate, fft)
     }
 
     /// Clear analyzer state and the partially accumulated block.

@@ -71,6 +71,56 @@ impl FNiagaraSystemInstance {
         self.transform = pose;
     }
 
+    /// Return the underlying Niagara system definition.
+    pub fn system(&self) -> &Arc<UNiagaraSystem> {
+        &self.system
+    }
+
+    /// Return the current component world transform.
+    pub fn transform(&self) -> FTransform {
+        self.transform
+    }
+
+    /// Return the accumulated simulation age in seconds.
+    pub fn age(&self) -> f64 {
+        self.age
+    }
+
+    /// Evaluate configured light renderers against live particles and append to `out`.
+    pub fn gather_lights(
+        &self,
+        seed: u32,
+        delta: f32,
+        out: &mut crate::niagara_renderer_lights::FSimpleLightArray,
+    ) -> Result<(), String> {
+        if !self.active || self.system.light_renderers.is_empty() {
+            return Ok(());
+        }
+        let mut by_mat = std::collections::BTreeMap::new();
+        if !self.system.stateless.is_empty() {
+            self.sprites(seed, delta, &mut by_mat)?;
+        }
+        let renderer = crate::niagara_renderer_lights::FNiagaraRendererLights::new();
+        for props in &self.system.light_renderers {
+            if props.source_mode
+                == crate::niagara_light_renderer_properties::ENiagaraRendererSourceDataMode::Emitter
+            {
+                let mut r = renderer.clone();
+                r.dynamic_data_render =
+                    r.generate_dynamic_data(props, None, self.transform, self.transform, 0.0, 0);
+                r.gather_simple_lights(out);
+            } else {
+                for particles in by_mat.values() {
+                    let mut r = renderer.clone();
+                    r.dynamic_data_render =
+                        r.generate_from_particles(props, particles, self.transform, 0.0, 0);
+                    r.gather_simple_lights(out);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Deliver live location events once per simulation tick, independent of view count.
     pub fn update_bursts(
         &mut self,

@@ -197,7 +197,7 @@ impl FDelayStereo {
             self.biquad_filters[0].process_audio_frame_in_place(&mut left_frame);
             left_delay_in = left_frame[0];
             let mut right_frame = [right_delay_in];
-            self.biquad_filters[0].process_audio_frame_in_place(&mut right_frame);
+            self.biquad_filters[1].process_audio_frame_in_place(&mut right_frame);
             right_delay_in = right_frame[0];
         }
         let wet_left = self.delays[0].process_audio_sample(left_delay_in);

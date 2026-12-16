@@ -1331,23 +1331,23 @@ fn eval_op_lane(op: EVectorVMOp, inputs: &[u32], outputs: &mut [u32], global_lan
             }
         }
         EVectorVMOp::i2f_div0 => {
-            let ai = f2i_bits(fa) as i32;
+            let ai = a as i32;
             *out = div_guard(ai as f32, fb).to_bits();
         }
         EVectorVMOp::i2f_div1 => {
-            let ai = f2i_bits(fa) as i32;
+            let ai = a as i32;
             *out = div_guard(fb, ai as f32).to_bits();
         }
         EVectorVMOp::i2f_mul => {
-            let ai = f2i_bits(fa) as i32;
+            let ai = a as i32;
             *out = ((ai as f32) * fb).to_bits();
         }
         EVectorVMOp::i2f_mad0 => {
-            let ai = f2i_bits(fa) as i32;
+            let ai = a as i32;
             *out = ((ai as f32) * fb + fc).to_bits();
         }
         EVectorVMOp::i2f_mad1 => {
-            let ci = f2i_bits(fc) as i32;
+            let ci = c as i32;
             *out = (fa * fb + ci as f32).to_bits();
         }
         EVectorVMOp::f2i_select1 => {
@@ -1362,8 +1362,8 @@ fn eval_op_lane(op: EVectorVMOp, inputs: &[u32], outputs: &mut [u32], global_lan
         }
         EVectorVMOp::fmod_add => *out = ((fa % fb) + fc).to_bits(),
         EVectorVMOp::bit_and_i2f => {
-            let ai = f2i_bits(fa) as i32;
-            let bi = f2i_bits(fb) as i32;
+            let ai = a as i32;
+            let bi = b as i32;
             *out = ((ai & bi) as f32).to_bits();
         }
         EVectorVMOp::bit_rshift_bit_and => {

@@ -1,4 +1,5 @@
 use super::optimized_program::FVectorVMOptimizedProgram;
+use super::optimizer::FVectorVMOptimizerContext;
 use super::types::{FVectorVMExtFunctionData, FVectorVMRuntimeContext};
 use super::{EVectorVMOp, EVectorVMOpCategory};
 use super::{op_category, op_from_u8, op_num_inputs, op_num_outputs};
@@ -247,6 +248,44 @@ fn write_context_data(header: &FRuntimeContextData, tables: &FContextTables<'_>)
         buffer[start + 12..start + 16].copy_from_slice(&entry.num_outputs.to_le_bytes());
     }
     buffer
+}
+
+/// Freeze an optimizer context into verified runtime context data.
+pub fn freeze_optimizer_context(context: &FVectorVMOptimizerContext) -> Result<Vec<u8>, String> {
+    let rt = &context.runtime;
+    let header = FRuntimeContextData {
+        num_bytecode_bytes: rt.num_bytecode_bytes,
+        max_output_data_set: rt.max_output_data_set,
+        num_consts_alloced: rt.num_consts_alloced,
+        num_temp_registers: rt.num_temp_registers,
+        num_consts_remapped: rt.num_consts_remapped,
+        num_inputs_remapped: rt.num_inputs_remapped,
+        num_no_advance_inputs: rt.num_no_advance_inputs,
+        num_input_data_sets: rt.num_input_data_sets,
+        num_outputs_remapped: rt.num_outputs_remapped,
+        num_output_instructions: rt.num_output_instructions,
+        num_ext_fns: rt.num_ext_fns,
+        max_ext_fn_registers: rt.max_ext_fn_registers,
+        num_dummy_regs_req: rt.num_dummy_regs_req,
+        max_ext_fn_used: rt.max_ext_fn_used,
+        flags: rt.flags,
+        hash_id: rt.optimize_hash_id,
+    };
+    let tables = FContextTables {
+        bytecode: &rt.output_bytecode[..rt.num_bytecode_bytes as usize],
+        const_remap: &rt.const_remap[..usize::from(rt.num_consts_remapped)],
+        input_remap_table: &rt.input_remap_table[..usize::from(rt.num_inputs_remapped)],
+        input_data_set_offsets: &rt.input_data_set_offsets
+            [..usize::from(rt.num_input_data_sets) * 8],
+        output_remap_data_set_idx: &rt.output_remap_data_set_idx
+            [..usize::from(rt.num_outputs_remapped)],
+        output_remap_data_type: &rt.output_remap_data_type[..usize::from(rt.num_outputs_remapped)],
+        output_remap_dst: &rt.output_remap_dst[..usize::from(rt.num_outputs_remapped)],
+        ext_fn_table: &rt.ext_fn_table[..rt.num_ext_fns as usize],
+    };
+    let context_data = write_context_data(&header, &tables);
+    verify_context_data(&context_data)?;
+    Ok(context_data)
 }
 
 /// Freeze an optimized program and its external-function signature table.

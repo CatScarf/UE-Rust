@@ -1,6 +1,6 @@
 use crate::audio_channel_utils;
 use crate::audio_fft::{EWindowType, FWindow, ceil_log2, get_power_spectrum_scaling};
-use crate::fft_algorithm::{EFFTScaling, IFFTAlgorithm};
+use crate::fft_algorithm::{EFFTScaling, FFFTFactory, IFFTAlgorithm};
 use std::f32::consts::PI;
 
 /// Equal loudness curve families.
@@ -212,9 +212,10 @@ impl FLoudnessAnalyzer {
         analyzer
     }
 
-    /// Create an analyzer using the default FFT factory path.
+    /// Create an analyzer using the default FFT factory.
     pub fn new(in_sample_rate: f32, in_settings: FLoudnessAnalyzerSettings) -> Self {
-        Self::with_fft(in_sample_rate, in_settings, None)
+        let fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(in_settings.fft_size));
+        Self::with_fft(in_sample_rate, in_settings, fft)
     }
 
     /// Return the analyzer settings.
@@ -368,9 +369,10 @@ impl FMultichannelLoudnessAnalyzer {
         }
     }
 
-    /// Create a multichannel analyzer using the default FFT factory path.
+    /// Create a multichannel analyzer using the default FFT factory.
     pub fn new(in_sample_rate: f32, in_settings: FLoudnessAnalyzerSettings) -> Self {
-        Self::with_fft(in_sample_rate, in_settings, None)
+        let fft = FFFTFactory::new_fft_for_log2_size(ceil_log2(in_settings.fft_size));
+        Self::with_fft(in_sample_rate, in_settings, fft)
     }
 
     /// Return the analyzer settings.

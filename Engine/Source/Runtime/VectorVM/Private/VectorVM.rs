@@ -2,6 +2,8 @@
 pub mod bridge;
 #[path = "../Public/VectorVMOptimizedProgram.rs"]
 pub mod optimized_program;
+#[path = "VectorVMOptimizer.rs"]
+pub mod optimizer;
 #[path = "VectorVMRuntime.rs"]
 pub mod runtime;
 #[path = "VectorVMTypes.rs"]
@@ -13,6 +15,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const VVM_FLAG_OPT_SAVE_INTERMEDIATE_STATE: u32 = 1 << 0;
+pub const VVM_FLAG_OPT_OMIT_STATS: u32 = 1 << 1;
+pub const VVM_FLAG_LARGE_SCRIPT: u32 = 1 << 2;
+pub const VVM_FLAG_HAS_RAND_INSTRUCTION: u32 = 1 << 3;
+pub const VVM_FLAG_DATA_MAP_CACHE_SETUP: u32 = 1 << 4;
+pub const VVM_FLAG_DATA_MAP_CACHE_FAILED: u32 = 1 << 5;
 
 /// Number of bits in one VM vector register.
 pub const VECTOR_WIDTH: u32 = 128;

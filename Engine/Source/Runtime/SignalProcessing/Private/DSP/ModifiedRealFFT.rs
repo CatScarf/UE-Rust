@@ -1,4 +1,4 @@
-use crate::fft_algorithm::IFFTAlgorithm;
+use crate::fft_algorithm::{FFFTFactory, IFFTAlgorithm};
 use std::f32::consts::PI;
 
 /// Modified real FFT with a half-bin frequency offset.
@@ -76,9 +76,13 @@ impl FModifiedRealFFT {
         true
     }
 
-    /// Initialize with the requested power-of-two FFT size.
+    /// Initialize with the requested power-of-two FFT size using the default factory.
     pub fn initialize(&mut self, in_fft_size: i32) -> bool {
-        self.initialize_with_fft(in_fft_size, None)
+        if in_fft_size <= 0 || !(in_fft_size as u32).is_power_of_two() {
+            return false;
+        }
+        let fft = FFFTFactory::new_fft_for_log2_size(in_fft_size.trailing_zeros() as i32);
+        self.initialize_with_fft(in_fft_size, fft)
     }
 
     /// Return the initialized FFT size.

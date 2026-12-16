@@ -1,5 +1,9 @@
+#[path = "unit/geometry_core.rs"]
+mod geometry_core;
 #[path = "integration/main.rs"]
 mod integration;
+#[path = "unit/movie_scene_runtime.rs"]
+mod movie_scene_runtime;
 mod sky;
 #[path = "unit/main.rs"]
 mod unit;
@@ -18,6 +22,8 @@ fn main() -> Result<(), String> {
                 .stack_size(8 * 1024 * 1024)
                 .spawn_scoped(scope, unit::run)
                 .map_err(|e| format!("Launch unit suite: {e}"))?;
+            geometry_core::run().map_err(|e| format!("GeometryCore suite failed: {e}"))?;
+            movie_scene_runtime::run().map_err(|e| format!("MovieScene suite failed: {e}"))?;
             let integration = integration::run();
             match worker.join() {
                 Ok(result) => result.map_err(|e| format!("Unit suite failed: {e}"))?,

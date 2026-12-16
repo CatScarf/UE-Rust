@@ -35,7 +35,7 @@ cargo ubt launch editor
 | | Static/Skeletal Render Geometry & Textures | 5.1% | `StaticMesh`, `Landscape`, `ProceduralMesh` & LODs |
 | | Material Graph & Material Compilation | 5.7% | `MID` overrides, layered materials, WPO & HLSL |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
-| | **Nanite** | 1.1% | `NaniteBuilder` & raster routing; DAG/VisBuffer pending |
+| | **Nanite** | 3.5% | `MeshSimplifier`, `ClusterDAG`, `GraphPartitioner` & encoding |
 | | **Lumen** | 24.5% | Surface Cache, RDG radiosity, HWRT, SMDF & settled reflections |
 | | **MegaLights** | 0.0% | Not started |
 | Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` + `UMG` | 15.2% | FreeType2 + NanoSVG UI (`0.06` MAE) & `UMG` |
@@ -46,9 +46,9 @@ cargo ubt launch editor
 | | `Launch` (UnrealGame) | 2.0% | `LaunchEngineLoop` character spawn, input & anim |
 | | **Blueprint VM / Kismet** | 8.3% | Level Blueprints, delegates, events, timelines & timers |
 | | **Verse** | 0.0% | Not started |
-| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 6.5% | `LevelSequence`, PIE, cameras, `AI`/`Nav` & UMG HUDs |
+| | Gameplay Framework (`GameMode` / `Pawn` / PIE) | 24.5% | 100% `MovieScene`/`AIModule`/`NavSystem`, PIE & UMG HUDs |
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 21.4% | 1:1 rigid/cloth/softs, BVH, GJK/EPA, joints & CCD |
 | | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
 | | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~13.47%** | **379.0k engine LOC (444.5k total)**; M1.1–1.2 done, M1.3 active |
+| **Total** | **UE-Rust Overall** | **~14.71%** | **414.0k engine LOC (480.2k total)**; M1.1–1.2 done, M1.3 active |

@@ -379,7 +379,7 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
     bool hasSkyLight=environmentRows>=9;
     uint localStart=lights+2*lightCount;
     uint localCount=(uint)Scene[lights-1].w;
-    first=localStart+4*localCount;
+    first=localStart+8*localCount;
     float3 origin = Scene[0].xyz;
     bool parallel = Scene[0].w < 0;
     float focal = abs(Scene[0].w);
@@ -538,9 +538,11 @@ float3 TraceSceneGeometry(float2 pixel,float2 sampleSize, out uint selected, out
         }
         if(mode==3)color*=materialAO;
         uint receiver=(hit-first)/5;
-        [loop] for(uint k=lights;k<first;k+=(k<localStart?2:4))
+        [loop] for(uint k=lights;k<first;k+=(k<localStart?2:8))
         {
             FIncidentLight incident=IncidentLight(k,lights,localStart,count,receiver,p);
+            if(k>=localStart && Scene[k+6].y>0)
+                incident.energy*=(4*Scene[k+3].z*Scene[k+4].w)/max(1.0,dot(Scene[k].xyz-p,Scene[k].xyz-p));
             if(dot(incident.direction,normal)<=0 || !any(incident.energy>0))continue;
             uint group=bins.y+((k-lights)/2)*count+receiver;
             uint shadow=end+1+group*bins.z;

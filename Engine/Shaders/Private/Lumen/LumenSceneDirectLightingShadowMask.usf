@@ -92,7 +92,7 @@ bool NeedsCardShadow(FCardLightLayout layout,FLightTileForShadowMaskPass tile,
     FLumenSurfaceCacheData receiver=CardReceiver(page,tile.TileCoord*CARD_TILE_SIZE+pixel);
     if(!receiver.bValid)return false;
     FCardLightSample light=SampleCardLight(layout,tile.LightIndex,receiver.WorldPosition);
-    float cosine=saturate(dot(light.Direction,receiver.WorldNormal));
+    float cosine=saturate(dot(light.Type==3?light.DiffuseDirection:light.Direction,receiver.WorldNormal));
     return light.Shadow && light.Attenuation*cosine>0.0;
 }
 

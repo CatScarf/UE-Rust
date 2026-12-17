@@ -102,7 +102,7 @@ uint ProbePrimitiveStart()
 {
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+35+(uint)Scene[header].z+(uint)Scene[header].w;
-    return lights+(uint)Scene[header].x*2+4*(uint)Scene[lights-1].w;
+    return lights+(uint)Scene[header].x*2+8*(uint)Scene[lights-1].w;
 }
 
 #include "LumenScreenProbeTemporal.ush"
@@ -208,10 +208,28 @@ float3 BounceRadiance(uint lights,uint localStart,uint begin,uint end,float3 ori
     uint count=(end-begin)/5;
     uint receiver=(hit-begin)/5;
     uint4 bins=(uint4)Scene[end];
-    [loop] for(uint k=lights;k<begin;k+=(k<localStart?2:4))
+    [loop] for(uint k=lights;k<begin;k+=(k<localStart?2:8))
     {
         FIncidentLight incident=IncidentLight(k,lights,localStart,count,receiver,p);
-        float gain=saturate(dot(n,incident.direction))*incident.indirect;
+        float gain;
+        if(k>=localStart && Scene[k+6].y>0)
+        {
+#if defined(DEFERRED_SCREEN_PROBES) && UE_EXTERNAL_BRDF
+            FRect rect=GetRect(Scene[k].xyz-p,-Scene[k+2].xyz,Scene[k+5].xyz,Scene[k+3].z,Scene[k+4].w,Scene[k+6].x,Scene[k+6].y,true);
+            if(!IsRectVisible(rect) || dot(rect.Axis[2],rect.Origin)<=0.001f)continue;
+            float baseIrr=0,nol=0;
+            RectIrradianceLambert(n,rect,baseIrr,nol);
+            gain=(baseIrr*saturate(nol))*incident.indirect;
+#else
+            float area=4*Scene[k+3].z*Scene[k+4].w;
+            float dist2=max(1.0,dot(Scene[k].xyz-p,Scene[k].xyz-p));
+            gain=saturate(dot(n,incident.direction))*(area/dist2)*incident.indirect;
+#endif
+        }
+        else
+        {
+            gain=saturate(dot(n,incident.direction))*incident.indirect;
+        }
         if(gain<=0 || !any(incident.energy>0))continue;
 #if UE_INLINE_RAY_TRACING
         if(incident.shadow)
@@ -541,7 +559,7 @@ void TraceScreenProbesCS(uint3 tile:SV_GroupID,uint lane:SV_GroupIndex)
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
-    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint first=localStart+8*(uint)Scene[lights-1].w;
     uint end=first+5*(uint)Scene[4].x;
     uint2 size=(PrimaryExtent+ProbeSpacing-1)/ProbeSpacing;
     uint probe=tile.y*size.x+tile.x;

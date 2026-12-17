@@ -81,6 +81,8 @@ pub mod material_compiler;
 pub mod material_input;
 #[path = "../../Private/PrimitiveDrawingUtils.rs"]
 pub mod primitive_drawing;
+#[path = "../../Private/Components/RectLightComponent.rs"]
+pub mod rect_light;
 #[path = "../../Private/Components/SkyAtmosphereComponent.rs"]
 pub mod sky_atmosphere;
 #[path = "../../Public/Rendering/SkyAtmosphereCommonData.rs"]
@@ -89,6 +91,8 @@ pub mod sky_atmosphere_common_data;
 pub mod sky_light;
 #[path = "StaticMesh.rs"]
 pub mod static_material;
+#[path = "TextureLightProfile.rs"]
+pub mod texture_light_profile;
 pub use render_assets as materials;
 #[path = "../../Private/DefaultTextures.rs"]
 pub mod default_textures;

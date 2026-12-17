@@ -18,6 +18,10 @@ pub struct UWorldPartition {
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
     pub local_lights: Vec<crate::local_light::ULocalLightComponent>,
+    pub ies_profiles:
+        BTreeMap<String, std::sync::Arc<crate::texture_light_profile::UTextureLightProfile>>,
+    pub light_functions:
+        BTreeMap<String, std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
     pub lights: Vec<crate::directional_light::UDirectionalLightComponent>,
     pub capsules: Vec<crate::capsule::UCapsuleComponent>,
     pub runtime_bounds: bool,
@@ -83,6 +87,7 @@ impl UWorldPartition {
                 "DirectionalLight"
                     | "PointLight"
                     | "SpotLight"
+                    | "RectLight"
                     | "SkyLight"
                     | "SkyAtmosphere"
                     | "ExponentialHeightFog"
@@ -93,7 +98,7 @@ impl UWorldPartition {
             let path = &assets[result.source[i]].path;
             let bytes = std::fs::read(path)
                 .map_err(|e| format!("Component package {} read failed: {e}", path.display()))?;
-            if matches!(a.class.as_str(), "PointLight" | "SpotLight") {
+            if matches!(a.class.as_str(), "PointLight" | "SpotLight" | "RectLight") {
                 result.local_lights.push(
                     crate::local_light::ULocalLightComponent::read(&bytes, a.guid, i, &a.class)
                         .map_err(|e| format!("Local light {}: {e}", a.label))?,
@@ -153,6 +158,47 @@ impl UWorldPartition {
             .post_process_volumes
             .sort_by(crate::post_process_volume::APostProcessVolume::compare);
         Ok(result)
+    }
+
+    /// Resolve referenced IES photometric profiles and light function programs for local lights.
+    pub fn resolve_local_lights(
+        &mut self,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        for light in &mut self.local_lights {
+            if let Some(path) = light.ies_profile.clone() {
+                if !self.ies_profiles.contains_key(&path) {
+                    let file = resolve(&path)
+                        .map_err(|e| format!("IES lookup {path}: {e}"))?
+                        .ok_or_else(|| format!("Missing IES profile {path}"))?;
+                    let bytes = std::fs::read(&file)
+                        .map_err(|e| format!("Read {}: {e}", file.display()))?;
+                    let profile = crate::texture_light_profile::UTextureLightProfile::read(&bytes)
+                        .map_err(|e| format!("Decode IES {path}: {e}"))?;
+                    self.ies_profiles
+                        .insert(path.clone(), std::sync::Arc::new(profile));
+                }
+                let profile = &self.ies_profiles[&path];
+                light.ies_brightness = Some(profile.brightness);
+                light.ies_multiplier = profile.texture_multiplier;
+            }
+            if let Some(path) = light.light_function_material.clone()
+                && !self.light_functions.contains_key(&path)
+            {
+                let file = resolve(&path)
+                    .map_err(|e| format!("Light function lookup {path}: {e}"))?
+                    .ok_or_else(|| format!("Missing light function {path}"))?;
+                let program = crate::material_input::FMaterialGraph::load_program(
+                    &file,
+                    Some(&path),
+                    resolve,
+                )
+                .map_err(|e| format!("Light function {path}: {e}"))?;
+                self.light_functions
+                    .insert(path, std::sync::Arc::new(program));
+            }
+        }
+        Ok(())
     }
 
     /// Compose parent transforms iteratively and reject missing or cyclic references.

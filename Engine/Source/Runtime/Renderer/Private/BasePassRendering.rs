@@ -30,6 +30,7 @@ pub(super) struct FDeferredStream {
     ranges: Vec<mesh_draw_commands::FMeshDrawCommand>,
     origin: [f32; 3],
     geometry: std::sync::Arc<rhi::FRHIIndexedGeometry>,
+    card_fallback_triangles: usize,
 }
 
 impl FDeferredStream {
@@ -548,6 +549,7 @@ pub(super) fn opaque(
         lights,
     );
     let mut ranges = Vec::new();
+    let mut resident_fallback = 0usize;
     let mut first_dynamic = None;
     let origin = cached.as_ref().map_or(view.origin, |stream| stream.origin);
     let cache_motion = deferred && !moving_keys.is_empty() && world.mesh_particles.is_empty();
@@ -871,6 +873,7 @@ pub(super) fn opaque(
             .as_ref()
             .is_some_and(|s| s.extra_uv[0] != 0)
             .then_some([[0.; 4]; 3]);
+        let before_fallback = vertices.len();
         for slot in 0..fallback_len {
             let Some(fb) = batch.fallback_triangle(slot) else {
                 continue;
@@ -907,6 +910,9 @@ pub(super) fn opaque(
                     policy.negative_determinant,
                 );
             }
+        }
+        if !dynamic {
+            resident_fallback += (vertices.len() - before_fallback) / 3;
         }
         let mut command = vertices.command(start, deferred);
         command.card_ranges = card_ranges;
@@ -979,6 +985,7 @@ pub(super) fn opaque(
                     ranges: moving_ranges,
                     origin,
                     geometry: geometry.clone(),
+                    card_fallback_triangles: 0,
                 });
             }
             Some(geometry)
@@ -1002,10 +1009,12 @@ pub(super) fn opaque(
     }
     let mut geometry = if let Some(stream) = cached {
         stream.rebase(view, &mut transform);
+        timings.card_fallback_triangles = stream.card_fallback_triangles;
         let vertices = stream.geometry.clone();
         processor.deferred_stream = Some(stream);
         vertices
     } else {
+        timings.card_fallback_triangles = resident_fallback;
         let vertices = std::sync::Arc::new(resident.finish());
         if deferred {
             processor.deferred_stream = Some(FDeferredStream {
@@ -1013,6 +1022,7 @@ pub(super) fn opaque(
                 ranges,
                 origin: view.origin,
                 geometry: vertices.clone(),
+                card_fallback_triangles: resident_fallback,
             });
         }
         vertices

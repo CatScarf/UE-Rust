@@ -21,7 +21,7 @@ FCardLightLayout GetCardLightLayout()
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     FCardLightLayout result;
     uint deferred=header+35+uint(Scene[header].z)+uint(Scene[header].w);
-    result.PrimitiveStart=deferred+2*uint(Scene[header].x)+4*uint(Scene[deferred-1].w);
+    result.PrimitiveStart=deferred+2*uint(Scene[header].x)+8*uint(Scene[deferred-1].w);
     result.LightStart=asuint(AdaptationSpeed.x);
     result.LightCount=asuint(AdaptationSpeed.y);
         uint allocation=1u<<(firstbithigh(max(16u,result.LightCount)-1u)+1);
@@ -73,6 +73,9 @@ struct FCardLightSample
     float3 DiffuseDirection;
     float SourceFalloff;
     float DiffuseScale;
+    float Mask;
+    float3 ToLight;
+    uint Row;
     uint Type;
     bool Shadow;
 };
@@ -86,6 +89,7 @@ FCardLightSample SampleCardLight(FCardLightLayout layout,uint index,float3 posit
     result.Type=asuint(Scene[row+6].w);
     result.Shadow=(asuint(Scene[row+8].x)>>31)!=0;
     result.DiffuseScale=f16tof32(asuint(Scene[row+3].w)&0xffff);
+    result.Row=row;
     if(result.Type==0)
     {
         result.Direction=Scene[row+3].xyz;
@@ -94,20 +98,47 @@ FCardLightSample SampleCardLight(FCardLightLayout layout,uint index,float3 posit
         result.Attenuation=1;
         return result;
     }
-    float3 toLight=(Scene[row].xyz-position)+Scene[row+1].xyz;
+    float3 lightPos=Scene[row].xyz+Scene[row+1].xyz;
+    float3 toLight=lightPos-position;
     float distanceSquared=dot(toLight,toLight);
     float invRadius=Scene[row+1].w;
     float exponent=Scene[row+2].w;
-    result.Direction=toLight*rsqrt(distanceSquared);
+    result.Direction=toLight*rsqrt(max(1e-10,distanceSquared));
     result.Distance=sqrt(distanceSquared);
     result.SourceRadius=Scene[row+4].w;
+    result.ToLight=toLight;
     float mask;
     if(exponent==0)
         mask=Square(saturate(1-Square(distanceSquared*Square(invRadius))));
     else
         mask=RadialAttenuation(toLight*invRadius,exponent);
     if(result.Type==2)mask*=SpotAttenuation(result.Direction,-Scene[row+3].xyz,Scene[row+5].xy);
+    if(result.Type==3 && dot(Scene[row+3].xyz,result.Direction)<=0)mask=0;
+    if(mask>0)
+    {
+        float iesIndex=Scene[row+5].z;
+        if(iesIndex>=0)
+            result.Color*=ComputeLightProfileMultiplier(position,lightPos,-Scene[row+3].xyz,Scene[row+4].xyz,iesIndex);
+        uint deferredRow=asuint(Scene[row+8].y);
+        if(deferredRow>0 && Scene[deferredRow+6].z>0)
+            result.Color*=EvaluateLocalLightFunction(deferredRow,position);
+    }
     float sourceLength=Scene[row+5].w;
+    if(result.Type==3)
+    {
+        result.Mask=mask;
+        result.SourceFalloff=1;
+        result.DiffuseDirection=result.Direction;
+        float rectFalloff=0,unusedNoL=0;
+        if(mask>0)
+        {
+            FRect rect=GetRect(toLight,Scene[row+3].xyz,Scene[row+4].xyz,result.SourceRadius,sourceLength,Scene[row+6].x,Scene[row+6].y,true);
+            if(IsRectVisible(rect))
+                result.DiffuseDirection=RectIrradianceLambert(0,rect,rectFalloff,unusedNoL);
+        }
+        result.Attenuation=mask*rectFalloff;
+        return result;
+    }
     if(sourceLength>0)
     {
         float3 halfLine=0.5*sourceLength*Scene[row+4].xyz;
@@ -188,7 +219,14 @@ bool CardLightIntersects(FCardLightLayout layout,uint index,FLumenCardData card,
     float4 sphere=Scene[layout.SphereStart+index];
     if(!DoesLightInfluenceSphereAffectCardPageUVRange(sphere,page,card,bounds.UVMin,bounds.UVMax,bounds.DepthRange))
         return false;
-    if(asuint(Scene[row+6].w)!=2)return true;
+    uint lightType=asuint(Scene[row+6].w);
+    if(lightType==3)
+    {
+        float3 position=Scene[row].xyz+Scene[row+1].xyz;
+        float3 forward=-Scene[row+3].xyz;
+        return dot(bounds.Center-position,forward)+bounds.Radius>0;
+    }
+    if(lightType!=2)return true;
     float3 position=Scene[row].xyz+Scene[row+1].xyz;
     float radius=rcp(Scene[row+1].w);
     float3 axis=-Scene[row+3].xyz;

@@ -161,7 +161,7 @@ float3 TraceReflectionWorld(float3 origin,float3 direction,uint2 pixel,out float
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
     uint lights=film+34;
     uint localStart=lights+2*(uint)Scene[header].x;
-    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint first=localStart+8*(uint)Scene[lights-1].w;
     uint end=first+5*(uint)Scene[4].x;
     float3 position,normal;
     float2 uv;
@@ -296,7 +296,7 @@ float3 TraceReflectionSurfaceCache(FReflectionRay source,float4 packedRay,uint2 
     uint film=header+1+(uint)Scene[header].z+(uint)Scene[header].w;
     uint lights=film+34;
     uint localStart=lights+2*(uint)Scene[header].x;
-    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint first=localStart+8*(uint)Scene[lights-1].w;
     RayDesc ray=ReflectionContinuation(source,packedRay.xyz,screenDistance);
     FRayCone cone=ReflectionRayCone(source.depth,packedRay.w);
     BeginReflectionFeedback(pixel);

@@ -6,11 +6,13 @@ float LocalLightFalloff(float3 toLight,float3 l,float distanceSquared,uint light
     if(ratio>=1)return 0;
     float exponent=Scene[light+1].w;
     float4 settings=Scene[light+3];
+    bool isRect=Scene[light+6].y>0;
     float weight;
     if(exponent<0)
     {
         float fade=1-ratio*ratio;
-        weight=fade*fade/max(distanceSquared+1,settings.z*settings.z);
+        weight=fade*fade;
+        if(!isRect)weight/=max(distanceSquared+1,settings.z*settings.z);
     }
     else
     {
@@ -20,7 +22,11 @@ float LocalLightFalloff(float3 toLight,float3 l,float distanceSquared,uint light
         weight=pow(1-ratio,exponent);
 #endif
     }
-    if(settings.y>0)
+    if(isRect)
+    {
+        if(dot(-Scene[light+2].xyz,l)<=0)return 0;
+    }
+    else if(settings.y>0)
     {
         float3 forward=Scene[light+2].xyz;
 #if UE_EXTERNAL_BRDF
@@ -32,6 +38,36 @@ float LocalLightFalloff(float3 toLight,float3 l,float distanceSquared,uint light
     }
     return weight;
 }
+
+#ifdef DEFERRED_SCREEN_PROBES
+// Evaluate the animated grayscale light-function material in light projection space.
+float EvaluateLocalLightFunction(uint index,float3 p)
+{
+    float3 rel=p-Scene[index].xyz;
+    float3 lv=float3(dot(rel,Scene[index+2].xyz),dot(rel,Scene[index+4].xyz),dot(rel,Scene[index+5].xyz))*Scene[index+7].xyz;
+    lv=lv.zyx;
+    float tanOuter=Scene[index+6].w;
+    float2 uv=lv.xy;
+    if(tanOuter>0)
+    {
+        float denom=lv.z*tanOuter;
+        uv=abs(denom)>1e-5?lv.xy/denom*0.5+0.5:0.5;
+    }
+    else if(Scene[index+6].y<=0 && dot(lv,lv)>1e-8)
+    {
+        float3 u=normalize(lv);
+        uv=float2((atan2(u.y,u.x)+3.14159265)/6.2831853,acos(clamp(u.z,-1.0,1.0))/3.14159265);
+    }
+    float3 props=0,nm=0,em=0,op=0;
+    MaterialColorGrad((uint)Scene[index+6].z,p,Scene[index+2].xyz,0,0,float3x2(uv,0,0,0,0),props,nm,em,op);
+    float gray=saturate(dot(em,0.3333));
+    float fadeDist=Scene[index+7].w;
+    float viewDist=length(Scene[0].xyz-p);
+    float alpha=fadeDist>0?saturate((fadeDist-viewDist)/(fadeDist*0.2)):0;
+    float dis=f16tof32(asuint(Scene[index+5].w)>>16);
+    return saturate(lerp(dis,gray,alpha));
+}
+#endif
 
 struct FIncidentLight
 {
@@ -60,7 +96,7 @@ FIncidentLight IncidentLight(uint index,uint lights,uint localStart,uint count,u
     if(masks!=0 && receiver<count)
     {
         uint chunks=(count+127)/128;
-        result.mask=masks+((index-localStart)/4)*chunks;
+        result.mask=masks+((index-localStart)/8)*chunks;
         uint word=asuint(Scene[result.mask+receiver/128][(receiver>>5)&3]);
         if((word&(1u<<(receiver&31)))==0)return result;
     }
@@ -69,6 +105,15 @@ FIncidentLight IncidentLight(uint index,uint lights,uint localStart,uint count,u
     result.direction=delta*rsqrt(max(1e-10,distanceSquared));
     result.distanceToLight=sqrt(distanceSquared);
     result.energy=Scene[index+1].rgb*LocalLightFalloff(delta,result.direction,distanceSquared,index);
+#ifdef DEFERRED_SCREEN_PROBES
+#if UE_EXTERNAL_BRDF
+    int iesSlice=int(asuint(Scene[index+5].w)&0xffffu)-1;
+    if(iesSlice>=0 && any(result.energy>0))
+        result.energy*=ComputeLightProfileMultiplier(p,Scene[index].xyz,Scene[index+2].xyz,Scene[index+5].xyz,(float)iesSlice);
+#endif
+    if(Scene[index+6].z>0 && any(result.energy>0))
+        result.energy*=EvaluateLocalLightFunction(index,p);
+#endif
     result.indirect=Scene[index+2].w;
     result.shadow=Scene[index+3].w>0;
     return result;

@@ -164,6 +164,12 @@ fn matches_parameters(words: &[&str], parameters: &[&str]) -> bool {
             return false;
         }
         cursor += 2;
+        if words.get(cursor) == Some(&"[") {
+            let Some(close) = words[cursor..].iter().position(|&w| w == "]") else {
+                return false;
+            };
+            cursor += close + 1;
+        }
         if words.get(cursor) == Some(&"=") {
             if *parameter != "bool" || !matches!(words.get(cursor + 1), Some(&"true" | &"false")) {
                 return false;

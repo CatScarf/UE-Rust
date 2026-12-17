@@ -459,6 +459,61 @@ impl FD3D12DynamicRHI {
         Ok(())
     }
 
+    /// Upload an immutable RGBA16F lookup table once on this device.
+    pub(super) fn prepare_half_float_lut(
+        &mut self,
+        matrix: bool,
+        lut: &rhi::FHalfFloatLut,
+    ) -> Result<(), String> {
+        let ready = if matrix {
+            self.ggx_ltc_mat.is_some()
+        } else {
+            self.ggx_ltc_amp.is_some()
+        };
+        if ready {
+            return Ok(());
+        }
+        let desc = FRHITextureDesc {
+            extent: lut.extent,
+            num_mips: 1,
+        };
+        let mut texture = self
+            .allocate_texture_2d(desc, DXGI_FORMAT_R16G16B16A16_FLOAT, 1)
+            .map_err(|e| format!("Allocate LTC LUT: {e}"))?;
+        self.upload_half_float_slices(&mut texture, lut.extent, &[&lut.texels])
+            .map_err(|e| format!("Upload LTC LUT: {e}"))?;
+        if matrix {
+            self.ggx_ltc_mat = Some(texture);
+        } else {
+            self.ggx_ltc_amp = Some(texture);
+        }
+        Ok(())
+    }
+
+    /// Upload the active IES profile array when the content digest changes.
+    pub(super) fn prepare_ies_atlas(
+        &mut self,
+        atlas: &rhi::FIESProfileAtlas,
+    ) -> Result<(), String> {
+        if self.ies_atlas.as_ref().is_some_and(|a| a.0 == atlas.digest) {
+            return Ok(());
+        }
+        let slices =
+            u16::try_from(atlas.slices.len()).map_err(|e| format!("IES atlas slice count: {e}"))?;
+        let desc = FRHITextureDesc {
+            extent: atlas.extent,
+            num_mips: 1,
+        };
+        let mut texture = self
+            .allocate_texture_2d(desc, DXGI_FORMAT_R16G16B16A16_FLOAT, slices)
+            .map_err(|e| format!("Allocate IES atlas: {e}"))?;
+        let refs: Vec<&[[u16; 4]]> = atlas.slices.iter().map(Box::as_ref).collect();
+        self.upload_half_float_slices(&mut texture, atlas.extent, &refs)
+            .map_err(|e| format!("Upload IES atlas: {e}"))?;
+        self.ies_atlas = Some((atlas.digest, texture, u32::from(slices)));
+        Ok(())
+    }
+
     /// Upload linear RGBA8 data for either typed storage or a later sRGB shader view.
     pub(super) fn create_sampled_texture(
         &mut self,

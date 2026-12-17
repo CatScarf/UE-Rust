@@ -315,6 +315,112 @@ struct FGBufferData {
     Ok(())
 }
 
+/// Link rectangular area light LTC evaluation and photometric IES profile helpers.
+fn append_rect_and_ies(
+    bytes: &mut Vec<u8>,
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    use shader_compiler_common::minifier::FShaderDefinitions;
+    bytes.extend_from_slice(
+        b"\n#define SUPPORTS_INDEPENDENT_SAMPLERS 1\n#define USE_SOURCE_TEXTURE 0\n#define USE_IES_PROFILE 1\n#define VISUALIZE_LIGHT_CULLING 0\n#define RECT_LIGHT_SAFE_THRESHOLD 1.0e-4f\nTexture2D<float4> GGXLTCMatTexture : register(t53);\nTexture2D<float4> GGXLTCAmpTexture : register(t54);\nTexture2DArray<float> IESAtlasTexture : register(t55);\nSamplerState SharedBilinearClampedSampler : register(s3);\n#define GGXLTCMatSampler SharedBilinearClampedSampler\n#define GGXLTCAmpSampler SharedBilinearClampedSampler\n#define IESAtlasSampler SharedBilinearClampedSampler\nstruct FRectTexture {};\n",
+    );
+    let rewrite = |path: &str| -> Result<Vec<u8>, String> {
+        let s = String::from_utf8(read(path)?).map_err(|e| format!("Decode {path}: {e}"))?;
+        Ok(s.replace("View.GGXLTCMatTexture", "GGXLTCMatTexture")
+            .replace("View.GGXLTCAmpTexture", "GGXLTCAmpTexture")
+            .replace("View.IESAtlasTexture", "IESAtlasTexture")
+            .replace(
+                "View.SharedBilinearClampedSampler",
+                "SharedBilinearClampedSampler",
+            )
+            .into_bytes())
+    };
+    let rect_bytes = rewrite("/Engine/Private/RectLight.ush")?;
+    let rect =
+        FShaderDefinitions::parse(&rect_bytes).map_err(|e| format!("Parse RectLight: {e}"))?;
+    bytes.extend_from_slice(rect.structure("FRect")?);
+    for (name, args) in [
+        (
+            "SampleSourceTexture",
+            &["float3", "FRect", "FRectTexture"][..],
+        ),
+        ("IntegrateEdge", &["float3", "float3"][..]),
+        ("PolygonIrradiance", &["float3"][..]),
+        (
+            "RectIrradianceLambert",
+            &["float3", "FRect", "float", "float"][..],
+        ),
+    ] {
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(rect.conditional(name, args)?);
+    }
+    bytes.extend_from_slice(b"\n");
+    bytes.extend_from_slice(rect.structure("FRectLTC")?);
+    rect.append(
+        bytes,
+        &[
+            ("GetRectLTC_GGX", &["float", "float3", "float3", "half"][..]),
+            ("GetRectLTC_GGX", &["float", "float3", "half"][..]),
+        ],
+    )?;
+    bytes.extend_from_slice(b"\n");
+    bytes.extend_from_slice(rect.conditional(
+        "RectApproxLTC",
+        &[
+            "FRectLTC",
+            "half3",
+            "float3",
+            "FRect",
+            "FRectTexture",
+            "float3",
+        ],
+    )?);
+    rect.append(
+        bytes,
+        &[
+            (
+                "RectGGXApproxLTC",
+                &[
+                    "float",
+                    "float3",
+                    "half3",
+                    "float3",
+                    "FRect",
+                    "FRectTexture",
+                    "float3",
+                ][..],
+            ),
+            (
+                "RectGGXApproxLTC",
+                &[
+                    "float",
+                    "float3",
+                    "half3",
+                    "float3",
+                    "FRect",
+                    "FRectTexture",
+                ][..],
+            ),
+            (
+                "GetRect",
+                &[
+                    "float3", "float3", "float3", "float", "float", "float", "float", "bool",
+                ][..],
+            ),
+            ("IsRectVisible", &["FRect"][..]),
+        ],
+    )?;
+    let ies_bytes = rewrite("/Engine/Private/IESLightProfilesCommon.ush")?;
+    let ies = FShaderDefinitions::parse(&ies_bytes)
+        .map_err(|e| format!("Parse IESLightProfilesCommon: {e}"))?;
+    bytes.extend_from_slice(b"\n");
+    bytes.extend_from_slice(ies.conditional(
+        "ComputeLightProfileMultiplier",
+        &["float3", "float3", "float3", "float3", "float"],
+    )?);
+    Ok(())
+}
+
 /// Build the scene library from the mounted color header and exact UE lighting overloads.
 fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
     let mount = root
@@ -518,6 +624,8 @@ fn scene_library(root: &Path) -> Result<FSceneShaderLibrary, String> {
             }
         }
     }
+    append_rect_and_ies(&mut bytes, &read)
+        .map_err(|e| format!("Link rect and IES shaders: {e}"))?;
     let common = read("/Engine/Private/HairShadingCommon.ush")
         .map_err(|e| format!("Load hair interface: {e}"))?;
     let bsdf =

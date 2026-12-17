@@ -962,6 +962,9 @@ pub fn run() -> Result<(), String> {
     check("sky irradiance", light::sky_light).map_err(|e| format!("Sky irradiance failed: {e}"))?;
     check("directional light", light::component)
         .map_err(|e| format!("Light component failed: {e}"))?;
+    check("rect light and IES", light::rect_and_ies)
+        .map_err(|e| format!("Rect and IES light check failed: {e}"))?;
+    light::rect_and_ies_assets().map_err(|e| format!("Rect and IES engine assets failed: {e}"))?;
     check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;
     let mut expr_result = Ok(());
     check("material expressions", || {

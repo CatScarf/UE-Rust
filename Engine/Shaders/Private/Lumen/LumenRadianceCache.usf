@@ -43,7 +43,7 @@ void TraceRadianceCache(FProbeTraceData traceData,uint2 coord,uint tileLevel)
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+1+(uint)Scene[header].z+(uint)Scene[header].w+34;
     uint localStart=lights+(uint)Scene[header].x*2;
-    uint first=localStart+4*(uint)Scene[lights-1].w;
+    uint first=localStart+8*(uint)Scene[lights-1].w;
     uint end=first+5*(uint)Scene[4].x;
     float distance;
     float3 radiance;

@@ -911,13 +911,16 @@ impl SLevelEditor {
                 tracing::warn!(map=%asset.name,unresolved=?scene.unresolved,"No supported source geometry");
             }
         }
-        if let (Some(mounts), Some(partition)) = (&self.mounts, &mut world.partition)
-            && let Err(e) = ue_engine::camera_component::UCameraProxyMeshComponent::register(
+        if let (Some(mounts), Some(partition)) = (&self.mounts, &mut world.partition) {
+            partition
+                .resolve_local_lights(&|name| mounts.resolve(name))
+                .map_err(|e| format!("Load {} lights: {e}", asset.name))?;
+            if let Err(e) = ue_engine::camera_component::UCameraProxyMeshComponent::register(
                 partition,
                 |name| mounts.resolve(name),
-            )
-        {
-            tracing::warn!(reason=%e,"Camera visualization unavailable");
+            ) {
+                tracing::warn!(reason=%e,"Camera visualization unavailable");
+            }
         }
         world.editor_sprites = self.load_sprites(&world);
         self.hierarchy = scene_outliner::FActorHierarchy::load(&world);

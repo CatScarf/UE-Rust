@@ -31,6 +31,7 @@ pub(super) struct FSceneTextures {
     surface_cache: Option<[ID3D12Resource; 13]>,
     radiosity_hit_distance: Option<ID3D12Resource>,
     compressed_surface_cache: bool,
+    light_tables_key: Option<(bool, bool, Option<u64>)>,
 }
 
 /// Retain seven diffuse polynomial vectors and one average brightness vector.
@@ -242,7 +243,7 @@ impl FSkyLightCapture {
     const FILTER_TABLE: u32 = Self::SETUP_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::FILTER_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::EDITOR_DEPTH_SLOT + 1;
+    const BASE: u32 = FSceneTextures::IES_ATLAS_SLOT + 1;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -367,6 +368,9 @@ impl FSceneTextures {
     const DISPLAY_SLOT: u32 = Self::GRADING_SLOT + 2;
     const RADIOSITY_HIT_SLOT: u32 = Self::DISPLAY_SLOT + 8;
     const EDITOR_DEPTH_SLOT: u32 = Self::RADIOSITY_HIT_SLOT + 2;
+    const LTC_MAT_SLOT: u32 = Self::EDITOR_DEPTH_SLOT + 1;
+    const LTC_AMP_SLOT: u32 = Self::LTC_MAT_SLOT + 1;
+    const IES_ATLAS_SLOT: u32 = Self::LTC_AMP_SLOT + 1;
 
     /// Publish compute output and shader inputs in the shared deferred descriptor heap.
     fn init_display_views(&self, device: &ID3D12Device) {
@@ -1056,6 +1060,7 @@ impl FSceneTextures {
             surface_cache: None,
             radiosity_hit_distance: None,
             compressed_surface_cache: false,
+            light_tables_key: None,
             color,
             images,
             depth,
@@ -1075,11 +1080,80 @@ impl FSceneTextures {
             .preintegrated_gf
             .as_ref()
             .ok_or("Missing BRDF system texture")?;
+        let mut result = result;
         result.init_views(device, &table.resource, rhi.blue_noise.as_ref());
+        result.prepare_light_tables(
+            device,
+            rhi.ggx_ltc_mat.as_ref(),
+            rhi.ggx_ltc_amp.as_ref(),
+            rhi.ies_atlas.as_ref().map(|(d, t, s)| (*d, t, *s)),
+        );
         result.init_grading_views(device);
         result.init_display_views(device);
         result.init_sky_tables(device);
         Ok(result)
+    }
+
+    /// Install or refresh LTC lookup tables and active IES profile array descriptors in the heap.
+    pub(super) fn prepare_light_tables(
+        &mut self,
+        device: &ID3D12Device,
+        mat: Option<&FD3D12Texture>,
+        amp: Option<&FD3D12Texture>,
+        ies: Option<(u64, &FD3D12Texture, u32)>,
+    ) {
+        let key = (mat.is_some(), amp.is_some(), ies.map(|a| a.0));
+        if self.light_tables_key == Some(key) {
+            return;
+        }
+        let srv2d = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        let ies_array = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                    MipLevels: 1,
+                    ArraySize: ies.map_or(1, |a| a.2.max(1)),
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Slots hold reserved half-float SRVs kept live across GPU submission.
+        unsafe {
+            let base = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let stride = self.srv_stride as usize;
+            let slot = |idx: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: base.ptr + idx as usize * stride,
+            };
+            device.CreateShaderResourceView(
+                mat.map(|t| &t.resource),
+                Some(&srv2d),
+                slot(Self::LTC_MAT_SLOT),
+            );
+            device.CreateShaderResourceView(
+                amp.map(|t| &t.resource),
+                Some(&srv2d),
+                slot(Self::LTC_AMP_SLOT),
+            );
+            device.CreateShaderResourceView(
+                ies.map(|a| &a.1.resource),
+                Some(&ies_array),
+                slot(Self::IES_ATLAS_SLOT),
+            );
+        }
+        self.light_tables_key = Some(key);
     }
 
     /// Bind the opaque depth SRV for the sample-frequency editor depth prepass.

@@ -68,10 +68,6 @@ pub fn load_map(
     world
         .set_runtime_bounds(true)
         .map_err(|e| format!("Runtime bounds failed: {e}"))?;
-    let partition = world
-        .partition
-        .as_ref()
-        .ok_or("Missing runtime partition")?;
     let mounts = ue_core::paths::FContentMounts::read(&dir.join("Content"))
         .map_err(|e| format!("Runtime mounts: {e}"))?;
     let mut packages = std::collections::BTreeMap::new();
@@ -80,6 +76,22 @@ pub fn load_map(
             .entry(asset.package_name.as_str())
             .or_insert(&asset.path);
     }
+    if let Some(partition) = world.partition.as_mut() {
+        partition
+            .resolve_local_lights(&|key| {
+                if let Some(&path) = packages.get(key) {
+                    return Ok(Some(path.clone()));
+                }
+                mounts
+                    .resolve(key)
+                    .map_err(|e| format!("Runtime mount failed: {e}"))
+            })
+            .map_err(|e| format!("Runtime local light assets: {e}"))?;
+    }
+    let partition = world
+        .partition
+        .as_ref()
+        .ok_or("Missing runtime partition")?;
     let scene = mesh::FStaticMeshScene::load(
         mesh::EMeshView::Source,
         partition,

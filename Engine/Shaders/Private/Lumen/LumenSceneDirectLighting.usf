@@ -4,6 +4,15 @@ groupshared uint CardVisibilityStates[MAX_LIGHT_SAMPLES];
 // Integrate finite source irradiance at the card receiver before pre-exposure.
 float3 CardLightIrradiance(FCardLightSample light,float3 normal)
 {
+    if(light.Type==3)
+    {
+        uint r=light.Row;
+        FRect rect=GetRect(light.ToLight,Scene[r+3].xyz,Scene[r+4].xyz,light.SourceRadius,Scene[r+5].w,Scene[r+6].x,Scene[r+6].y,true);
+        if(!IsRectVisible(rect) || dot(rect.Axis[2],rect.Origin)<=0.001f)return 0;
+        float falloff=0,nol=0;
+        RectIrradianceLambert(normal,rect,falloff,nol);
+        return light.Color*(light.Mask*falloff*saturate(nol)*light.DiffuseScale);
+    }
     float cosine=dot(normal,light.DiffuseDirection);
     if(light.Type!=0 && light.SourceRadius>0)
     {

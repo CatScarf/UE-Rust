@@ -1,7 +1,11 @@
-use rhi::FPreintegratedGF;
-use std::sync::OnceLock;
+use rhi::{FHalfFloatLut, FIESProfileAtlas, FPreintegratedGF};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+use ue_engine::{default_textures::FDefaultTextures, texture_light_profile::UTextureLightProfile};
 
 static BRDF: OnceLock<FPreintegratedGF> = OnceLock::new();
+static LTC_MAT: OnceLock<Result<Option<FHalfFloatLut>, String>> = OnceLock::new();
+static LTC_AMP: OnceLock<Result<Option<FHalfFloatLut>, String>> = OnceLock::new();
 
 pub struct FSystemTextures;
 
@@ -9,6 +13,80 @@ impl FSystemTextures {
     /// Share immutable environment BRDF coefficients across all renderers and viewports.
     pub fn preintegrated_gf() -> &'static FPreintegratedGF {
         BRDF.get_or_init(Self::integrate)
+    }
+
+    /// Share the GGX LTC inverse matrix LUT once loaded from engine content.
+    pub fn ggx_ltc_mat() -> Result<Option<&'static FHalfFloatLut>, String> {
+        LTC_MAT
+            .get_or_init(|| Self::load_ltc(true))
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|e| format!("Load LTC matrix LUT: {e}"))
+    }
+
+    /// Share the GGX LTC amplitude LUT once loaded from engine content.
+    pub fn ggx_ltc_amp() -> Result<Option<&'static FHalfFloatLut>, String> {
+        LTC_AMP
+            .get_or_init(|| Self::load_ltc(false))
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|e| format!("Load LTC amplitude LUT: {e}"))
+    }
+
+    /// Decode an engine half-float LTC lookup table into immutable RHI storage.
+    fn load_ltc(matrix: bool) -> Result<Option<FHalfFloatLut>, String> {
+        let Some(root) = std::env::var_os("UE_ENGINE_DIR").filter(|r| !r.is_empty()) else {
+            return Ok(None);
+        };
+        let path = std::path::Path::new(&root);
+        let data = if matrix {
+            FDefaultTextures::ggx_ltc_mat(path)?
+        } else {
+            FDefaultTextures::ggx_ltc_amp(path)?
+        };
+        Ok(data.map(|d| FHalfFloatLut {
+            extent: [d.width as u32, d.height as u32],
+            texels: d.texels.into_boxed_slice(),
+        }))
+    }
+
+    /// Pack active world IES light profiles into a deduplicated 256x1 GPU array with a content digest.
+    pub fn build_ies_atlas(
+        profiles: &BTreeMap<String, Arc<UTextureLightProfile>>,
+    ) -> Result<(Option<FIESProfileAtlas>, BTreeMap<String, usize>), String> {
+        if profiles.is_empty() {
+            return Ok((None, BTreeMap::new()));
+        }
+        let mut slices = Vec::with_capacity(profiles.len());
+        let mut indices = BTreeMap::new();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                hash ^= u64::from(b);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for (slot, (name, profile)) in profiles.iter().enumerate() {
+            if profile.data.width != 256 || profile.data.height != 1 {
+                return Err(format!(
+                    "Unsupported IES profile {name} extent {}x{}",
+                    profile.data.width, profile.data.height
+                ));
+            }
+            for &texel in &profile.data.texels {
+                for bits in texel {
+                    mix(&bits.to_le_bytes());
+                }
+            }
+            indices.insert(name.clone(), slot);
+            slices.push(profile.data.texels.clone().into_boxed_slice());
+        }
+        let atlas = FIESProfileAtlas {
+            extent: [256, 1],
+            slices,
+            digest: hash,
+        };
+        Ok((Some(atlas), indices))
     }
 
     /// Integrate the split Fresnel terms on a texel-centered view angle and roughness grid.

@@ -8,6 +8,7 @@ enum ELumenLightType {
     Directional,
     Point,
     Spot,
+    Rect,
 }
 
 struct FLumenPackedLight {
@@ -21,6 +22,10 @@ struct FLumenPackedLight {
     source_length: f32,
     spot_angles: [f32; 2],
     cone: [f32; 2],
+    barn_cos_angle: f32,
+    barn_length: f32,
+    ies_index: f32,
+    deferred_row: u32,
     kind: ELumenLightType,
     shadows: bool,
     influence: [f32; 4],
@@ -54,8 +59,9 @@ impl FLumenPackedLight {
     }
 
     /// Keep the scene proxy's shadow decision independent of raster shadow-map resolution.
-    fn local(proxy: &FLocalLightSceneProxy) -> Self {
-        let spot = proxy.cone[1] > 0.;
+    fn local((deferred_row, proxy): (u32, &FLocalLightSceneProxy)) -> Self {
+        let rect = proxy.is_rect;
+        let spot = !rect && proxy.cone[1] > 0.;
         let [x, y, z] = proxy.position;
         let radius = proxy.attenuation_radius;
         let influence = if spot {
@@ -79,7 +85,13 @@ impl FLumenPackedLight {
             source_length: proxy.source_length,
             spot_angles: if spot { proxy.cone } else { [-2., 1.] },
             cone: proxy.outer_cone,
-            kind: if spot {
+            barn_cos_angle: proxy.rect_barn_cos_angle,
+            barn_length: proxy.rect_barn_length,
+            ies_index: proxy.ies_index.map_or(-1., |i| i as f32),
+            deferred_row,
+            kind: if rect {
+                ELumenLightType::Rect
+            } else if spot {
                 ELumenLightType::Spot
             } else {
                 ELumenLightType::Point
@@ -108,12 +120,22 @@ impl FLumenPackedLight {
         data.push(self.direction, f32::from_bits(unit_scales));
         data.push(self.tangent, self.source_radius);
         data.push(
-            [self.spot_angles[0], self.spot_angles[1], 0.],
+            [self.spot_angles[0], self.spot_angles[1], self.ies_index],
             self.source_length,
         );
-        data.push([0., -2., 32.], f32::from_bits(self.kind as u32));
+        data.push(
+            [self.barn_cos_angle, self.barn_length, 0.],
+            f32::from_bits(self.kind as u32),
+        );
         data.push([self.cone[0], self.cone[1], 0.], 0.);
-        data.push([f32::from_bits(self.flags()), -1., 0.], 0.);
+        data.push(
+            [
+                f32::from_bits(self.flags()),
+                f32::from_bits(self.deferred_row),
+                0.,
+            ],
+            0.,
+        );
     }
 }
 
@@ -146,6 +168,10 @@ impl FLumenDirectLightingTaskData {
             source_length: 0.,
             spot_angles: [0.; 2],
             cone: [0., 1.],
+            barn_cos_angle: 0.,
+            barn_length: 0.,
+            ies_index: -1.,
+            deferred_row: 0,
             kind: ELumenLightType::Directional,
             shadows,
             influence: [0., 0., 0., 2_097_152.],
@@ -153,12 +179,16 @@ impl FLumenDirectLightingTaskData {
     }
 
     /// Preserve scene order while dropping lights excluded from indirect lighting.
-    pub(super) fn gather_local(&mut self, lights: &[FLocalLightSceneProxy]) {
+    pub(super) fn gather_local(&mut self, local_base: usize, lights: &[FLocalLightSceneProxy]) {
+        let stride = crate::light_rendering::FLocalLightSceneProxy::STRIDE;
         self.lights.extend(
             lights
                 .iter()
-                .filter(|light| light.indirect > 0.)
-                .map(FLumenPackedLight::local),
+                .enumerate()
+                .filter(|(_, light)| light.indirect > 0.)
+                .map(|(idx, light)| {
+                    FLumenPackedLight::local(((local_base + idx * stride) as u32, light))
+                }),
         );
     }
 

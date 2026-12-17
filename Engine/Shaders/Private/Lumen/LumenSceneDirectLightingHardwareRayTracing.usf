@@ -10,7 +10,7 @@ void LumenDirectLightingHardwareRayTracingIndirectArgsCS()
 bool CardShadowOccluded(FLumenSurfaceCacheData receiver,FCardLightSample light)
 {
     RayDesc ray;
-    ray.Direction=light.Direction;
+    ray.Direction=light.Type==3 && dot(light.Direction,receiver.WorldNormal)<=0?light.DiffuseDirection:light.Direction;
     ray.TMin=0;
     ray.TMax=ExposureLogRange.x;
     if(light.Type!=0)

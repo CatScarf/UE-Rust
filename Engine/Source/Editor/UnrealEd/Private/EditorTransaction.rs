@@ -11,7 +11,7 @@ mod folders;
 
 #[derive(Clone, PartialEq)]
 enum FLightValue {
-    Local(ULocalLightComponent),
+    Local(Box<ULocalLightComponent>),
     Directional(f32),
     Sky(f32),
 }
@@ -27,7 +27,7 @@ impl FLightEdit {
     fn capture(world: &UWorld, owner: usize) -> Option<Self> {
         let p = world.partition.as_ref()?;
         let value = if let Some(light) = p.local_lights.iter().find(|l| l.owner == owner) {
-            FLightValue::Local(light.clone())
+            FLightValue::Local(Box::new(light.clone()))
         } else if let Some(light) = p.lights.iter().find(|l| l.owner == owner) {
             FLightValue::Directional(light.intensity)
         } else {
@@ -74,7 +74,7 @@ impl FLightEdit {
         let missing = || format!("Missing edited light on actor {owner}");
         match &mut self.value {
             FLightValue::Local(light) => std::mem::swap(
-                light,
+                &mut **light,
                 p.local_lights
                     .iter_mut()
                     .find(|l| l.owner == owner)

@@ -36,18 +36,56 @@ impl ELightUnits {
 }
 
 impl ULocalLightComponent {
-    /// Convert an authored intensity to the centimeter-based scene brightness before IES modulation.
+    /// Apply IES profile brightness overrides and peak multiplier before unit scaling.
+    pub fn apply_ies_brightness(&self) -> f32 {
+        let mut brightness = self.intensity;
+        if self.ies_profile.is_some() {
+            let ev_unit = self.units == ELightUnits::EV;
+            if ev_unit {
+                brightness = brightness.exp2();
+            }
+            if self.use_ies_brightness
+                && let Some(ies_brightness) = self.ies_brightness
+            {
+                brightness = ies_brightness * self.ies_brightness_scale;
+            }
+            brightness *= self.ies_multiplier;
+            if ev_unit {
+                brightness = brightness.log2();
+            }
+        }
+        brightness
+    }
+
+    /// Convert an authored intensity to the centimeter-based scene brightness after IES scaling.
     pub fn compute_light_brightness(&self) -> f32 {
+        let base = self.apply_ies_brightness();
+        if let Some(rect) = self.rect {
+            let area = rect.clamped_width() * rect.clamped_height();
+            let mut brightness = match self.units {
+                ELightUnits::Unitless => 16. * base,
+                ELightUnits::Candelas => 10000. * base,
+                ELightUnits::Nits => base * area,
+                ELightUnits::Lumens => base * (10000. / PI),
+                ELightUnits::EV => {
+                    let lum = 10000. * base.exp2();
+                    if rect.broken_ev_math { base * lum } else { lum }
+                }
+            };
+            if rect.legacy_doubling {
+                brightness *= 2.;
+            }
+            return brightness;
+        }
         if !self.inverse_squared {
-            return self.intensity;
+            return base;
         }
         match self.units {
-            ELightUnits::Unitless => 16. * self.intensity,
-            ELightUnits::Candelas => 10000. * self.intensity,
-            ELightUnits::EV => 10000. * self.intensity.exp2(),
+            ELightUnits::Unitless => 16. * base,
+            ELightUnits::Candelas => 10000. * base,
+            ELightUnits::EV => 10000. * base.exp2(),
             ELightUnits::Nits => {
-                self.intensity
-                    * 4.
+                base * 4.
                     * PI
                     * self.source_radius
                     * (self.source_radius + 0.5 * self.source_length)
@@ -60,7 +98,7 @@ impl ULocalLightComponent {
                         .clamp(lower, 88.9f32.to_radians() + 0.001);
                     2. * PI * (1. - angle.cos())
                 });
-                self.intensity * 10000. / solid_angle
+                base * 10000. / solid_angle
             }
         }
     }

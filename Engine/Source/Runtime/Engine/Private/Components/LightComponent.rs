@@ -159,6 +159,41 @@ impl FLightTemplate {
                 "IndirectLightingIntensity" => {
                     child.indirect_lighting_intensity = base.indirect_lighting_intensity
                 }
+                "IESTexture" => child.ies_profile = base.ies_profile.clone(),
+                "bUseIESBrightness" => child.use_ies_brightness = base.use_ies_brightness,
+                "IESBrightnessScale" => child.ies_brightness_scale = base.ies_brightness_scale,
+                "LightFunctionMaterial" => {
+                    child.light_function_material = base.light_function_material.clone()
+                }
+                "LightFunctionScale" => child.light_function_scale = base.light_function_scale,
+                "LightFunctionFadeDistance" => {
+                    child.light_function_fade_distance = base.light_function_fade_distance
+                }
+                "DisabledBrightness" => {
+                    child.light_function_disabled_brightness =
+                        base.light_function_disabled_brightness
+                }
+                "SourceWidth"
+                | "SourceHeight"
+                | "BarnDoorAngle"
+                | "BarnDoorLength"
+                | "LightFunctionConeAngle"
+                | "bLightRequiresDoubling"
+                | "bLightRequiresBrokenEVMath" => {
+                    if let (Some(to), Some(from)) = (&mut child.rect, base.rect) {
+                        match key.as_str() {
+                            "SourceWidth" => to.source_width = from.source_width,
+                            "SourceHeight" => to.source_height = from.source_height,
+                            "BarnDoorAngle" => to.barn_door_angle = from.barn_door_angle,
+                            "BarnDoorLength" => to.barn_door_length = from.barn_door_length,
+                            "LightFunctionConeAngle" => {
+                                to.light_function_cone_angle = from.light_function_cone_angle
+                            }
+                            "bLightRequiresDoubling" => to.legacy_doubling = from.legacy_doubling,
+                            _ => to.broken_ev_math = from.broken_ev_math,
+                        }
+                    }
+                }
                 "Mobility" => child.movable = base.movable,
                 "RelativeLocation" => self.pose.0.translation = parent.pose.0.translation,
                 "RelativeRotation" => self.pose.0.rotation = parent.pose.0.rotation,
@@ -227,7 +262,10 @@ impl FComponentClass {
                 }
                 continue;
             }
-            if !matches!(kind, "PointLightComponent" | "SpotLightComponent") {
+            if !matches!(
+                kind,
+                "PointLightComponent" | "SpotLightComponent" | "RectLightComponent"
+            ) {
                 continue;
             }
             let tags = FPropertyTag::read(&bytes, &package, item)

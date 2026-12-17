@@ -6,12 +6,22 @@ struct FFootprint {
 }
 
 impl FFootprint {
+    /// Return the uncompressed bytes per pixel needed to size staging footprints.
+    fn texel_bytes(format: DXGI_FORMAT) -> u32 {
+        if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            8
+        } else {
+            4
+        }
+    }
+
     /// Align subresource starts independently of the row pitch.
     fn new(offset: usize, [width, height]: [u32; 2], format: DXGI_FORMAT) -> Result<Self, String> {
         let start = offset
             .checked_next_multiple_of(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as usize)
             .ok_or("Texture placement overflow")?;
-        let pitch = (width * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        let pitch = (width * Self::texel_bytes(format))
+            .next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
         let end = start
             .checked_add(pitch as usize * height as usize)
             .ok_or("Texture staging overflow")?;
@@ -194,6 +204,73 @@ impl FD3D12DynamicRHI {
             }
         })
         .map_err(|e| format!("Upload texture regions: {e}"))
+    }
+
+    /// Upload one or more tightly packed RGBA16F array slices without clamping.
+    pub(super) fn upload_half_float_slices(
+        &mut self,
+        image: &mut FD3D12Texture,
+        extent: [u32; 2],
+        slices: &[&[[u16; 4]]],
+    ) -> Result<(), String> {
+        image
+            .check_owner(&self.device)
+            .map_err(|e| format!("Half-float upload: {e}"))?;
+        let count = extent[0] as usize * extent[1] as usize;
+        if slices.is_empty() || slices.iter().any(|s| s.len() != count) {
+            return Err("Invalid half-float slice count or size".into());
+        }
+        let mut size = 0;
+        let mut footprints = Vec::with_capacity(slices.len());
+        for _ in slices {
+            let footprint = FFootprint::new(size, extent, DXGI_FORMAT_R16G16B16A16_FLOAT)
+                .map_err(|e| format!("Half-float footprint: {e}"))?;
+            size = footprint.end;
+            footprints.push(footprint);
+        }
+        let upload = self
+            .buffer(size, D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Half-float staging heap: {e}"))?;
+        let row_bytes = extent[0] as usize * 8;
+        let mut mapped = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: Validated slice bounds fill disjoint mapped upload heap footprints.
+        unsafe {
+            upload
+                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut mapped))
+                .map_err(|e| format!("Map half-float upload: {e}"))?;
+            for (slice, layout) in slices.iter().zip(&footprints) {
+                let bytes: &[u8] = bytemuck::cast_slice(slice);
+                for (row, offset) in layout.rows().enumerate() {
+                    let start = row * row_bytes;
+                    std::ptr::copy_nonoverlapping(
+                        bytes[start..].as_ptr(),
+                        mapped.cast::<u8>().add(offset),
+                        row_bytes,
+                    );
+                }
+            }
+            upload.Unmap(0, None);
+        }
+        self.texture_commands(|list| {
+            for (index, layout) in footprints.iter().enumerate() {
+                let subresource = index as u16;
+                image.barrier(
+                    list,
+                    subresource,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                );
+                layout.record(list, image, subresource, &upload, Some([0, 0]));
+                image.barrier(
+                    list,
+                    subresource,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                );
+            }
+        })
+        .map_err(|e| format!("Upload half-float slices: {e}"))
     }
 
     /// Return tightly packed RGBA texels after the selected mip reaches the readback heap.

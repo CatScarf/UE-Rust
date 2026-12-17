@@ -211,6 +211,7 @@ impl ULevel {
                 kind,
                 "PointLightComponent"
                     | "SpotLightComponent"
+                    | "RectLightComponent"
                     | "StaticMeshComponent"
                     | "InstancedStaticMeshComponent"
                     | "SplineMeshComponent"
@@ -300,7 +301,10 @@ impl ULevel {
                 }
                 continue;
             }
-            if matches!(kind, "PointLightComponent" | "SpotLightComponent") {
+            if matches!(
+                kind,
+                "PointLightComponent" | "SpotLightComponent" | "RectLightComponent"
+            ) {
                 let root = components[owner].index;
                 if root != (j + 1) as i32 {
                     let attachment = crate::light_component::FLightAttachment {
@@ -616,17 +620,19 @@ impl ULevel {
                 crate::sky_light::USkyLightComponent::from_package(package, i, fields)
                     .map_err(|e| format!("Sky light: {e}"))?,
             ),
-            "PointLightComponent" | "SpotLightComponent" => world.local_lights.push(
-                crate::local_light::ULocalLightComponent::from_package(
-                    package,
-                    i,
-                    package
-                        .object(root.class)
-                        .map_err(|e| format!("Light class: {e}"))?,
-                    fields,
+            "PointLightComponent" | "SpotLightComponent" | "RectLightComponent" => {
+                world.local_lights.push(
+                    crate::local_light::ULocalLightComponent::from_package(
+                        package,
+                        i,
+                        package
+                            .object(root.class)
+                            .map_err(|e| format!("Light class: {e}"))?,
+                        fields,
+                    )
+                    .map_err(|e| format!("Local light: {e}"))?,
                 )
-                .map_err(|e| format!("Local light: {e}"))?,
-            ),
+            }
             "ExponentialHeightFogComponent" => world.fogs.push(
                 crate::height_fog::UExponentialHeightFogComponent::from_package(package, fields, i)
                     .map_err(|e| format!("Fog: {e}"))?,

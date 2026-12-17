@@ -798,6 +798,25 @@ impl FMaterialGraph {
             .map_err(|e| format!("Load mounted surface: {e}"))
     }
 
+    /// Compile a material or instance chain directly into an executable shader program.
+    pub fn load_program(
+        file: &Path,
+        root: Option<&str>,
+        resolve: impl Fn(&str) -> Result<Option<PathBuf>, String>,
+    ) -> Result<crate::material_compiler::FMaterialProgram, String> {
+        let (_, _, compiled) = Self::load_chain(file, root, resolve, |bytes, pkg, instances, r| {
+            crate::material_compiler::FMaterialCompiler::compile_instance(
+                bytes,
+                pkg,
+                instances,
+                r,
+                &[],
+            )
+        })
+        .map_err(|e| format!("Load material program: {e}"))?;
+        compiled.map_err(|e| format!("Compile material program: {e}"))
+    }
+
     /// Resolve distance field participation independently of card capture sidedness.
     pub(crate) fn mesh_card_material_flags(
         file: &Path,

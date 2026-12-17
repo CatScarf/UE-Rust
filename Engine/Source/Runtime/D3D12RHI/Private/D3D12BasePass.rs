@@ -865,6 +865,12 @@ impl FBasePass {
         textures
             .prepare_shadow(&rhi.device, pass.shadows.extent)
             .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
+        textures.prepare_light_tables(
+            &rhi.device,
+            rhi.ggx_ltc_mat.as_ref(),
+            rhi.ggx_ltc_amp.as_ref(),
+            rhi.ies_atlas.as_ref().map(|(d, t, s)| (*d, t, *s)),
+        );
         let sections = self
             .prepare_sections(rhi, pass, &textures, scene_color)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;

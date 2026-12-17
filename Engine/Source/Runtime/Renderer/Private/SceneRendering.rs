@@ -291,6 +291,7 @@ pub struct FRenderTimings {
     pub translucent_triangles: usize,
     pub particle_triangles: usize,
     pub dynamic_triangles: usize,
+    pub card_fallback_triangles: usize,
     pub local_lights: usize,
     pub local_light_pairs: usize,
     pub shadow_faces: usize,
@@ -556,7 +557,7 @@ impl FSceneRenderer {
         let light_masks = light_rendering::FLightInteractionMask::build(local, &candidates);
         timings.local_light_pairs += light_masks.interactions;
         let mut offset = film.len()
-            + 4 * local.len()
+            + light_rendering::FLocalLightSceneProxy::STRIDE * local.len()
             + bins.row_count()
             + 2
             + usize::from(draw_grid) * 3
@@ -901,39 +902,57 @@ impl FSceneRenderer {
         if directional.next().is_some() {
             return Err("Unbound directional cascade".into());
         }
+        let mut programs = std::collections::BTreeMap::new();
+        let mut register_program =
+            |program: &'a ue_engine::material_compiler::FMaterialProgram| -> Result<usize, String> {
+                let key = std::ptr::from_ref(program);
+                if let Some(&start) = programs.get(&key) {
+                    return Ok(start);
+                }
+                let start = offset;
+                offset += program.scene_rows();
+                if offset > 16_777_216 {
+                    return Err("Material upload exceeds shader addressing".into());
+                }
+                programs.insert(key, start);
+                ordered.push((start, program));
+                Ok(start)
+            };
+        if view.surface_override.is_none() {
+            for &(_, _, batch, _) in &draws {
+                if let Some(program) = batch.and_then(|b| b.resource()?.program.as_deref()) {
+                    register_program(program)?;
+                }
+            }
+        }
+        let light_function = |light: &light_rendering::FLocalLightSceneProxy| -> Option<&'a ue_engine::material_compiler::FMaterialProgram> {
+            let partition = world.partition.as_ref()?;
+            let component = partition.local_lights.get(light.component?)?;
+            let path = component.light_function_material.as_deref()?;
+            partition.light_functions.get(path).map(std::sync::Arc::as_ref)
+        };
+        for light in local {
+            if let Some(program) = light_function(light) {
+                register_program(program)?;
+            }
+        }
+        let local_base = data.bytes().len() / 16;
         let mut faces = local_faces.iter().enumerate().peekable();
         for (index, light) in local.iter().enumerate() {
             let address = faces
                 .peek()
                 .filter(|(_, face)| face.light == index)
                 .map(|(slot, _)| shadow_base + slot * 5);
-            light.upload(data, address);
+            let lf_addr =
+                light_function(light).and_then(|p| programs.get(&std::ptr::from_ref(p)).copied());
+            light.upload(data, address, lf_addr);
             while faces.next_if(|(_, face)| face.light == index).is_some() {}
         }
         if faces.next().is_some() {
             return Err("Shadow projection references an unavailable local light".into());
         }
         if let Some(gather) = card_lights {
-            gather.gather_local(local);
-        }
-
-        let mut programs = std::collections::BTreeMap::new();
-        if view.surface_override.is_none() {
-            for &(_, _, batch, _) in &draws {
-                let Some(program) = batch.and_then(|b| b.resource()?.program.as_deref()) else {
-                    continue;
-                };
-                let key = std::ptr::from_ref(program);
-                if let std::collections::btree_map::Entry::Vacant(slot) = programs.entry(key) {
-                    let start = offset;
-                    offset += program.scene_rows();
-                    if offset > 16_777_216 {
-                        return Err("Material upload exceeds shader addressing".into());
-                    }
-                    slot.insert(start);
-                    ordered.push((start, program));
-                }
-            }
+            gather.gather_local(local_base, local);
         }
         let mesh_rows = draws
             .iter()
@@ -1231,6 +1250,7 @@ impl FSceneRenderer {
         timings.translucent_triangles = 0;
         timings.particle_triangles = 0;
         timings.dynamic_triangles = 0;
+        timings.card_fallback_triangles = 0;
         timings.deferred = false;
         timings.base_pass_fallback = None;
         timings.local_lights = 0;
@@ -1271,6 +1291,9 @@ impl FSceneRenderer {
                     width,
                     height,
                     preintegrated_gf: None,
+                    ggx_ltc_mat: None,
+                    ggx_ltc_amp: None,
+                    ies_atlas: None,
                     blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
@@ -1306,7 +1329,13 @@ impl FSceneRenderer {
             .then(|| display_view.primary_projection())
             .flatten();
         let candidate = raster.as_ref().unwrap_or(display_view);
-        let local = light_rendering::FLocalLightSceneProxy::collect(world, candidate)
+        let (ies_atlas, ies_indices) = if let Some(partition) = world.partition.as_ref() {
+            system_textures::FSystemTextures::build_ies_atlas(&partition.ies_profiles)
+                .map_err(|e| format!("Build IES profile atlas: {e}"))?
+        } else {
+            (None, Default::default())
+        };
+        let local = light_rendering::FLocalLightSceneProxy::collect(world, candidate, &ies_indices)
             .map_err(|e| format!("Primary scene lights: {e}"))?;
         self.mesh_pass.begin();
         let mut base_pass = if hardware {
@@ -1336,7 +1365,9 @@ impl FSceneRenderer {
                     .map_or(0, |d| d.geometry.vertices.len())
         });
         timings.gbuffer_triangles = base_pass.as_ref().map_or(0, |p| {
-            p.geometry.indices.len() / 3 + timings.dynamic_triangles - timings.translucent_triangles
+            p.geometry.indices.len() / 3 + timings.dynamic_triangles
+                - timings.translucent_triangles
+                - timings.card_fallback_triangles
         });
         let mut card_lights = lumen_scene_direct_lighting::FLumenDirectLightingTaskData::default();
         self.upload.reset();
@@ -1399,8 +1430,9 @@ impl FSceneRenderer {
         for (other, state) in others.iter().zip(&mut self.states[1..]) {
             let r = other.rect;
             let scene_offset = layout.byte_count();
-            let secondary = light_rendering::FLocalLightSceneProxy::collect(world, other)
-                .map_err(|e| format!("Secondary lights at {r:?}: {e}"))?;
+            let secondary =
+                light_rendering::FLocalLightSceneProxy::collect(world, other, &ies_indices)
+                    .map_err(|e| format!("Secondary lights at {r:?}: {e}"))?;
             let pane = if hardware {
                 base_pass::opaque(
                     other,
@@ -1535,6 +1567,21 @@ impl FSceneRenderer {
                 },
                 preintegrated_gf: needs_system_textures
                     .then(system_textures::FSystemTextures::preintegrated_gf),
+                ggx_ltc_mat: if needs_system_textures {
+                    system_textures::FSystemTextures::ggx_ltc_mat()
+                        .map_err(|e| format!("Prepare LTC matrix: {e}"))?
+                } else {
+                    None
+                },
+                ggx_ltc_amp: if needs_system_textures {
+                    system_textures::FSystemTextures::ggx_ltc_amp()
+                        .map_err(|e| format!("Prepare LTC amplitude: {e}"))?
+                } else {
+                    None
+                },
+                ies_atlas: needs_system_textures
+                    .then_some(ies_atlas.as_ref())
+                    .flatten(),
                 screen_probes: probes,
                 probe_history,
                 view_frame_index,

@@ -4,7 +4,7 @@ uint RadiosityPrimitiveStart()
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint lights=header+35+uint(Scene[header].z)+uint(Scene[header].w);
     uint localStart=lights+2*uint(Scene[header].x);
-    return localStart+4*uint(Scene[lights-1].w);
+    return localStart+8*uint(Scene[lights-1].w);
 }
 
 // Read outgoing radiance at the hit footprint or use the convolved environment on a miss.

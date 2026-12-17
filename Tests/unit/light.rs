@@ -658,3 +658,92 @@ pub fn primary_camera() -> Result<(), String> {
     assert_eq!(view.rect.width(), 601);
     Ok(())
 }
+
+/// Verify rectangular emitter settings, legacy versioned brightness and IES intensity overrides.
+pub fn rect_and_ies() {
+    use std::f32::consts::PI;
+    use ue_core::transform::FTransform;
+    use ue_engine::{
+        local_light::{ELightUnits, ULocalLightComponent},
+        rect_light::FRectLightSettings,
+    };
+
+    let mut rect = FRectLightSettings::default();
+    assert_eq!((rect.source_width, rect.source_height), (64., 64.));
+    assert_eq!((rect.barn_door_angle, rect.barn_door_length), (88., 20.));
+    rect.source_width = 0.25;
+    rect.source_height = 0.5;
+    rect.barn_door_angle = 95.;
+    rect.barn_door_length = 0.01;
+    assert_eq!((rect.clamped_width(), rect.clamped_height()), (1., 1.));
+    assert!((rect.barn_door_cos_angle() - 88f32.to_radians().cos()).abs() < 1e-6);
+    assert_eq!(rect.effective_barn_door_length(), 0.1);
+    let mut lines = 0usize;
+    rect.wire(FTransform::identity(), 100., |_, _, _| lines += 1);
+    assert!(lines > 4);
+
+    let Ok(mut component) = ULocalLightComponent::from_fields_class(0, "RectLightComponent", &[])
+    else {
+        panic!("Missing default RectLight component")
+    };
+    component.intensity = 100.;
+    component.units = ELightUnits::Candelas;
+    assert!((component.compute_light_brightness() - 1_000_000.).abs() < 1.);
+    component.units = ELightUnits::Lumens;
+    assert!((component.compute_light_brightness() - 100. * (10_000. / PI)).abs() < 1.);
+    component.units = ELightUnits::Nits;
+    assert!((component.compute_light_brightness() - 100. * 64. * 64.).abs() < 1e-2);
+    component.units = ELightUnits::EV;
+    component.intensity = 3.;
+    if let Some(area) = component.rect.as_mut() {
+        area.broken_ev_math = true;
+        area.legacy_doubling = true;
+    }
+    assert!((component.compute_light_brightness() - 2. * 3. * 80_000.).abs() < 1.);
+
+    component.rect = None;
+    component.units = ELightUnits::Candelas;
+    component.intensity = 5.;
+    component.ies_profile = Some("/Engine/EngineLightProfiles/NarrowComplex_IES".into());
+    component.use_ies_brightness = true;
+    component.ies_brightness = Some(12.);
+    component.ies_brightness_scale = 0.5;
+    component.ies_multiplier = 2.;
+    assert!((component.compute_light_brightness() - 12. * 10_000.).abs() < 1.);
+}
+
+/// Exercise mounted engine LTC half-float lookup tables and IES light profile assets.
+pub fn rect_and_ies_assets() -> Result<(), String> {
+    let Some(root) = std::env::var_os("UE_ENGINE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    let mat = ue_engine::default_textures::FDefaultTextures::ggx_ltc_mat(&root)?
+        .ok_or("Missing GGX_LTCMat asset")?;
+    let amp = ue_engine::default_textures::FDefaultTextures::ggx_ltc_amp(&root)?
+        .ok_or("Missing GGX_LTCAmp asset")?;
+    assert_eq!((mat.width, mat.height), (64, 64));
+    assert_eq!((amp.width, amp.height), (64, 64));
+    assert!(
+        mat.texels
+            .iter()
+            .flatten()
+            .any(|&b| (b & 0x8000) != 0 || (b & 0x7fff) > 0x3c00)
+    );
+    for name in ["NarrowComplex_IES.uasset", "180Degree_IES.uasset"] {
+        let bytes = std::fs::read(root.join("Content/EngineLightProfiles").join(name))
+            .map_err(|e| format!("Read {name}: {e}"))?;
+        let profile = ue_engine::texture_light_profile::UTextureLightProfile::read(&bytes)
+            .map_err(|e| format!("Parse {name}: {e}"))?;
+        assert_eq!((profile.data.width, profile.data.height), (256, 1));
+        assert!(profile.texture_multiplier > 0.);
+        assert!(
+            profile
+                .data
+                .texels
+                .iter()
+                .flatten()
+                .all(|&b| (b & 0x7c00) != 0x7c00)
+        );
+    }
+    Ok(())
+}

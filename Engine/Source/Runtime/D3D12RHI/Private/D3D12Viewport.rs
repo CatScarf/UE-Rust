@@ -161,6 +161,18 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.prepare_environment_brdf(table)
                 .map_err(|e| format!("Prepare system textures: {e}"))?;
         }
+        if let Some(lut) = frame.ggx_ltc_mat {
+            self.prepare_half_float_lut(true, lut)
+                .map_err(|e| format!("Prepare GGX LTC matrix: {e}"))?;
+        }
+        if let Some(lut) = frame.ggx_ltc_amp {
+            self.prepare_half_float_lut(false, lut)
+                .map_err(|e| format!("Prepare GGX LTC amplitude: {e}"))?;
+        }
+        if let Some(atlas) = frame.ies_atlas {
+            self.prepare_ies_atlas(atlas)
+                .map_err(|e| format!("Prepare IES atlas: {e}"))?;
+        }
         if let Some([_, _, _, _, x, y]) = frame.primary_view
             && x > 0
             && y > 0

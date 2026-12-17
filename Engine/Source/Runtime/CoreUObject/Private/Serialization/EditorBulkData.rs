@@ -191,7 +191,12 @@ impl FEditorBulkData {
             && package
                 .exports
                 .iter()
-                .filter(|e| matches!(package.object(e.class), Ok("Texture2D" | "TextureCube")))
+                .filter(|e| {
+                    matches!(
+                        package.object(e.class),
+                        Ok("Texture2D" | "TextureCube" | "TextureLightProfile")
+                    )
+                })
                 .take(2)
                 .count()
                 == 1
@@ -233,7 +238,7 @@ impl FEditorBulkData {
                 .object(item.class)
                 .map_err(|e| format!("Bulk class lookup failed: {e}"))?;
             let texture = match class {
-                "Texture2D" | "TextureCube" => true,
+                "Texture2D" | "TextureCube" | "TextureLightProfile" => true,
                 "StaticMeshDescriptionBulkData" => false,
                 _ => continue,
             };

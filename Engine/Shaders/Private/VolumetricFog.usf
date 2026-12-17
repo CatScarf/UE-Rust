@@ -205,11 +205,26 @@ float3 FogIncident(float3 position,float3 view,float phase)
         }
         else
         {
-            uint index=localStart+4*(i-directional);
+            uint index=localStart+8*(i-directional);
             float3 delta=Scene[index].xyz-position;
             float squared=dot(delta,delta);
             l=delta*rsqrt(max(1e-10,squared));
             energy=Scene[index+1].rgb*LocalLightFalloff(delta,l,squared,index);
+            if(Scene[index+6].y>0)
+            {
+                energy*=4*Scene[index+3].z*Scene[index+4].w/max(1.0,squared);
+                float angular=saturate((dot(-Scene[index+2].xyz,l)-0.017435)/0.324585);
+                energy*=angular*angular;
+            }
+#ifdef DEFERRED_SCREEN_PROBES
+#if UE_EXTERNAL_BRDF
+            int iesSlice=int(asuint(Scene[index+5].w)&0xffffu)-1;
+            if(iesSlice>=0 && any(energy>0))
+                energy*=ComputeLightProfileMultiplier(position,Scene[index].xyz,Scene[index+2].xyz,Scene[index+5].xyz,(float)iesSlice);
+#endif
+            if(Scene[index+6].z>0 && any(energy>0))
+                energy*=EvaluateLocalLightFunction(index,position);
+#endif
             if(Scene[index+3].w>1)energy*=ProjectedShadowVisibility(index,position,l);
         }
         total+=energy*(factor*FogPhase(phase,dot(l,view)));

@@ -1523,6 +1523,19 @@ impl FPreintegratedGF {
     pub const EXTENT: [u32; 2] = [128, 32];
 }
 
+/// A linear 16-bit half-float lookup table such as the GGX LTC matrices.
+pub struct FHalfFloatLut {
+    pub extent: [u32; 2],
+    pub texels: Box<[[u16; 4]]>,
+}
+
+/// Packed IES photometric light profile slices prepared for GPU texture array upload.
+pub struct FIESProfileAtlas {
+    pub extent: [u32; 2],
+    pub slices: Vec<Box<[[u16; 4]]>>,
+    pub digest: u64,
+}
+
 /// A linear two-component noise sequence stored in an RGBA8 texture.
 pub struct FBlueNoiseTexture {
     pub extent: [u32; 2],
@@ -1754,6 +1767,9 @@ pub struct FRHIFrame<'a> {
     pub radiance_cache: FRHIRadianceCacheParameters,
     pub blue_noise: Option<&'static FBlueNoiseTexture>,
     pub preintegrated_gf: Option<&'static FPreintegratedGF>,
+    pub ggx_ltc_mat: Option<&'static FHalfFloatLut>,
+    pub ggx_ltc_amp: Option<&'static FHalfFloatLut>,
+    pub ies_atlas: Option<&'a FIESProfileAtlas>,
     pub probe_history: Option<FRHIProbeHistory>,
     pub prev_transforms_reset: bool,
     pub radiance_probe_budget: u32,

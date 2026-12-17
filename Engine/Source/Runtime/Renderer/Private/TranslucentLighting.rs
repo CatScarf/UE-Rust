@@ -151,7 +151,7 @@ impl FVolumeLights {
     fn new(world: &UWorld, view: &FSceneView) -> Result<Self, String> {
         let mut result = Self {
             distant: Default::default(),
-            local: FLocalLightSceneProxy::collect(world, view)
+            local: FLocalLightSceneProxy::collect(world, view, &Default::default())
                 .map_err(|e| format!("Volume lights: {e}"))?,
             sky: Default::default(),
         };

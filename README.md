@@ -27,12 +27,12 @@ cargo ubt launch editor
 | | `ImageCore` / `ImageWrapper` | 5.6% | Delta decode & PNG/JPEG thumbnails; BCn/HDR pending |
 | Platform, Input & Windowing | `ApplicationCore` | 5.2% | Win32 window, raw mouse, DPI, UTF-16 & clipboard |
 | | `InputCore` / `EnhancedInput` | 6.4% | `EnhancedInput` triggers/modifiers & `PlayerInput` |
-| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 7.8% | D3D12 deferred passes, DXR 1.1 BLAS/TLAS & `DumpGPU` |
+| RHI & Shader Foundation | `RHI` + `D3D12RHI` | 8.4% | D3D12 deferred, DXR 1.1 BLAS/TLAS, PP effects & `DumpGPU` |
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 2.3% | Material HLSL translator, DXC & BLAKE3 shader cache |
 | | `RenderCore` | 5.2% | Branded `'graph` RDG, `DumpGPU`, `HZB` & `FGlobalShader` |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 13.6% | GBuffer, RDG lighting, `RectLight`/IES, Decals & `CustomDepth` |
-| | Static/Skeletal Render Geometry & Textures | 5.1% | `StaticMesh`, `Landscape`, `ProceduralMesh` & LODs |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 14.5% | GBuffer, `RectLight`/IES, Decals, `CustomDepth` & full M1.4 PP |
+| | Static/Skeletal Render Geometry & Textures | 5.3% | `StaticMesh`, `Landscape`, `ProceduralMesh` & LongLat cubes |
 | | Material Graph & Material Compilation | 6.6% | `MID` overrides, view-WPO, `Custom` HLSL, Decals & layers |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
 | | **Nanite** | 3.5% | `MeshSimplifier`, `ClusterDAG`, `GraphPartitioner` & encoding |
@@ -42,7 +42,7 @@ cargo ubt launch editor
 | | `LevelEditor` + `UnrealEd` | 11.9% | Home screen, menus, details, PIE, viewports & Undo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | Details view, Content Drawer, Output Log & Outliner |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 2.9% | `Persona`, `SkeletonEditor` & D3D12 asset previews |
-| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.6% | `Level`/World Partition actors, lights, sky & `Curves` |
+| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.7% | `Level`/WP actors, Volumes, `PostProcess` & `Curves` |
 | | `Launch` (UnrealGame) | 2.0% | `LaunchEngineLoop` character spawn, input & anim |
 | | **Blueprint VM / Kismet** | 8.3% | Level Blueprints, delegates, events, timelines & timers |
 | | **Verse** | 0.0% | Not started |
@@ -51,4 +51,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
 | | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~15.32%** | **431.2k engine LOC (500.1k total)**; M1.1–1.3 done, M1.4 active |
+| **Total** | **UE-Rust Overall** | **~15.48%** | **435.8k engine LOC (505.6k total)**; M1.1–1.4 done, M1.5 active |

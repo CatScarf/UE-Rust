@@ -31,9 +31,9 @@ Directly open the unmodified official Unreal Engine 6 `Content Examples` project
   - **`SceneColor`**: `linear_MAE = 0.000696`, per-channel `C/R = [0.992, 0.992, 0.993]` (`±3%`).
   - **Full-Frame `SlateOutputTexture` (1920×1080)**: `sRGB8 MAE = 0.771`, `sRGB8 RMSE = 3.317`.
 
-### Milestone 1.4 — Static Geometry, Core Materials, Realtime Lighting & Post-Processing (In Progress · 11 maps)
-- **Shared Architectural Foundation (Completed / Active)**: Branded-lifetime (`'graph`) Render Dependency Graph (`RenderCore/Public/RenderGraphBuilder.rs`) with pass-scoped `Srv`/`Uav`/`Rtv` handles, `bumpalo` frame allocator, `#[derive(FShaderParameters)]` + `bytemuck::Pod` GPU buffers, and `slotmap`-backed `FUObjectArray`.
-- Builds directly on M1.2–M1.3's BasePass, Material Graph, Lumen, and RDG pipeline with minimal new subsystem dependencies:
+### Milestone 1.4 — Static Geometry, Core Materials, Realtime Lighting & Post-Processing (Completed · 11 maps)
+- **Shared Architectural Foundation (Completed)**: Branded-lifetime (`'graph`) Render Dependency Graph (`RenderCore/Public/RenderGraphBuilder.rs`) with pass-scoped `Srv`/`Uav`/`Rtv` handles, `bumpalo` frame allocator, `#[derive(FShaderParameters)]` + `bytemuck::Pod` GPU buffers, and `slotmap`-backed `FUObjectArray`.
+- Verified across all 11 core showcase maps (100% resolved material bindings and zero unresolved geometry or assets), covering CustomDepth/Stencil, `RectLight` LTC + IES profiles, projected Deferred Decals, equirectangular `TSF_BGRE8` LongLat HDR cubemap decoding, white balance, 2D LUT color grading, chromatic aberration, bloom dirt masks, ambient cubemap compositing, instanced bokeh lens flares, velocity motion blur, blendable post-process materials, and brush-bounded level volumes:
   - `Geometry/StaticMeshes`, `Geometry/FBX_Import_Options`, `Material/Material_Properties`, `Material/Material_Instances`, `Material/Material_Nodes`, `Material/Material_Decals`, `Material/Material_Advanced`, `Lighting/Lighting_Realtime`, `Level/Level_PostProcessing`, `Level/Level_Volumes`, `Misc/Math_Hall`.
 
 ### Milestone 1.5 — Specialized Materials, UI, Core Blueprints & Core Audio (In Progress · 14 maps)

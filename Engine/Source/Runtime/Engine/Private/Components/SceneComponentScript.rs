@@ -314,7 +314,10 @@ impl FSceneComponentBindings {
                     .map_err(|e| format!("Actor {} labels: {e}", self.slot))?;
             }
             let mut poses = self.render_poses();
-            if !self.procedural.meshes.is_empty() {
+            if !self.procedural.meshes.is_empty()
+                || !removed.is_empty()
+                || poses.keys().any(|id| mesh.component_faces(*id).is_none())
+            {
                 let current = poses.to_mut();
                 current
                     .retain(|id, _| !removed.contains(id) && mesh.component_faces(*id).is_some());

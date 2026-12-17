@@ -792,7 +792,11 @@ impl FReflectionPass {
                     );
                     list.SetComputeRoot32BitConstant(14, depth_test, 11);
                     self.feedback.bind(list);
-                    list.SetComputeRoot32BitConstant(2, self.feedback.res_level_bias.to_bits(), 1);
+                    list.SetComputeRoot32BitConstant(
+                        2,
+                        (self.feedback.res_level_bias + 0.5).to_bits(),
+                        1,
+                    );
                 }
                 list.SetPipelineState(inline.unwrap_or(&self.world));
                 dump.begin(

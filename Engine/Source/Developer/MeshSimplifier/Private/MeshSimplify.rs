@@ -898,9 +898,11 @@ impl<'a> FMeshSimplifier<'a> {
         {
             return Err("Inconsistent simplification limits".into());
         }
-        if self.vertices <= target.vertices
-            && self.triangles <= target.triangles
-            && target.error_squared == 0.
+        if self.vertices <= target.min_vertices
+            || self.triangles <= target.min_triangles
+            || (self.vertices <= target.vertices
+                && self.triangles <= target.triangles
+                && target.error_squared == 0.)
         {
             return Ok((self.mesh, 0.));
         }

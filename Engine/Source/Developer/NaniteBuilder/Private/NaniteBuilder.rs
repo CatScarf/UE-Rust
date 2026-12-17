@@ -167,16 +167,16 @@ pub fn build_fallback_mesh(
     relative_error: f32,
 ) -> Result<Option<FFallbackMeshOutput>, String> {
     let count = input.triangles.len() as u32;
-    if count <= 64 || (percent_triangles >= 1. && relative_error <= 0.) {
+    let target_tris = ((count as f32 * percent_triangles.clamp(0., 1.)) as u32).max(64);
+    let min_tris = target_tris.min(256);
+    if min_tris >= count || (percent_triangles >= 1. && relative_error <= 0.) {
         return Ok(None);
     }
     let (cluster, has_uv) = build_cluster_mesh(input)?;
     let target_error = fallback_error_budget(&cluster, relative_error);
-    let target_tris = ((count as f32 * percent_triangles.clamp(0., 1.)) as u32).max(64);
     if target_tris >= count && target_error <= 0. {
         return Ok(None);
     }
-    let min_tris = target_tris.min(64);
     let settings = cluster::FClusterSettings {
         lerp_uvs: true,
         max_edge_length_factor: 0.,

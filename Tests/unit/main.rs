@@ -34,6 +34,7 @@ mod light;
 mod lumen_mesh_cards;
 mod mesh_simplify;
 mod movie_scene;
+mod post_process;
 mod reference_skeleton;
 mod render_graph;
 mod rig_vm;
@@ -965,7 +966,14 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| format!("Light component failed: {e}"))?;
     check("rect light and IES", light::rect_and_ies)
         .map_err(|e| format!("Rect and IES light check failed: {e}"))?;
+    check("post process controls", || {
+        if let Err(error) = post_process::controls() {
+            panic!("Post process controls failed: {error}");
+        }
+    })
+    .map_err(|e| format!("Post process controls check failed: {e}"))?;
     light::rect_and_ies_assets().map_err(|e| format!("Rect and IES engine assets failed: {e}"))?;
+    post_process::engine_assets().map_err(|e| format!("Post process assets failed: {e}"))?;
     check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;
     let mut expr_result = Ok(());
     check("material expressions", || {

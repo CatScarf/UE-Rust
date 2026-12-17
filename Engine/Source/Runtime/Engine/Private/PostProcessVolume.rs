@@ -1,5 +1,6 @@
-use crate::{FPostProcessSettings, partition::FWorldPartitionActorDesc};
+use crate::{FPostProcessSettings, FPostProcessTexture2D, partition::FWorldPartitionActorDesc};
 use core_uobject::{package::FPackage, property::FPropertyTag};
+use std::collections::BTreeMap;
 use ue_core::{
     archive::FArchive,
     transform::{FQuat, FTransform},
@@ -300,6 +301,78 @@ impl FPostProcessOverrides {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum EPostProcessTextureOverride {
+    Clear,
+    Package(String),
+    Loaded(FPostProcessTexture2D),
+}
+
+impl EPostProcessTextureOverride {
+    /// Distinguish explicit null texture overrides from imported external assets.
+    fn read(package: &FPackage, field: Option<&FPropertyTag<'_>>) -> Result<Self, String> {
+        let Some(tag) = field else {
+            return Ok(Self::Clear);
+        };
+        let index = tag.object_index()?;
+        if index == 0 {
+            return Ok(Self::Clear);
+        }
+        let path = package
+            .imported_package(index)
+            .map_err(|e| format!("Read post process texture package {index}: {e}"))?
+            .ok_or_else(|| format!("Missing post process texture package {index}"))?;
+        Ok(Self::Package(path.to_owned()))
+    }
+
+    /// Decode an imported 2D texture once into packed RGBA8 texels keyed by content digest.
+    fn resolve(
+        &mut self,
+        cache: &mut BTreeMap<String, FPostProcessTexture2D>,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let Self::Package(path) = self else {
+            return Ok(());
+        };
+        if let Some(cached) = cache.get(path.as_str()) {
+            *self = Self::Loaded(cached.clone());
+            return Ok(());
+        }
+        let file = resolve(path)
+            .map_err(|e| format!("Locate post process texture {path}: {e}"))?
+            .ok_or_else(|| format!("Missing post process texture {path}"))?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
+        let (thumbnail, srgb) = crate::materials::texture::UTexture2D::source_with_gamma(&bytes)
+            .map_err(|e| format!("Load post process texture {path}: {e}"))?;
+        let decoded = image_wrapper::FImage::decode(&thumbnail)
+            .map_err(|e| format!("Decode post process texture {path}: {e}"))?;
+        let mut rgba = Vec::with_capacity(decoded.pixels.len() * 4);
+        for [b, g, r, a] in decoded.pixels {
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+        let extent = [decoded.width as u32, decoded.height as u32];
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[u8::from(srgb)]);
+        hasher.update(&extent[0].to_le_bytes());
+        hasher.update(&extent[1].to_le_bytes());
+        hasher.update(&rgba);
+        let digest = u64::from_le_bytes(
+            hasher.finalize().as_bytes()[..8]
+                .try_into()
+                .unwrap_or([0; 8]),
+        );
+        let texture = FPostProcessTexture2D {
+            digest,
+            extent,
+            srgb,
+            rgba: std::sync::Arc::from(rgba),
+        };
+        cache.insert(path.clone(), texture.clone());
+        *self = Self::Loaded(texture);
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct FPostProcessOverrides {
     pub lumen_gi: Option<bool>,
@@ -349,7 +422,18 @@ pub struct FPostProcessOverrides {
     pub bloom_size_scale: Option<f32>,
     pub bloom_sizes: [Option<f32>; 6],
     pub bloom_tints: [Option<[f32; 3]>; 6],
+    pub bloom_dirt_mask: Option<EPostProcessTextureOverride>,
+    pub bloom_dirt_mask_intensity: Option<f32>,
+    pub bloom_dirt_mask_tint: Option<[f32; 3]>,
     pub vignette_intensity: Option<f32>,
+    pub is_temperature_white_balance: Option<bool>,
+    pub white_temp: Option<f32>,
+    pub white_tint: Option<f32>,
+    pub scene_color_tint: Option<[f32; 3]>,
+    pub color_grading_intensity: Option<f32>,
+    pub color_grading_lut: Option<EPostProcessTextureOverride>,
+    pub scene_fringe_intensity: Option<f32>,
+    pub chromatic_aberration_start_offset: Option<f32>,
     pub blue_correction: Option<f32>,
     pub tone_curve_amount: Option<f32>,
     pub color_grading: [Option<[f32; 4]>; 20],
@@ -405,8 +489,40 @@ impl FPostProcessOverrides {
         Ok(values)
     }
 
+    /// Decode a three-channel linear color tag while validating finite channels.
+    fn linear_color3(tag: &FPropertyTag<'_>) -> Result<[f32; 3], String> {
+        if tag.data.len() != 16 {
+            return Err(format!("Invalid linear color for {}", tag.name));
+        }
+        let mut color = [0.; 3];
+        for (channel, bytes) in color
+            .iter_mut()
+            .zip(tag.data.as_chunks::<4>().0.iter().take(3))
+        {
+            *channel = f32::from_le_bytes(*bytes);
+            if !channel.is_finite() {
+                return Err(format!("Non-finite {}", tag.name));
+            }
+        }
+        Ok(color)
+    }
+
+    /// Load and hash any imported 2D post-process LUT or bloom dirt mask textures.
+    pub fn resolve_textures(
+        &mut self,
+        cache: &mut BTreeMap<String, FPostProcessTexture2D>,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        for slot in [&mut self.color_grading_lut, &mut self.bloom_dirt_mask] {
+            if let Some(entry) = slot.as_mut() {
+                entry.resolve(cache, resolve)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Preserve enabled overrides even when the serialized value equals the struct default.
-    pub(crate) fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
+    pub fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
         let mut values = Self::default();
         let defaults = FPostProcessSettings::default();
         for tag in fields {
@@ -460,21 +576,62 @@ impl FPostProcessOverrides {
                     continue;
                 }
                 if kind == "Tint" {
-                    let mut tint = defaults.bloom_tints[i];
-                    if let Some(tag) = value {
-                        if tag.data.len() != 16 {
-                            return Err(format!("Invalid linear color for {key}"));
-                        }
-                        for (channel, bytes) in tint.iter_mut().zip(tag.data.as_chunks::<4>().0) {
-                            *channel = f32::from_le_bytes(*bytes);
-                            if !channel.is_finite() {
-                                return Err(format!("Non-finite {key}"));
-                            }
-                        }
-                    }
-                    values.bloom_tints[i] = Some(tint);
+                    values.bloom_tints[i] = Some(
+                        value
+                            .map(Self::linear_color3)
+                            .transpose()?
+                            .unwrap_or(defaults.bloom_tints[i]),
+                    );
                     continue;
                 }
+            }
+            if key == "TemperatureType" {
+                values.is_temperature_white_balance = Some(if let Some(field) = value {
+                    let name = package
+                        .names
+                        .resolve(&mut FArchive::new(field.data))
+                        .map_err(|e| format!("Read white balance type: {e}"))?;
+                    match name.rsplit("::").next() {
+                        Some("TEMP_WhiteBalance" | "0") => true,
+                        Some("TEMP_ColorTemperature" | "1") => false,
+                        _ => return Err(format!("Unknown temperature type {name}")),
+                    }
+                } else {
+                    defaults.is_temperature_white_balance
+                });
+                continue;
+            }
+            if key == "SceneColorTint" {
+                values.scene_color_tint = Some(
+                    value
+                        .map(Self::linear_color3)
+                        .transpose()?
+                        .unwrap_or(defaults.scene_color_tint),
+                );
+                continue;
+            }
+            if key == "BloomDirtMaskTint" {
+                values.bloom_dirt_mask_tint = Some(
+                    value
+                        .map(Self::linear_color3)
+                        .transpose()?
+                        .unwrap_or(defaults.bloom_dirt_mask_tint),
+                );
+                continue;
+            }
+            if key == "ColorGradingLUT" {
+                values.color_grading_lut = Some(
+                    EPostProcessTextureOverride::read(package, value)
+                        .map_err(|e| format!("Read ColorGradingLUT: {e}"))?,
+                );
+                continue;
+            }
+            if key == "BloomDirtMask" {
+                values.bloom_dirt_mask = Some(
+                    EPostProcessTextureOverride::read(package, value)
+                        .map_err(|e| format!("Read BloomDirtMask: {e}"))?,
+                );
+                continue;
             }
             if key == "AutoExposureMethod" {
                 values.auto_exposure_method = Some(if let Some(method) = value {
@@ -654,6 +811,24 @@ impl FPostProcessOverrides {
                 ),
                 "BloomThreshold" => (&mut values.bloom_threshold, defaults.bloom_threshold),
                 "BloomSizeScale" => (&mut values.bloom_size_scale, defaults.bloom_size_scale),
+                "BloomDirtMaskIntensity" => (
+                    &mut values.bloom_dirt_mask_intensity,
+                    defaults.bloom_dirt_mask_intensity,
+                ),
+                "WhiteTemp" => (&mut values.white_temp, defaults.white_temp),
+                "WhiteTint" => (&mut values.white_tint, defaults.white_tint),
+                "ColorGradingIntensity" => (
+                    &mut values.color_grading_intensity,
+                    defaults.color_grading_intensity,
+                ),
+                "SceneFringeIntensity" => (
+                    &mut values.scene_fringe_intensity,
+                    defaults.scene_fringe_intensity,
+                ),
+                "ChromaticAberrationStartOffset" => (
+                    &mut values.chromatic_aberration_start_offset,
+                    defaults.chromatic_aberration_start_offset,
+                ),
                 "VignetteIntensity" => {
                     (&mut values.vignette_intensity, defaults.vignette_intensity)
                 }
@@ -723,6 +898,11 @@ impl FPostProcessOverrides {
         if let Some(enabled) = self.lumen_reflections_screen_traces {
             settings.lumen_reflections_screen_traces = enabled;
         }
+        if let Some(wb) = self.is_temperature_white_balance {
+            settings.is_temperature_white_balance = wb;
+        }
+        Self::blend_texture_override(&self.color_grading_lut, &mut settings.color_grading_lut);
+        Self::blend_texture_override(&self.bloom_dirt_mask, &mut settings.bloom_dirt_mask);
         for (target, source) in [
             (
                 &mut settings.lumen_reflection_quality,
@@ -833,6 +1013,24 @@ impl FPostProcessOverrides {
             ),
             (&mut settings.bloom_threshold, self.bloom_threshold),
             (&mut settings.bloom_size_scale, self.bloom_size_scale),
+            (
+                &mut settings.bloom_dirt_mask_intensity,
+                self.bloom_dirt_mask_intensity,
+            ),
+            (&mut settings.white_temp, self.white_temp),
+            (&mut settings.white_tint, self.white_tint),
+            (
+                &mut settings.color_grading_intensity,
+                self.color_grading_intensity,
+            ),
+            (
+                &mut settings.scene_fringe_intensity,
+                self.scene_fringe_intensity,
+            ),
+            (
+                &mut settings.chromatic_aberration_start_offset,
+                self.chromatic_aberration_start_offset,
+            ),
             (&mut settings.vignette_intensity, self.vignette_intensity),
             (&mut settings.blue_correction, self.blue_correction),
             (&mut settings.tone_curve_amount, self.tone_curve_amount),
@@ -859,6 +1057,19 @@ impl FPostProcessOverrides {
                 *target += (value - *target) * weight;
             }
         }
+        for (target, source) in [
+            (&mut settings.scene_color_tint, self.scene_color_tint),
+            (
+                &mut settings.bloom_dirt_mask_tint,
+                self.bloom_dirt_mask_tint,
+            ),
+        ] {
+            if let Some(tint) = source {
+                for (channel, value) in target.iter_mut().zip(tint) {
+                    *channel += (value - *channel) * weight;
+                }
+            }
+        }
         for i in 0..6 {
             if let Some(size) = self.bloom_sizes[i] {
                 settings.bloom_sizes[i] += (size - settings.bloom_sizes[i]) * weight;
@@ -868,6 +1079,18 @@ impl FPostProcessOverrides {
                     *channel += (value - *channel) * weight;
                 }
             }
+        }
+    }
+
+    /// Replace an active post-process texture reference when overridden by a volume or lens.
+    fn blend_texture_override(
+        override_tex: &Option<EPostProcessTextureOverride>,
+        target: &mut Option<FPostProcessTexture2D>,
+    ) {
+        match override_tex {
+            Some(EPostProcessTextureOverride::Clear) => *target = None,
+            Some(EPostProcessTextureOverride::Loaded(texture)) => *target = Some(texture.clone()),
+            _ => {}
         }
     }
 }

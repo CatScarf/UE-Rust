@@ -514,6 +514,38 @@ impl FD3D12DynamicRHI {
         Ok(())
     }
 
+    /// Upload an immutable post-process LUT or dirt mask texture when its content digest changes.
+    pub(super) fn prepare_post_process_texture(
+        &mut self,
+        lut: bool,
+        source: Option<rhi::FRHIPostProcessTexture<'_>>,
+    ) -> Result<(), String> {
+        let Some(tex) = source else {
+            return Ok(());
+        };
+        let cached = if lut {
+            &self.color_grading_lut
+        } else {
+            &self.bloom_dirt_mask
+        };
+        if cached
+            .as_ref()
+            .is_some_and(|(digest, _, srgb)| *digest == tex.digest && *srgb == tex.srgb)
+        {
+            return Ok(());
+        }
+        let texture = self
+            .create_sampled_texture(tex.extent, &[tex.rgba], true)
+            .map_err(|e| format!("Upload post process texture: {e}"))?;
+        let entry = Some((tex.digest, texture, tex.srgb));
+        if lut {
+            self.color_grading_lut = entry;
+        } else {
+            self.bloom_dirt_mask = entry;
+        }
+        Ok(())
+    }
+
     /// Upload linear RGBA8 data for either typed storage or a later sRGB shader view.
     pub(super) fn create_sampled_texture(
         &mut self,

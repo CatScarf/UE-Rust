@@ -111,7 +111,7 @@ pub fn run(project: &std::path::Path) -> Result<(), String> {
         let mut view = FSceneView::orbit(list.bounds, 0., 0., 1.);
         view.grid = false;
         view.perspective(pose, player.camera_zoom());
-        view.post_process = world.post_process_settings(view.origin, settings);
+        view.post_process = world.post_process_settings(view.origin, settings.clone());
         let mesh = player
             .draw_character(&world, &view)
             .map_err(|e| format!("Deform pawn: {e}"))?

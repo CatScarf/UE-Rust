@@ -3423,6 +3423,8 @@ pub fn filmic_lut(
         .append(
             &mut out,
             &[
+                ("xyY_2_XYZ", &["float3"]),
+                ("ChromaticAdaptation", &["float2", "float2"]),
                 ("rgb_2_saturation", &["float3"]),
                 ("rgb_2_hue", &["float3"]),
                 ("center_hue", &["float", "float"]),
@@ -3476,17 +3478,30 @@ pub fn filmic_lut(
     }
     out.extend_from_slice(&apply[start..]);
     out.extend_from_slice(b"\nstatic const FGradingSpace WorkingColorSpace={mul(XYZ_2_sRGB_MAT,mul(D60_2_D65_CAT,AP1_2_XYZ_MAT))};\n");
-    for (file, name, arg) in [
-        (curve, "FilmToneMap", "half3"),
-        (common, "ColorCorrection", "half3"),
-        (combine, "ComputeFilmColorNoGamma", "float3"),
-        (tonemap, "ColorLookupTable", "half3"),
-        (tonemap, "GrainFromUV", "float4"),
+    for (file, name, args) in [
+        (curve, "PlanckianLocusChromaticity", &["float"][..]),
+        (curve, "D_IlluminantChromaticity", &["float"][..]),
+        (curve, "PlanckianIsothermal", &["float", "float"][..]),
+        (
+            curve,
+            "WhiteBalance",
+            &["float3", "float", "float", "bool", "float3x3", "float3x3"][..],
+        ),
+        (
+            common,
+            "UnwrappedTexture3DSample",
+            &["Texture2D", "SamplerState", "float3", "float", "float"][..],
+        ),
+        (curve, "FilmToneMap", &["half3"][..]),
+        (common, "ColorCorrection", &["half3"][..]),
+        (combine, "ComputeFilmColorNoGamma", &["float3"][..]),
+        (tonemap, "ColorLookupTable", &["half3"][..]),
+        (tonemap, "GrainFromUV", &["float4"][..]),
     ] {
         let defs = FShaderDefinitions::parse(file)
             .map_err(|e| format!("Index Filmic operator {name}: {e}"))?;
         let body = defs
-            .conditional(name, &[arg])
+            .conditional(name, args)
             .map_err(|e| format!("Extract {name}: {e}"))?;
         out.push(b'\n');
         out.extend_from_slice(body);

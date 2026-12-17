@@ -505,7 +505,7 @@ impl FSceneRenderer {
                 .as_ref()
                 .is_some_and(|p| !p.sky_lights.is_empty()),
         ) * 9;
-        let mut response = view.post_process;
+        let mut response = view.post_process.clone();
         let exposure = response.auto_exposure_bias.exp2();
         response.auto_exposure_bias = 0.;
         let film = response.film_table();
@@ -1296,6 +1296,8 @@ impl FSceneRenderer {
                     ggx_ltc_mat: None,
                     ggx_ltc_amp: None,
                     ies_atlas: None,
+                    color_grading_lut: None,
+                    bloom_dirt_mask: None,
                     blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
@@ -1584,6 +1586,28 @@ impl FSceneRenderer {
                 ies_atlas: needs_system_textures
                     .then_some(ies_atlas.as_ref())
                     .flatten(),
+                color_grading_lut: eye_adaptation
+                    .and_then(|p| {
+                        p.color_grading_lut
+                            .and(view.post_process.color_grading_lut.as_ref())
+                    })
+                    .map(|t| rhi::FRHIPostProcessTexture {
+                        digest: t.digest,
+                        extent: t.extent,
+                        srgb: t.srgb,
+                        rgba: &t.rgba,
+                    }),
+                bloom_dirt_mask: eye_adaptation
+                    .and_then(|p| {
+                        p.bloom_dirt_mask
+                            .and(view.post_process.bloom_dirt_mask.as_ref())
+                    })
+                    .map(|t| rhi::FRHIPostProcessTexture {
+                        digest: t.digest,
+                        extent: t.extent,
+                        srgb: t.srgb,
+                        rgba: &t.rgba,
+                    }),
                 screen_probes: probes,
                 probe_history,
                 view_frame_index,

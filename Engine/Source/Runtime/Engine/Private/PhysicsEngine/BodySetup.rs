@@ -52,6 +52,45 @@ impl UBodySetup {
         Ok(result.hulls)
     }
 
+    /// Compute local half-extents and center from a referenced brush body setup export.
+    pub(crate) fn bounds(
+        bytes: &[u8],
+        package: &FPackage,
+        fields: &[FPropertyTag<'_>],
+        field: &str,
+    ) -> Result<Option<crate::partition::FWorldPartitionRelativeBounds>, String> {
+        let id = crate::level::ULevel::reference(fields, field)
+            .map_err(|e| format!("Body reference {field}: {e}"))?;
+        if id <= 0 {
+            return Ok(None);
+        }
+        let export =
+            crate::level::ULevel::export(package, id).map_err(|e| format!("Body {id}: {e}"))?;
+        if package.object(export.class) != Ok("BodySetup") {
+            return Err(format!("Expected BodySetup at {id}"));
+        }
+        let mut result = Self::default();
+        result
+            .read_export(bytes, package, export)
+            .map_err(|e| format!("Body {id}: {e}"))?;
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for v in result.hulls.iter().flat_map(|h| h.vertices.iter()) {
+            for i in 0..3 {
+                min[i] = min[i].min(v[i]);
+                max[i] = max[i].max(v[i]);
+            }
+        }
+        if !min.into_iter().chain(max).all(f64::is_finite) {
+            return Ok(None);
+        }
+        Ok(Some(crate::partition::FWorldPartitionRelativeBounds {
+            center: std::array::from_fn(|i| 0.5 * (min[i] + max[i])),
+            rotation: ue_core::transform::FQuat([0., 0., 0., 1.]),
+            extents: std::array::from_fn(|i| 0.5 * (max[i] - min[i])),
+        }))
+    }
+
     /// Decode aggregate geometry and trace modes from a resolved body export.
     fn read_export(
         &mut self,

@@ -329,6 +329,26 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
 
 #include "PostProcessBloom.usf"
 
+Texture2D<float4> BloomDirtMaskTexture : register(t57);
+
+// Bilinearly sample packed HDR scene color at normalized primary viewport coordinates.
+float3 SampleTonemapSceneColor(float2 uv)
+{
+    float2 p=clamp(uv*PrimaryExtent-0.5,0,float2(PrimaryExtent)-1);
+    int2 at=int2(floor(p));
+    float2 f=frac(p);
+    int2 limit=int2(PrimaryExtent)-1;
+    int2 p00=clamp(at,0,limit);
+    int2 p10=clamp(at+int2(1,0),0,limit);
+    int2 p01=clamp(at+int2(0,1),0,limit);
+    int2 p11=clamp(at+int2(1,1),0,limit);
+    float3 c00=DecodePostColor(ReflectionSceneColor[p00.y*PrimaryExtent.x+p00.x]);
+    float3 c10=DecodePostColor(ReflectionSceneColor[p10.y*PrimaryExtent.x+p10.x]);
+    float3 c01=DecodePostColor(ReflectionSceneColor[p01.y*PrimaryExtent.x+p01.x]);
+    float3 c11=DecodePostColor(ReflectionSceneColor[p11.y*PrimaryExtent.x+p11.x]);
+    return lerp(lerp(c00,c10,f.x),lerp(c01,c11,f.x),f.y);
+}
+
 // Tone map the metered scene once and leave the Slate backbuffer out of exposure control.
 [RootSignature(DEFERRED_ROOT)]
 [numthreads(8,8,1)]
@@ -336,13 +356,35 @@ void TonemapCS(uint3 id:SV_DispatchThreadID)
 {
     if(any(id.xy>=PrimaryExtent))return;
     uint index=id.y*PrimaryExtent.x+id.x;
-    float2 pixel=ViewMin+(id.xy+0.5)*ViewExtent/PrimaryExtent;
+    float2 uv=(id.xy+0.5)/float2(PrimaryExtent);
+    float2 pixel=ViewMin+uv*ViewExtent;
     uint2 coord=min((uint2)(pixel-ViewMin),ViewExtent-1);
     float3 color=DecodePostColor(ReflectionSceneColor[index]);
+    float2 caScale=PreviousRight.xy;
+    if(any(caScale!=0))
+    {
+        float startOffset=PreviousEye.w;
+        float2 lensUV=float2(uv.x*2.0-1.0,1.0-uv.y*2.0);
+        float2 shift=sign(lensUV)*saturate(abs(lensUV)-startOffset);
+        float2 uvR=float2(0.5,0.5)+float2(0.5,-0.5)*(lensUV-shift*caScale.x);
+        float2 uvG=float2(0.5,0.5)+float2(0.5,-0.5)*(lensUV-shift*caScale.y);
+        color.r=SampleTonemapSceneColor(uvR).r;
+        color.g=SampleTonemapSceneColor(uvG).g;
+    }
+    float3 bloom=0;
     uint2 bloomSize=BloomExtent(ExposurePercentiles.x);
-    if(all(bloomSize>0))color+=BloomSample((id.xy+0.5)/PrimaryExtent,bloomSize,true,true)/BloomPreExposure();
+    if(all(bloomSize>0))
+    {
+        float3 rawBloom=BloomSample(uv,bloomSize,true,true);
+        if(ReflectionTraceFlags!=0)
+        {
+            float3 dirt=BloomDirtMaskTexture.SampleLevel(RadianceCacheSampler,uv,0).rgb;
+            rawBloom*=1.0+dirt*float3(ReflectionMaxRoughness,ReflectionFadeLength,ReflectionIntensity);
+        }
+        bloom=rawBloom/BloomPreExposure();
+    }
     float exposure=asfloat(SceneInput[0].x)/max(ExposureCompensation(),1e-8);
-    TonemapOutput[id.xy]=float4(DeferredDisplay(coord,pixel,color,exposure),1);
+    TonemapOutput[id.xy]=float4(DeferredDisplayBloom(coord,pixel,color,PreviousEye.rgb,bloom,exposure),1);
 }
 
 #include "PostProcessAuthoringOverlay.usf"

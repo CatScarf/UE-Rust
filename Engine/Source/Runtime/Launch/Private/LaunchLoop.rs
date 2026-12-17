@@ -95,7 +95,7 @@ pub fn run(
                             .publish(&mut world)
                             .map_err(|e| format!("Game publication: {e}"))?;
                         view.post_process =
-                            world.post_process_settings(pose.cam_position, settings);
+                            world.post_process_settings(pose.cam_position, settings.clone());
                         local.configure_view(&mut view, pose);
                         local.set_view(&view);
                         window
@@ -103,7 +103,8 @@ pub fn run(
                             .map_err(|e| format!("Game cursor: {e}"))?;
                     } else {
                         view.frame(center, extent);
-                        view.post_process = world.post_process_settings(view.origin, settings);
+                        view.post_process =
+                            world.post_process_settings(view.origin, settings.clone());
                     }
                     if let Some(local) = &mut player {
                         let viewport = list.bounds;

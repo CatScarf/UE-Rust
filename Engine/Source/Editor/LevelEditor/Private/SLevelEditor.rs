@@ -918,6 +918,9 @@ impl SLevelEditor {
             partition
                 .resolve_decals(&|name| mounts.resolve(name))
                 .map_err(|e| format!("Load {} decals: {e}", asset.name))?;
+            partition
+                .resolve_post_process_volumes(&|name| mounts.resolve(name))
+                .map_err(|e| format!("Load {} post process assets: {e}", asset.name))?;
             if let Err(e) = ue_engine::camera_component::UCameraProxyMeshComponent::register(
                 partition,
                 |name| mounts.resolve(name),
@@ -3558,7 +3561,7 @@ impl SLevelEditor {
             view.grid = false;
             view.post_process = self
                 .world
-                .post_process_settings(view.origin, self.post_process);
+                .post_process_settings(view.origin, self.post_process.clone());
             return view;
         }
         if self.preview && !self.immersive() {
@@ -4541,7 +4544,9 @@ impl SLevelEditor {
 
     /// Apply the viewport EV100 override with the default lens attenuation.
     fn view_settings(&self, camera: &Camera, origin: [f32; 3]) -> ue_engine::FPostProcessSettings {
-        let mut settings = self.world.post_process_settings(origin, self.post_process);
+        let mut settings = self
+            .world
+            .post_process_settings(origin, self.post_process.clone());
         if !camera.flags.vignette {
             settings.vignette_intensity = 0.;
         }

@@ -47,7 +47,7 @@ impl<'a> FDisplayProbe<'a> {
         );
         view.grid = false;
         view.editor = false;
-        view.post_process = world.post_process_settings(view.origin, self.settings);
+        view.post_process = world.post_process_settings(view.origin, self.settings.clone());
         let mut stats = renderer::FRenderTimings::default();
         let pixels = self
             .renderer

@@ -32,6 +32,7 @@ pub(super) struct FSceneTextures {
     radiosity_hit_distance: Option<ID3D12Resource>,
     compressed_surface_cache: bool,
     light_tables_key: Option<(bool, bool, Option<u64>)>,
+    post_process_textures_key: Option<[Option<(u64, bool)>; 2]>,
 }
 
 /// Retain seven diffuse polynomial vectors and one average brightness vector.
@@ -243,7 +244,7 @@ impl FSkyLightCapture {
     const FILTER_TABLE: u32 = Self::SETUP_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::FILTER_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::IES_ATLAS_SLOT + 1;
+    const BASE: u32 = FSceneTextures::BLOOM_DIRT_MASK_SLOT + 1;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -371,6 +372,8 @@ impl FSceneTextures {
     const LTC_MAT_SLOT: u32 = Self::EDITOR_DEPTH_SLOT + 1;
     const LTC_AMP_SLOT: u32 = Self::LTC_MAT_SLOT + 1;
     const IES_ATLAS_SLOT: u32 = Self::LTC_AMP_SLOT + 1;
+    const GRADING_LUT_2D_SLOT: u32 = Self::IES_ATLAS_SLOT + 1;
+    const BLOOM_DIRT_MASK_SLOT: u32 = Self::GRADING_LUT_2D_SLOT + 1;
 
     /// Publish compute output and shader inputs in the shared deferred descriptor heap.
     fn init_display_views(&self, device: &ID3D12Device) {
@@ -1061,6 +1064,7 @@ impl FSceneTextures {
             radiosity_hit_distance: None,
             compressed_surface_cache: false,
             light_tables_key: None,
+            post_process_textures_key: None,
             color,
             images,
             depth,
@@ -1087,6 +1091,11 @@ impl FSceneTextures {
             rhi.ggx_ltc_mat.as_ref(),
             rhi.ggx_ltc_amp.as_ref(),
             rhi.ies_atlas.as_ref().map(|(d, t, s)| (*d, t, *s)),
+        );
+        result.prepare_post_process_textures(
+            device,
+            rhi.eye.active_texture(rhi.color_grading_lut.as_ref(), true),
+            rhi.eye.active_texture(rhi.bloom_dirt_mask.as_ref(), false),
         );
         result.init_grading_views(device);
         result.init_display_views(device);
@@ -1154,6 +1163,50 @@ impl FSceneTextures {
             );
         }
         self.light_tables_key = Some(key);
+    }
+
+    /// Install or clear optional 2D grading LUT and bloom dirt mask views when active digests change.
+    pub(super) fn prepare_post_process_textures(
+        &mut self,
+        device: &ID3D12Device,
+        lut: Option<(u64, &FD3D12Texture, bool)>,
+        dirt: Option<(u64, &FD3D12Texture, bool)>,
+    ) {
+        let key = [lut.map(|(d, _, s)| (d, s)), dirt.map(|(d, _, s)| (d, s))];
+        if self.post_process_textures_key == Some(key) {
+            return;
+        }
+        let srv_for = |srgb: bool| {
+            let mut desc = Self::depth_view();
+            desc.Format = if srgb {
+                DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            } else {
+                DXGI_FORMAT_R8G8B8A8_UNORM
+            };
+            desc
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Slots hold reserved RGBA8 SRVs kept live across GPU submission.
+        unsafe {
+            let base = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let stride = self.srv_stride as usize;
+            let slot = |idx: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: base.ptr + idx as usize * stride,
+            };
+            let lut_desc = srv_for(lut.is_some_and(|x| x.2));
+            let dirt_desc = srv_for(dirt.is_some_and(|x| x.2));
+            device.CreateShaderResourceView(
+                lut.map(|x| &x.1.resource),
+                Some(&lut_desc),
+                slot(Self::GRADING_LUT_2D_SLOT),
+            );
+            device.CreateShaderResourceView(
+                dirt.map(|x| &x.1.resource),
+                Some(&dirt_desc),
+                slot(Self::BLOOM_DIRT_MASK_SLOT),
+            );
+        }
+        self.post_process_textures_key = Some(key);
     }
 
     /// Bind the opaque depth SRV for the sample-frequency editor depth prepass.

@@ -998,6 +998,8 @@ pub struct FRHIView {
 pub struct FRHIColorCorrectionParameters {
     pub operators: [[f32; 4]; 20],
     pub thresholds: [f32; 4],
+    pub white_balance: [f32; 4],
+    pub grading_lut: [f32; 4],
 }
 
 #[repr(C, align(16))]
@@ -1151,6 +1153,15 @@ impl FUpscaleParameters {
     }
 }
 
+/// Borrowed 2D lookup or dirt mask texture staged on the device for post processing.
+#[derive(Clone, Copy, Debug)]
+pub struct FRHIPostProcessTexture<'a> {
+    pub digest: u64,
+    pub extent: [u32; 2],
+    pub srgb: bool,
+    pub rgba: &'a [u8],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
     pub upscale_method: EUpscaleMethod,
@@ -1159,6 +1170,11 @@ pub struct FRHIEyeAdaptationParameters {
     pub fxaa: Option<EFXAAQuality>,
     pub color_grading: FRHIColorGradingParameters,
     pub color_correction: FRHIColorCorrectionParameters,
+    pub color_grading_lut: Option<u64>,
+    pub scene_color_tint: [f32; 3],
+    pub chromatic_aberration: [f32; 3],
+    pub bloom_dirt_mask: Option<u64>,
+    pub bloom_dirt_mask_tint: [f32; 3],
     pub compensation_curve: Option<FRHIExposureCompensationCurve>,
     pub compensation_settings: f32,
     pub bloom: FRHIBloomParameters,
@@ -1787,6 +1803,8 @@ pub struct FRHIFrame<'a> {
     pub ggx_ltc_mat: Option<&'static FHalfFloatLut>,
     pub ggx_ltc_amp: Option<&'static FHalfFloatLut>,
     pub ies_atlas: Option<&'a FIESProfileAtlas>,
+    pub color_grading_lut: Option<FRHIPostProcessTexture<'a>>,
+    pub bloom_dirt_mask: Option<FRHIPostProcessTexture<'a>>,
     pub probe_history: Option<FRHIProbeHistory>,
     pub prev_transforms_reset: bool,
     pub radiance_probe_budget: u32,

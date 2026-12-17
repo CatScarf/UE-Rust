@@ -173,6 +173,10 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.prepare_ies_atlas(atlas)
                 .map_err(|e| format!("Prepare IES atlas: {e}"))?;
         }
+        self.prepare_post_process_texture(true, frame.color_grading_lut)
+            .map_err(|e| format!("Prepare color grading LUT: {e}"))?;
+        self.prepare_post_process_texture(false, frame.bloom_dirt_mask)
+            .map_err(|e| format!("Prepare bloom dirt mask: {e}"))?;
         if let Some([_, _, _, _, x, y]) = frame.primary_view
             && x > 0
             && y > 0

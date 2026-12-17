@@ -230,7 +230,7 @@ pub fn film() {
         },
         ..Default::default()
     };
-    let mut view = settings;
+    let mut view = settings.clone();
     volume.apply([60., 0., 0.], &mut view);
     assert_eq!(view.bloom_size_scale, 3.);
     assert!((view.bloom_tints[0][0] - 0.67325).abs() < 0.00001);

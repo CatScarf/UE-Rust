@@ -91,6 +91,9 @@ pub fn load_map(
         partition
             .resolve_decals(&resolve)
             .map_err(|e| format!("Runtime decal assets: {e}"))?;
+        partition
+            .resolve_post_process_volumes(&resolve)
+            .map_err(|e| format!("Runtime post process assets: {e}"))?;
     }
     let partition = world
         .partition

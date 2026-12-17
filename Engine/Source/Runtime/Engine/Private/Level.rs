@@ -386,6 +386,9 @@ impl ULevel {
                     .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
             }
         }
+        result
+            .post_process_volumes
+            .sort_by(crate::post_process_volume::APostProcessVolume::compare);
         result.persistent_level = Some(persistent);
         Ok(result)
     }
@@ -570,6 +573,17 @@ impl ULevel {
         };
         let (relative, absolute) =
             Self::transform(&fields).map_err(|e| format!("Root transform: {e}"))?;
+        let runtime = if index != 0
+            && package
+                .object(Self::export(package, index)?.class)
+                .map_err(|e| format!("Root class of {label}: {e}"))?
+                == "BrushComponent"
+        {
+            crate::body::UBodySetup::bounds(bytes, package, &fields, "BrushBodySetup")
+                .map_err(|e| format!("Brush bounds of {label}: {e}"))?
+        } else {
+            None
+        };
         let class = package
             .object(actor.class)
             .map_err(|e| format!("Actor class: {e}"))?
@@ -580,7 +594,7 @@ impl ULevel {
             label,
             relative,
             editor: None,
-            runtime: None,
+            runtime,
             parent: [0; 4],
             folder: [0; 4],
             absolute,

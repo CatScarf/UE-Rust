@@ -633,6 +633,9 @@ impl FEyeAdaptationPass {
         if [p.percentiles, p.luminance, p.log_range, p.speed, p.slopes]
             .into_iter()
             .flatten()
+            .chain(p.scene_color_tint)
+            .chain(p.chromatic_aberration)
+            .chain(p.bloom_dirt_mask_tint)
             .any(|v| !v.is_finite())
             || p.luminance_weights
                 .iter()
@@ -672,6 +675,24 @@ impl FEyeAdaptationPass {
             );
         }
         Ok(())
+    }
+
+    /// Match a cached post-process texture against the current view settings digest.
+    pub(super) fn active_texture<'a>(
+        &self,
+        cached: Option<&'a (u64, FD3D12Texture, bool)>,
+        lut: bool,
+    ) -> Option<(u64, &'a FD3D12Texture, bool)> {
+        let wanted = self.settings.as_ref().and_then(|s| {
+            if lut {
+                s.color_grading_lut
+            } else {
+                s.bloom_dirt_mask
+            }
+        })?;
+        cached
+            .filter(|(digest, _, _)| *digest == wanted)
+            .map(|(digest, tex, srgb)| (*digest, tex, *srgb))
     }
 
     /// Expose the immutable LUT exposure pair to the sky capture and observer passes.
@@ -866,6 +887,8 @@ impl FEyeAdaptationPass {
             .iter()
             .flatten()
             .chain(&params.thresholds)
+            .chain(&params.white_balance)
+            .chain(&params.grading_lut)
             .all(|x| x.is_finite())
         {
             return Err("Non-finite grading transform".into());
@@ -1133,6 +1156,22 @@ self.packed_display(),
                                 dump.end();
                             }
                             EExposurePass::Tonemap => {
+                                let tonemap_controls = [
+                                    settings.scene_color_tint[0],
+                                    settings.scene_color_tint[1],
+                                    settings.scene_color_tint[2],
+                                    settings.chromatic_aberration[2],
+                                    settings.chromatic_aberration[0],
+                                    settings.chromatic_aberration[1],
+                                    0.,
+                                    0.,
+                                ];
+                                let dirt_controls = [
+                                    settings.bloom_dirt_mask_tint[0].to_bits(),
+                                    settings.bloom_dirt_mask_tint[1].to_bits(),
+                                    settings.bloom_dirt_mask_tint[2].to_bits(),
+                                    u32::from(settings.bloom_dirt_mask.is_some()),
+                                ];
                                 list.SetPipelineState(&self.tonemap);
                                 list.SetComputeRootShaderResourceView(
                                     8,
@@ -1141,6 +1180,18 @@ self.packed_display(),
                                 list.SetComputeRootShaderResourceView(
                                     6,
                                     next.GetGPUVirtualAddress(),
+                                );
+                                list.SetComputeRoot32BitConstants(
+                                    12,
+                                    8,
+                                    tonemap_controls.as_ptr().cast(),
+                                    0,
+                                );
+                                list.SetComputeRoot32BitConstants(
+                                    9,
+                                    4,
+                                    dirt_controls.as_ptr().cast(),
+                                    0,
                                 );
 let inputs=[
                                     "SceneColor",

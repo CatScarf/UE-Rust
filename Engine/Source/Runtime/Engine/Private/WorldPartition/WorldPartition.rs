@@ -253,6 +253,21 @@ impl UWorldPartition {
         Ok(())
     }
 
+    /// Decode and cache imported LUT and bloom dirt mask textures across post-process volumes.
+    pub fn resolve_post_process_volumes(
+        &mut self,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let mut cache = BTreeMap::new();
+        for volume in &mut self.post_process_volumes {
+            volume
+                .overrides
+                .resolve_textures(&mut cache, resolve)
+                .map_err(|e| format!("Resolve volume {:x?}: {e}", volume.guid))?;
+        }
+        Ok(())
+    }
+
     /// Compose parent transforms iteratively and reject missing or cyclic references.
     pub fn resolve(actors: &[FWorldPartitionActorDesc]) -> Result<Vec<FTransform>, String> {
         let mut ids = BTreeMap::<Guid, usize>::new();

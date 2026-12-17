@@ -796,107 +796,8 @@ fn properties(path: &Path) -> crate::Outcome<()> {
         }
         let props = FPropertyTag::read(&bytes, &package, export)
             .map_err(|e| format!("{} tags failed: {e}", export.name))?;
-        for field in props {
-            let mut data = ue_core::archive::FArchive::new(field.data);
-            if matches!(
-                field.types.get(2).map(String::as_str),
-                Some("FunctionExpressionInput" | "FunctionExpressionOutput")
-            ) {
-                let rows = field
-                    .structures(
-                        &package.names,
-                        package.summary.property_version(),
-                        &field.types[2],
-                    )
-                    .map_err(|e| format!("{} inspection failed: {e}", field.name))?;
-                for (i, row) in rows.iter().enumerate() {
-                    for pin in row {
-                        let value = match pin.types.get(1).map(String::as_str) {
-                            Some("ExpressionInput") => describe_pin(&package, pin)
-                                .map_err(|e| format!("Function pin failed: {e}"))?,
-                            Some("Guid") => format!(
-                                "{:x?}",
-                                ue_core::archive::FArchive::new(pin.data)
-                                    .guid()
-                                    .map_err(|e| format!("Pin ID failed: {e}"))?
-                            ),
-                            _ => format!("{} bytes", pin.data.len()),
-                        };
-                        eprintln!("    {}[{i}].{} = {value}", field.name, pin.name);
-                    }
-                }
-            }
-            let value = match field.types[0].as_str() {
-                "StructProperty"
-                    if field.types.get(1).is_some_and(|v| v == "Guid")
-                        && field.data.len() == 16 =>
-                {
-                    format!(
-                        "{:x?}",
-                        data.guid().map_err(|e| format!("GUID failed: {e}"))?
-                    )
-                }
-                "NameProperty" | "ByteProperty" | "EnumProperty" if field.data.len() == 8 => {
-                    package
-                        .names
-                        .resolve(&mut data)
-                        .map_err(|e| format!("Property name failed: {e}"))?
-                }
-                "StructProperty"
-                    if field.types.get(1).is_some_and(|t| {
-                        t == "ExpressionInput" || t.ends_with("MaterialInput")
-                    }) =>
-                {
-                    describe_pin(&package, &field)
-                        .map_err(|e| format!("{} link failed: {e}", field.name))?
-                }
-                "FloatProperty" if field.data.len() == 4 => format!(
-                    "{}",
-                    f32::from_le_bytes(
-                        field
-                            .data
-                            .try_into()
-                            .map_err(|e| format!("Float bytes failed: {e}"))?
-                    )
-                ),
-                "BoolProperty" => format!("{}", field.flags & 16 != 0),
-                "ObjectProperty" if field.data.len() == 4 => {
-                    let i = data
-                        .i32("object reference")
-                        .map_err(|e| format!("Reference failed: {e}"))?;
-                    package
-                        .object(i)
-                        .map_err(|e| format!("Object lookup failed: {e}"))?
-                        .into()
-                }
-                "StructProperty"
-                    if field.data.len() == 24
-                        && matches!(
-                            field.types.get(1).map(String::as_str),
-                            Some("Vector" | "Rotator")
-                        ) =>
-                {
-                    format!(
-                        "{:.4?}",
-                        data.doubles::<3>()
-                            .map_err(|e| format!("Coordinate failed: {e}"))?
-                    )
-                }
-                "StrProperty" if !field.data.is_empty() => {
-                    data.string().map_err(|e| format!("String failed: {e}"))?
-                }
-                _ => String::new(),
-            };
-            eprintln!(
-                "  {}[{}] {} flags={:#x} bytes={} {}",
-                field.name,
-                field.index,
-                field.types.join("/"),
-                field.flags,
-                field.data.len(),
-                value
-            );
-        }
+        print_fields(&package, &props, 1)
+            .map_err(|e| format!("{} fields failed: {e}", export.name))?;
     }
     Ok(())
 }
@@ -918,4 +819,192 @@ fn describe_pin(
         .object(pin.expression)
         .map_err(|e| format!("Expression lookup failed: {e}"))?;
     Ok(format!("{node}:{} mask={:?}", pin.output, pin.mask))
+}
+
+/// Format a tagged field's decoded scalar, vector, color or reference payload.
+fn format_tag_value(
+    package: &core_uobject::package::FPackage,
+    field: &core_uobject::property::FPropertyTag<'_>,
+) -> Result<String, String> {
+    let mut data = ue_core::archive::FArchive::new(field.data);
+    Ok(match field.types[0].as_str() {
+        "StructProperty"
+            if field.types.get(1).is_some_and(|v| v == "Guid") && field.data.len() == 16 =>
+        {
+            format!(
+                "{:x?}",
+                data.guid().map_err(|e| format!("GUID failed: {e}"))?
+            )
+        }
+        "NameProperty" | "ByteProperty" | "EnumProperty" if field.data.len() == 8 => package
+            .names
+            .resolve(&mut data)
+            .map_err(|e| format!("Property name failed: {e}"))?,
+        "StructProperty"
+            if field
+                .types
+                .get(1)
+                .is_some_and(|t| t == "ExpressionInput" || t.ends_with("MaterialInput")) =>
+        {
+            describe_pin(package, field).map_err(|e| format!("{} link failed: {e}", field.name))?
+        }
+        "FloatProperty" if field.data.len() == 4 => format!(
+            "{}",
+            f32::from_le_bytes(
+                field
+                    .data
+                    .try_into()
+                    .map_err(|e| format!("Float bytes failed: {e}"))?
+            )
+        ),
+        "IntProperty" if field.data.len() == 4 => format!(
+            "{}",
+            i32::from_le_bytes(
+                field
+                    .data
+                    .try_into()
+                    .map_err(|e| format!("Int bytes failed: {e}"))?
+            )
+        ),
+        "BoolProperty" => format!("{}", field.flags & 16 != 0),
+        "ObjectProperty" if field.data.len() == 4 => {
+            let i = data
+                .i32("object reference")
+                .map_err(|e| format!("Reference failed: {e}"))?;
+            let obj = package
+                .object(i)
+                .map_err(|e| format!("Object lookup failed: {e}"))?;
+            match package.imported_package(i).ok().flatten() {
+                Some(pkg) => format!("{pkg}.{obj}"),
+                None => obj.into(),
+            }
+        }
+        "StructProperty"
+            if field.data.len() == 16
+                && matches!(
+                    field.types.get(1).map(String::as_str),
+                    Some("LinearColor" | "Vector4")
+                ) =>
+        {
+            let vals: [f32; 4] = std::array::from_fn(|k| {
+                f32::from_le_bytes(field.data[4 * k..4 * k + 4].try_into().unwrap_or([0; 4]))
+            });
+            format!("{vals:.4?}")
+        }
+        "StructProperty"
+            if field.data.len() == 32 && field.types.get(1).is_some_and(|v| v == "Vector4") =>
+        {
+            let vals: [f64; 4] = std::array::from_fn(|k| {
+                f64::from_le_bytes(field.data[8 * k..8 * k + 8].try_into().unwrap_or([0; 8]))
+            });
+            format!("{vals:.4?}")
+        }
+        "StructProperty"
+            if field.data.len() == 24
+                && matches!(
+                    field.types.get(1).map(String::as_str),
+                    Some("Vector" | "Rotator")
+                ) =>
+        {
+            format!(
+                "{:.4?}",
+                data.doubles::<3>()
+                    .map_err(|e| format!("Coordinate failed: {e}"))?
+            )
+        }
+        "StrProperty" if !field.data.is_empty() => {
+            data.string().map_err(|e| format!("String failed: {e}"))?
+        }
+        _ => String::new(),
+    })
+}
+
+/// Print expression pins inside function node arrays.
+fn print_function_rows(
+    package: &core_uobject::package::FPackage,
+    field: &core_uobject::property::FPropertyTag<'_>,
+) -> Result<(), String> {
+    let rows = field
+        .structures(
+            &package.names,
+            package.summary.property_version(),
+            &field.types[2],
+        )
+        .map_err(|e| format!("{} inspection failed: {e}", field.name))?;
+    for (i, row) in rows.iter().enumerate() {
+        for pin in row {
+            let value = match pin.types.get(1).map(String::as_str) {
+                Some("ExpressionInput") => {
+                    describe_pin(package, pin).map_err(|e| format!("Function pin failed: {e}"))?
+                }
+                Some("Guid") => format!(
+                    "{:x?}",
+                    ue_core::archive::FArchive::new(pin.data)
+                        .guid()
+                        .map_err(|e| format!("Pin ID failed: {e}"))?
+                ),
+                _ => format!("{} bytes", pin.data.len()),
+            };
+            eprintln!("    {}[{i}].{} = {value}", field.name, pin.name);
+        }
+    }
+    Ok(())
+}
+
+/// Print property tags recursively for structured volumes and expression lists.
+fn print_fields(
+    package: &core_uobject::package::FPackage,
+    props: &[core_uobject::property::FPropertyTag<'_>],
+    depth: usize,
+) -> Result<(), String> {
+    let pad = "  ".repeat(depth);
+    for field in props {
+        if matches!(
+            field.types.get(2).map(String::as_str),
+            Some("FunctionExpressionInput" | "FunctionExpressionOutput")
+        ) {
+            print_function_rows(package, field)?;
+        }
+        let value = format_tag_value(package, field)?;
+        eprintln!(
+            "{pad}{}[{}] {} flags={:#x} bytes={} {}",
+            field.name,
+            field.index,
+            field.types.join("/"),
+            field.flags,
+            field.data.len(),
+            value
+        );
+        if depth < 4
+            && field.types.first().is_some_and(|t| t == "StructProperty")
+            && matches!(
+                field.types.get(1).map(String::as_str),
+                Some("PostProcessSettings" | "WeightedBlendables")
+            )
+            && !field.data.is_empty()
+            && let Ok(nested) = core_uobject::property::FPropertyTag::fields(
+                &mut ue_core::archive::FArchive::new(field.data),
+                &package.names,
+                package.summary.property_version(),
+            )
+        {
+            print_fields(package, &nested, depth + 1)?;
+        }
+        if depth < 4
+            && field.types.first().is_some_and(|t| t == "ArrayProperty")
+            && field.types.get(1).is_some_and(|t| t == "StructProperty")
+            && field.types.get(2).is_some_and(|t| t == "WeightedBlendable")
+            && let Ok(rows) = field.structures(
+                &package.names,
+                package.summary.property_version(),
+                "WeightedBlendable",
+            )
+        {
+            for (i, row) in rows.iter().enumerate() {
+                eprintln!("{pad}  [{i}]");
+                print_fields(package, row, depth + 2)?;
+            }
+        }
+    }
+    Ok(())
 }

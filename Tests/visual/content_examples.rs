@@ -543,8 +543,14 @@ pub fn run(project: &Path) -> Result<(), String> {
     if masked == 0 || additive == 0 || emissive == 0 || ready != scene.triangles() {
         return Err("Incomplete welcome material bindings or optical outputs".into());
     }
-    render(&mut game, settings, pose, &scripts, &folder.join("Content"))
-        .map_err(|e| format!("Draw welcome: {e}"))?;
+    render(
+        &mut game,
+        settings.clone(),
+        pose,
+        &scripts,
+        &folder.join("Content"),
+    )
+    .map_err(|e| format!("Draw welcome: {e}"))?;
     drop(game);
     let config = ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
         .map_err(|e| format!("Map config: {e}"))?;
@@ -603,7 +609,8 @@ pub fn run(project: &Path) -> Result<(), String> {
             std::fs::read(&asset.path).map_err(|e| format!("Read camera for {path}: {e}"))?;
         level.editor_views = ue_engine::FLevelViewportInfo::read(&bytes)
             .map_err(|e| format!("Map cameras {path}: {e}"))?;
-        render_map(&level, path, settings).map_err(|e| format!("Map rendering {path}: {e}"))?;
+        render_map(&level, path, settings.clone())
+            .map_err(|e| format!("Map rendering {path}: {e}"))?;
     }
     if !failures.is_empty() {
         return Err(format!(
@@ -712,7 +719,7 @@ fn render_map(
     view.editor = path == WELCOME;
     view.show_cameras = view.editor;
     view.grid = false;
-    view.post_process = world.post_process_settings(view.origin, settings);
+    view.post_process = world.post_process_settings(view.origin, settings.clone());
     let shaders = render_core::shader::FShaderMap::load(&ubt::root())
         .map_err(|e| format!("Scene shaders: {e}"))?;
     let extent = (320, 180);
@@ -862,6 +869,139 @@ fn render_map(
             ));
         }
     }
+    if path == "/Game/Maps/Level/Level_PostProcessing" {
+        post_processing_stands(world, &mut renderer, pose, &settings, &slate)?;
+    }
+    Ok(())
+}
+
+/// Measure mean sRGB8 channel delta between two equal-sized RGBA captures.
+fn mean_delta(a: &[u8], b: &[u8]) -> f64 {
+    let diff: u64 = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .map(|(x, y)| {
+            x[..3]
+                .iter()
+                .zip(&y[..3])
+                .map(|(&u, &v)| u.abs_diff(v) as u64)
+                .sum::<u64>()
+        })
+        .sum();
+    diff as f64 / (a.len() as f64 * 0.75)
+}
+
+/// Verify white balance, 2D LUT grading, chromatic aberration, and bloom dirt stands on GPU.
+fn post_processing_stands(
+    world: &UWorld,
+    renderer: &mut renderer::FSceneRenderer,
+    pose: ue_engine::FLevelViewportInfo,
+    base_settings: &ue_engine::FPostProcessSettings,
+    slate: &[u8],
+) -> Result<(), String> {
+    use ue_engine::post_process_volume::EPostProcessTextureOverride;
+    let volumes = &world
+        .partition
+        .as_ref()
+        .ok_or("Missing partition")?
+        .post_process_volumes;
+    for (label, find) in [
+        ("white_balance", 0u8),
+        ("lut_night", 1),
+        ("chromatic_aberration", 2),
+        ("bloom_dirt_mask", 3),
+    ] {
+        let vol = volumes
+            .iter()
+            .find(|v| match find {
+                0 => {
+                    v.bounds.is_some()
+                        && v.overrides.white_temp.is_some()
+                        && v.overrides.scene_color_tint.is_some()
+                }
+                1 => {
+                    v.bounds.is_some()
+                        && matches!(
+                            v.overrides.color_grading_lut,
+                            Some(EPostProcessTextureOverride::Loaded(_))
+                        )
+                }
+                2 => {
+                    v.bounds.is_some() && v.overrides.scene_fringe_intensity.is_some_and(|s| s > 1.)
+                }
+                _ => {
+                    v.bounds.is_some()
+                        && v.overrides
+                            .bloom_dirt_mask_intensity
+                            .is_some_and(|s| s > 10.)
+                        && matches!(
+                            v.overrides.bloom_dirt_mask,
+                            Some(EPostProcessTextureOverride::Loaded(_))
+                        )
+                }
+            })
+            .ok_or_else(|| format!("Missing {label} stand volume"))?;
+        let mut cam = pose;
+        cam.cam_position = vol
+            .bounds
+            .as_ref()
+            .ok_or("Missing bounds")?
+            .center
+            .map(|c| c as f32);
+        let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+        view.perspective(cam, 1.);
+        view.grid = false;
+        view.editor = false;
+        let active_pp = world.post_process_settings(view.origin, base_settings.clone());
+        if find == 2 && active_pp.color_grading_lut.is_some() {
+            return Err("PostProcessVolume3 leaked LUT from neighboring stand".into());
+        }
+        let mut off_pp = active_pp.clone();
+        match find {
+            0 => {
+                off_pp.white_temp = 6500.;
+                off_pp.scene_color_tint = [1.; 3];
+            }
+            1 => off_pp.color_grading_lut = None,
+            2 => off_pp.scene_fringe_intensity = 0.,
+            _ => off_pp.bloom_dirt_mask = None,
+        }
+        view.post_process = off_pp;
+        let mut stats = renderer::FRenderTimings::default();
+        let a = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                world,
+                (320, 180),
+                slate,
+                true,
+                &mut stats,
+            )?
+            .ok_or("Missing baseline stand frame")?;
+        view.post_process = active_pp;
+        let b = renderer
+            .render_timed(
+                std::slice::from_ref(&view),
+                world,
+                (320, 180),
+                slate,
+                true,
+                &mut stats,
+            )?
+            .ok_or("Missing active stand frame")?;
+        let mae = mean_delta(&a, &b);
+        eprintln!(
+            "PP stand {label} origin={:?} mae_srgb8={mae:.3}",
+            view.origin
+        );
+        if mae < 0.05 {
+            return Err(format!(
+                "Stand {label} produced near-zero GPU change ({mae:.4})"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -940,7 +1080,7 @@ fn render(
         view.perspective(camera, 1.);
         view.grid = false;
         view.editor = false;
-        view.post_process = world.post_process_settings(view.origin, settings);
+        view.post_process = world.post_process_settings(view.origin, settings.clone());
         let mut stats = renderer::FRenderTimings::default();
         let pixels = renderer
             .render_timed(
@@ -1017,7 +1157,7 @@ fn render(
         }
         previous = Some(pixels);
     }
-    blueprint::render(scripts, world, &mut renderer, pose, settings)
+    blueprint::render(scripts, world, &mut renderer, pose, settings.clone())
         .map_err(|e| format!("Welcome hardware interaction: {e}"))?;
     timeline::run(content, world, &mut renderer, settings)
         .map_err(|e| format!("Welcome Timeline: {e}"))?;

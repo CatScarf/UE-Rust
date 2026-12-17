@@ -355,7 +355,16 @@ impl FLumenReflectionSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Immutable RGBA8 post-process texture source keyed by content hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FPostProcessTexture2D {
+    pub digest: u64,
+    pub extent: [u32; 2],
+    pub srgb: bool,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+#[derive(Clone, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
     pub lumen_reflections: FLumenReflectionSettings,
@@ -380,6 +389,14 @@ pub struct FPostProcessSettings {
     pub screen_space_reflection_intensity: f32,
     pub screen_space_reflection_max_roughness: f32,
     pub screen_space_reflection_quality: f32,
+    pub is_temperature_white_balance: bool,
+    pub white_temp: f32,
+    pub white_tint: f32,
+    pub scene_color_tint: [f32; 3],
+    pub color_grading_intensity: f32,
+    pub color_grading_lut: Option<FPostProcessTexture2D>,
+    pub scene_fringe_intensity: f32,
+    pub chromatic_aberration_start_offset: f32,
     pub expand_gamut: f32,
     pub blue_correction: f32,
     pub tone_curve_amount: f32,
@@ -393,6 +410,9 @@ pub struct FPostProcessSettings {
     pub bloom_size_scale: f32,
     pub bloom_sizes: [f32; 6],
     pub bloom_tints: [[f32; 3]; 6],
+    pub bloom_dirt_mask: Option<FPostProcessTexture2D>,
+    pub bloom_dirt_mask_intensity: f32,
+    pub bloom_dirt_mask_tint: [f32; 3],
     pub vignette_intensity: f32,
     pub film_slope: f32,
     pub film_toe: f32,
@@ -444,6 +464,14 @@ impl Default for FPostProcessSettings {
             screen_space_reflection_intensity: 100.,
             screen_space_reflection_max_roughness: 0.6,
             screen_space_reflection_quality: 50.,
+            is_temperature_white_balance: true,
+            white_temp: 6500.,
+            white_tint: 0.,
+            scene_color_tint: [1.; 3],
+            color_grading_intensity: 1.,
+            color_grading_lut: None,
+            scene_fringe_intensity: 0.,
+            chromatic_aberration_start_offset: 0.,
             expand_gamut: 1.,
             blue_correction: 0.6,
             tone_curve_amount: 1.,
@@ -457,6 +485,9 @@ impl Default for FPostProcessSettings {
             bloom_size_scale: 4.,
             bloom_sizes: [0.3, 1., 2., 10., 30., 64.],
             bloom_tints: [0.3465, 0.138, 0.1176, 0.066, 0.066, 0.061].map(|x| [x; 3]),
+            bloom_dirt_mask: None,
+            bloom_dirt_mask_intensity: 0.,
+            bloom_dirt_mask_tint: [0.5; 3],
             vignette_intensity: 0.4,
             film_slope: 0.88,
             film_toe: 0.55,

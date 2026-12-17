@@ -1,4 +1,5 @@
 Texture3D<float4> ColorGradingLUT : register(t45);
+Texture2D<float4> ColorGradingLut2D : register(t56);
 RWTexture3D<unorm float4> GradingOutput : register(u21);
 
 #if UE_EXTERNAL_GAMMA
@@ -13,6 +14,7 @@ RWTexture3D<unorm float4> GradingOutput : register(u21);
 #define LUTShaperParams PreviousUp.xyz
 #define LUTMax PreviousUp.w
 #define ColorGradingLUTSampler RadianceCacheSampler
+#define Texture2DSample(T,S,U) T.SampleLevel(S,U,0)
 #define Texture3DSample(T,S,U) T.SampleLevel(S,U,0)
 #define OUTPUT_DEVICE_SRGB 1
 #define BLENDCOUNT 1
@@ -41,6 +43,7 @@ float4 ReadCorrectionRow(uint row)
 #undef LUTShaperParams
 #undef LUTMax
 #undef ColorGradingLUTSampler
+#undef Texture2DSample
 #undef Texture3DSample
 #undef OUTPUT_DEVICE_SRGB
 #undef BLENDCOUNT
@@ -59,11 +62,24 @@ void CombineLUTsCS(uint3 id : SV_DispatchThreadID)
     float3 encoded=float3(id)/(side-1);
 #if UE_EXTERNAL_GAMMA
     float3 sceneLinear=LogToLin(encoded)-LogToLin(0);
+    float4 whiteBalance=ReadCorrectionRow(21);
+    float4 lutControls=ReadCorrectionRow(22);
+    float3 balancedColor=sceneLinear;
+    if(abs(whiteBalance.x-6500.0)>1e-8 || abs(whiteBalance.y)>1e-8)
+        balancedColor=WhiteBalance(sceneLinear,whiteBalance.x,whiteBalance.y,whiteBalance.z>0.5,sRGB_2_XYZ_MAT,XYZ_2_sRGB_MAT);
     float3x3 toAP1=mul(XYZ_2_AP1_MAT,mul(D65_2_D60_CAT,sRGB_2_XYZ_MAT));
-    float3 ap1=mul(toAP1,sceneLinear);
+    float3 ap1=mul(toAP1,balancedColor);
     if(any(ap1!=0))
         ap1=ExpandLutGamut(ap1,mul(XYZ_2_sRGB_MAT,mul(D60_2_D65_CAT,AP1_2_XYZ_MAT)));
-    float3 output=LinearToSrgb(ComputeFilmColorNoGamma(ColorCorrectAll(ap1)));
+    float3 filmColor=ComputeFilmColorNoGamma(ColorCorrectAll(ap1));
+    if(lutControls.x>0.5 && whiteBalance.w>0.0)
+    {
+        float3 gammaColor=LinearToSrgb(saturate(filmColor));
+        float3 uvw=gammaColor*(15.0/16.0)+(0.5/16.0);
+        float3 graded=UnwrappedTexture3DSample(ColorGradingLut2D,RadianceCacheSampler,uvw,16.0,1.0/16.0).rgb;
+        filmColor=sRGBToLinear(lerp(gammaColor,graded,saturate(whiteBalance.w)));
+    }
+    float3 output=LinearToSrgb(filmColor);
 #else
     uint header=6+(Scene[4].w>=2?4:0)+(Scene[4].y>1.5?3:0);
     uint table=header+1+(uint)Scene[header].z+(uint)Scene[header].w;

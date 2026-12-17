@@ -37,7 +37,7 @@ pub fn run(
         .map_err(|e| format!("Read animated map: {e}"))?;
     let bindings = FLevelScriptBindings::for_interaction(content, &bytes, partition)
         .map_err(|e| format!("Bind animation actors: {e}"))?;
-    super::slider::run(&bindings, &initial, world, renderer, settings)
+    super::slider::run(&bindings, &initial, world, renderer, settings.clone())
         .map_err(|e| format!("Slider test: {e}"))?;
     super::pressure::run(&bindings, &initial).map_err(|e| format!("Pressure test: {e}"))?;
     let mut runtime = bindings
@@ -126,7 +126,7 @@ pub fn run(
             }
         }
         if step <= 3 {
-            let frame = draw(renderer, world, parent.translation, settings, step)
+            let frame = draw(renderer, world, parent.translation, settings.clone(), step)
                 .map_err(|e| format!("Particle frame {step}: {e}"))?;
             if last_image.as_ref() == Some(&frame) {
                 return Err(format!("Unchanged animation frame {step}"));

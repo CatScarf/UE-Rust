@@ -82,6 +82,33 @@ pub fn parameters(
             settings.bloom_sizes[i].max(0.) * settings.bloom_size_scale.max(0.),
         ]
     });
+    let has_lut = settings.color_grading_lut.is_some();
+    let lut_intensity = if has_lut {
+        settings.color_grading_intensity.clamp(0., 1.)
+    } else {
+        0.
+    };
+    let chromatic_aberration = if settings.chromatic_aberration_start_offset < 1. - 1e-4 {
+        let start = settings.chromatic_aberration_start_offset.max(0.);
+        let offset = settings.scene_fringe_intensity.max(0.) * 0.01;
+        let multiplier = 1. / (1. - start);
+        let scale_r = 0.007 * (611.3 - 464.3) * offset * multiplier;
+        let scale_g = 0.007 * (549.1 - 464.3) * offset * multiplier;
+        [scale_r, scale_g, start]
+    } else {
+        [0.; 3]
+    };
+    let has_dirt = settings.bloom_dirt_mask.is_some()
+        && settings.bloom_dirt_mask_intensity > 0.
+        && settings.bloom_intensity > 0.
+        && stages > 0;
+    let bloom_dirt_mask_tint = if has_dirt {
+        settings
+            .bloom_dirt_mask_tint
+            .map(|c| (c * settings.bloom_dirt_mask_intensity / settings.bloom_intensity).max(0.))
+    } else {
+        [0.; 3]
+    };
     Some(FRHIEyeAdaptationParameters {
         editor_primitive_samples: quality.editor_primitive_samples,
         fxaa: crate::post_process_aa::get_fxaa_quality(&quality, view.realtime_update),
@@ -96,7 +123,22 @@ pub fn parameters(
                 settings.color_correction_highlights_max,
                 0.,
             ],
+            white_balance: [
+                settings.white_temp.max(1000.),
+                settings.white_tint,
+                f32::from(settings.is_temperature_white_balance),
+                lut_intensity,
+            ],
+            grading_lut: [f32::from(has_lut), 0., 0., 0.],
         },
+        color_grading_lut: settings.color_grading_lut.as_ref().map(|t| t.digest),
+        scene_color_tint: settings.scene_color_tint,
+        chromatic_aberration,
+        bloom_dirt_mask: has_dirt
+            .then_some(settings.bloom_dirt_mask.as_ref())
+            .flatten()
+            .map(|t| t.digest),
+        bloom_dirt_mask_tint,
         compensation_settings: settings.auto_exposure_bias.exp2(),
         compensation_curve: settings.auto_exposure_bias_curve.map(|curve| {
             rhi::FRHIExposureCompensationCurve {

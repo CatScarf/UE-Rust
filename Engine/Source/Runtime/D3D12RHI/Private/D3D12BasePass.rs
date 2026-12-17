@@ -1229,6 +1229,11 @@ impl FBasePass {
             rhi.ggx_ltc_amp.as_ref(),
             rhi.ies_atlas.as_ref().map(|(d, t, s)| (*d, t, *s)),
         );
+        textures.prepare_post_process_textures(
+            &rhi.device,
+            rhi.eye.active_texture(rhi.color_grading_lut.as_ref(), true),
+            rhi.eye.active_texture(rhi.bloom_dirt_mask.as_ref(), false),
+        );
         let sections = self
             .prepare_sections(rhi, pass, &textures, scene_color)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;

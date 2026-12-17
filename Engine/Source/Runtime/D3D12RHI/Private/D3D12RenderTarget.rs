@@ -2732,10 +2732,14 @@ impl FCardShadowParameters {
                 settings.direct_shadow_bias
             ));
         }
+        let card_settings = rhi::FRHILumenRayTracingSettings {
+            mode: rhi::ERHIAvoidSelfIntersectionsMode::Disabled,
+            ..settings
+        };
         Ok(Self {
             mesh_section_visibility_test: u32::from(settings.mesh_section_visibility_test),
-            max_iterations: settings
-                .traversal_word(true)
+            max_iterations: card_settings
+                .traversal_word(false)
                 .map_err(|e| format!("Encode card shadow traversal: {e}"))?,
             shadow_ray_bias: shadow_ray_bias.max(0.),
             force_two_sided: u32::from(settings.force_two_sided_shadows),
@@ -2748,7 +2752,6 @@ impl FCardShadowParameters {
 
 pub(super) struct FCardLightingParameters<'a> {
     pub traversal: rhi::FRHILumenRayTracingSettings,
-    pub exposure_history: bool,
     pub constants: [u32; 8],
     pub count: u32,
     pub lights: [u32; 2],
@@ -3101,7 +3104,6 @@ impl FCardDirectLightingDispatch {
             lights,
             slots,
             traversal,
-            exposure_history,
         } = parameters;
         if lights[1] > Self::MAX_LIGHTS
             || slots
@@ -3147,25 +3149,6 @@ impl FCardDirectLightingDispatch {
                         );
                     }
                 } else {
-                    #[allow(unsafe_code)]
-                    // SAFETY: Bind AHS skip distances on history/meter words during tracing and restore before shading.
-                    unsafe {
-                        if stage == ECardLightingStage::HardwareRayTracing {
-                            list.SetComputeRoot32BitConstant(
-                                14,
-                                traversal.skip_distances[1].to_bits(),
-                                9,
-                            );
-                            list.SetComputeRoot32BitConstant(
-                                14,
-                                traversal.skip_distances[0].to_bits(),
-                                10,
-                            );
-                        } else if stage == ECardLightingStage::BatchDirectLighting {
-                            list.SetComputeRoot32BitConstant(14, u32::from(exposure_history), 9);
-                            list.SetComputeRoot32BitConstant(14, 0, 10);
-                        }
-                    }
                     self.execute(list, stage, size, lights[1] + Self::BATCHABLE);
                 }
                 dump.end();
@@ -3178,8 +3161,6 @@ impl FCardDirectLightingDispatch {
         // SAFETY: The next deferred stage inherits the original inactive pass selector.
         unsafe {
             list.SetComputeRoot32BitConstant(14, 0, 11);
-            list.SetComputeRoot32BitConstant(14, 0, 10);
-            list.SetComputeRoot32BitConstant(14, u32::from(exposure_history), 9);
             list.SetComputeRoot32BitConstant(14, 0, 8);
         }
         Ok(())

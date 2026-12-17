@@ -22,12 +22,14 @@ Directly open the unmodified official Unreal Engine 6 `Content Examples` project
   - **Lumen Global Illumination & Reflections**: Mesh Cards & Surface Cache capture, Screen Probe Gather (`ScreenSpaceBentNormal` `0.00029`), Sparse Radiance Cache (`0.01078`), DXR 1.1 hardware ray tracing, and GGX Reflections (`ReflectionResolve` `0.00851`).
   - **Post-Processing & Presentation**: Parallel GPU histogram EyeAdaptation (`0.09834`, ratio `0.994`), 6-level Gaussian Bloom (`BloomY` `0.00008`), UE 6 ACES RRT + filmic color grading LUTs (`Tonemap` linear `0.00914`), FXAA, multisampled editor overlays, spatial upscaling, and full-frame `SlateOutputTexture` linear `0.00581` (`RMSE 0.02343`).
 
-### Milestone 1.3 — Primary Viewpoint (`ExampleProjectWelcome`) Strict Pixel-for-Pixel Alignment (In Progress)
-- Eliminate all remaining human-visible color-tone, indirect-lighting, reflection, anti-aliasing, and editor-primitive gaps on the primary viewpoint with zero hand-coded pixel compensations:
-  - **Lumen Surface Cache & Indirect Color Fidelity**: Eliminate the equal-RGB white offset in `RadianceCacheSource` / `ReflectionWorld` / `Lumen.Radiosity.TraceRadianceAtlas` that shifts the cool-blue hall warm/red (`R +25.6% / G +11.5% / B +4.8%` at `SceneColor`).
-  - **Composite & Reflection Denoiser Energy Conservation**: Align `DiffuseIndirectComposite` temporal consumption (`TemporalDiffuseIndirect` vs `SceneColorBeforeFog`) and `ReflectionTemporal`/`ReflectionSpatial` energy conservation (`1.65x` overshoot on glossy floors and brushed metal frames).
-  - **Anti-Aliasing, 3D Text & Editor Primitives**: Align 3D text/logo sharpness and anti-aliasing (TSR/mip-bias), plus `D3D12EditorPrimitives` shading (camera actor, arrow, and `PlayerStart` icons).
-- **Exit Criteria**: **3D Viewport `sRGB8 MAE ≤ 1.5` and `RMSE ≤ 4.0`** (from `3.35 / 8.48`), with per-channel `SceneColor` / `Tonemap` `R/G/B` mean ratios within `±3%` of official UE 6.
+### Milestone 1.3 — Primary Viewpoint (`ExampleProjectWelcome`) Strict Pixel-for-Pixel Alignment (Completed)
+- Eliminated all remaining human-visible color-tone, indirect-lighting, reflection, anti-aliasing, and editor-primitive gaps on the primary viewpoint against multi-frame converged official UE 6 references with zero hand-coded pixel compensations:
+  - **Lumen Surface Cache, HWRT & Card Fidelity**: Aligned inline Lumen AHS traversal, card shadow any-hit filtering, Nanite fallback mesh usage for Lumen card capture and hardware ray tracing, disabled card-shadow self-intersection flags, and reflection feedback bias.
+  - **Screen Probe Rough Specular & Authoring Overlays**: Applied short-range bent-normal spherical-gaussian directional visibility to rough specular gather (`LumenScreenProbeGather.usf` / `LumenScreenProbeGatherTemporal.usf`) and resolved MSAA editor depth for authoring overlay occlusion and subpixel sprite projection.
+- **Verified Converged Results (All Exit Criteria Passed)**:
+  - **3D Viewport `Tonemap`**: `sRGB8 MAE = 1.103` (`<= 1.50`), `sRGB8 RMSE = 3.126` (`<= 4.00`), per-channel `C/R = [1.004, 1.004, 1.008]` (`±3%`).
+  - **`SceneColor`**: `linear_MAE = 0.000696`, per-channel `C/R = [0.992, 0.992, 0.993]` (`±3%`).
+  - **Full-Frame `SlateOutputTexture` (1920×1080)**: `sRGB8 MAE = 0.771`, `sRGB8 RMSE = 3.317`.
 
 ### Milestone 1.4 — Static Geometry, Core Materials, Realtime Lighting & Post-Processing (In Progress · 11 maps)
 - **Shared Architectural Foundation (Completed / Active)**: Branded-lifetime (`'graph`) Render Dependency Graph (`RenderCore/Public/RenderGraphBuilder.rs`) with pass-scoped `Srv`/`Uav`/`Rtv` handles, `bumpalo` frame allocator, `#[derive(FShaderParameters)]` + `bytemuck::Pod` GPU buffers, and `slotmap`-backed `FUObjectArray`.

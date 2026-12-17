@@ -1637,6 +1637,27 @@ impl FSceneTextures {
         handle
     }
 
+    /// Match the raster viewport and scissor rectangle to the primary GBuffer extent.
+    fn bind_viewport(&self, list: &ID3D12GraphicsCommandList) {
+        let [w, h] = self.color.sizes;
+        #[allow(unsafe_code)]
+        // SAFETY: Both descriptors cover the primary GBuffer dimensions retained for the frame.
+        unsafe {
+            list.RSSetViewports(&[D3D12_VIEWPORT {
+                Width: w as f32,
+                Height: h as f32,
+                MaxDepth: 1.,
+                ..Default::default()
+            }]);
+            list.RSSetScissorRects(&[RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            }]);
+        }
+    }
+
     /// Use reversed-Z for the normal pass and retain its depth for the property passes.
     pub(super) fn bind(&self, list: &ID3D12GraphicsCommandList, index: usize) {
         let rtv = self.target(index);
@@ -1738,7 +1759,7 @@ impl FSceneTextures {
 
     /// Bind and clear CustomDepth/CustomStencil DSV before rendering marked primitives.
     pub(super) fn bind_custom_depth(&self, list: &ID3D12GraphicsCommandList) {
-        self.bind(list, 1);
+        self.bind_viewport(list);
         #[allow(unsafe_code)]
         // SAFETY: The D24S8 custom depth view belongs to this scene heap and remains live.
         unsafe {
@@ -1766,7 +1787,7 @@ impl FSceneTextures {
     /// Preserve opaque depth and accumulate radiance with remaining light transmission in alpha.
     pub(super) fn bind_translucency(&self, list: &ID3D12GraphicsCommandList) {
         let target = self.target(Self::TRANSLUCENCY);
-        self.bind(list, 1);
+        self.bind_viewport(list);
         FD3D12DynamicRHI::transition(
             list,
             &self.depth,

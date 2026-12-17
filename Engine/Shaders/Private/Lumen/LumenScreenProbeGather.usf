@@ -319,9 +319,21 @@ float RoughDiffuseFraction(float roughness,uint shadingModel)
 }
 #endif
 
+// Evaluate spherical gaussian directional occlusion for a rough specular sample direction.
+float RoughSpecularDirectionVisibility(float3 normal,float3 direction,float4 bent)
+{
+    float ao=saturate(bent.w);
+    if(ao>=0.9999)return 1;
+    float3 unitBent=dot(bent.xyz,bent.xyz)>1e-8?normalize(bent.xyz):normal;
+    float visibleSharpness=(0.75+1.25*sqrt(saturate(1-ao)))/max(ao,1e-4);
+    float visibleExponent=visibleSharpness*(dot(unitBent,direction)-1);
+    float hemisphereExponent=0.81*(dot(normal,direction)-1);
+    return saturate(exp(visibleExponent-hemisphereExponent));
+}
+
 // Integrate visible GGX rays in the compressed luminance domain to limit bright outliers.
 float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
-    float3 normal,float3 view,float roughness,uint2 pixel,uint shadingModel)
+    float3 normal,float3 view,float roughness,uint2 pixel,uint shadingModel,float4 bent)
 {
 #if UE_EXTERNAL_BRDF && defined(DEFERRED_SCREEN_PROBES)
     float fade=RoughDiffuseFraction(roughness,shadingModel);
@@ -346,7 +358,7 @@ float3 IntegrateRoughSpecular(uint4 probeBase,float4 weights,float3 diffuse,
         {
             if(weights[corner]>0)radiance+=weights[corner]*SampleFilteredDirection(probeBase[corner],tap);
         }
-        radiance*=preExposure;
+        radiance*=preExposure*RoughSpecularDirectionVisibility(normal,incoming,bent);
         total+=radiance/(1+dot(radiance,luma));
     }
     float3 resolved=total/(max(4-dot(total,luma),1e-6)*preExposure);
@@ -747,7 +759,7 @@ float4 GatherIndirect(float2 pixel,float3 p,float3 n,float depth,float roughness
     float3 diffuse=InterpolateProbeSH(size,ids,weights,n);
     uint width=ProbeDirectionWidth();
     uint4 base=ProbeRadianceBase(size,0,width)+ids*width*width;
-    roughSpecular=IntegrateRoughSpecular(base,weights,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary),1u);
+    roughSpecular=IntegrateRoughSpecular(base,weights,diffuse,n,normalize(Scene[0].xyz-p),roughness,uint2(primary),1u,float4(n,1));
     return float4(diffuse,1);
 #else
     float2 grid=((pixel-ViewMin)*PrimaryExtent/ViewExtent)/ProbeSpacing-0.5;

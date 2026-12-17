@@ -31,9 +31,9 @@ cargo ubt launch editor
 | | `ShaderCompilerCommon` + `ShaderFormatD3D` + `Shaders` | 2.3% | Material HLSL translator, DXC & BLAKE3 shader cache |
 | | `RenderCore` | 5.2% | Branded `'graph` RDG, `DumpGPU`, `HZB` & `FGlobalShader` |
 | | `VulkanRHI` | 0.0% | Not started |
-| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 12.1% | Sub-0.001 GBuffer, RDG lighting, Bloom, exposure & shadows |
+| Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 13.6% | GBuffer, RDG lighting, `RectLight`/IES, Decals & `CustomDepth` |
 | | Static/Skeletal Render Geometry & Textures | 5.1% | `StaticMesh`, `Landscape`, `ProceduralMesh` & LODs |
-| | Material Graph & Material Compilation | 5.7% | `MID` overrides, layered materials, WPO & HLSL |
+| | Material Graph & Material Compilation | 6.6% | `MID` overrides, view-WPO, `Custom` HLSL, Decals & layers |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
 | | **Nanite** | 3.5% | `MeshSimplifier`, `ClusterDAG`, `GraphPartitioner` & encoding |
 | | **Lumen** | 26.0% | Surface Cache, RDG radiosity, HWRT, GDF & settled reflections |
@@ -51,4 +51,4 @@ cargo ubt launch editor
 | | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
 | | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~15.10%** | **424.8k engine LOC (492.8k total)**; M1.1–1.3 done, M1.4 active |
+| **Total** | **UE-Rust Overall** | **~15.32%** | **431.2k engine LOC (500.1k total)**; M1.1–1.3 done, M1.4 active |

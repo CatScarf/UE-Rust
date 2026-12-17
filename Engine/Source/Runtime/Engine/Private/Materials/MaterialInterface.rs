@@ -1,6 +1,115 @@
-use super::{FMaterialCompiler, FMaterialProgram, Pin, Scope, Tag, Value};
+use super::{FMaterialCompiler, FMaterialProgram, Pin};
+use super::{Scope, Tag, Value};
 use core_uobject::package::FPackage;
 use ue_core::archive::FArchive;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EMaterialDomain {
+    #[default]
+    Surface,
+    DeferredDecal,
+    LightFunction,
+    Volume,
+    PostProcess,
+    Ui,
+}
+
+impl EMaterialDomain {
+    /// Decode serialized MaterialDomain names and compact byte ordinals.
+    pub(super) fn from_tag(package: &FPackage, tag: Option<&Tag<'_>>) -> Result<Self, String> {
+        let Some(tag) = tag else {
+            return Ok(Self::Surface);
+        };
+        if let [byte] = tag.data {
+            return Ok(match byte {
+                1 => Self::DeferredDecal,
+                2 => Self::LightFunction,
+                3 => Self::Volume,
+                4 => Self::PostProcess,
+                5 => Self::Ui,
+                _ => Self::Surface,
+            });
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Resolve MaterialDomain: {e}"))?;
+        Ok(match name.rsplit("::").next() {
+            Some("MD_DeferredDecal") => Self::DeferredDecal,
+            Some("MD_LightFunction") => Self::LightFunction,
+            Some("MD_Volume") => Self::Volume,
+            Some("MD_PostProcess") => Self::PostProcess,
+            Some("MD_UI") => Self::Ui,
+            _ => Self::Surface,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EDecalBlendMode {
+    #[default]
+    Translucent,
+    Stain,
+    Normal,
+    Emissive,
+    DBufferColorNormalRoughness,
+    DBufferColor,
+    DBufferColorNormal,
+    DBufferColorRoughness,
+    DBufferNormal,
+    DBufferNormalRoughness,
+    DBufferRoughness,
+    VolumetricDistanceFunction,
+    AlphaComposite,
+    AmbientOcclusion,
+}
+
+impl EDecalBlendMode {
+    /// Decode serialized DecalBlendMode names and byte ordinals for deferred decals.
+    pub(super) fn from_tag(package: &FPackage, tag: Option<&Tag<'_>>) -> Result<Self, String> {
+        let Some(tag) = tag else {
+            return Ok(Self::Translucent);
+        };
+        if let [byte] = tag.data {
+            return Ok(match byte {
+                1 => Self::Stain,
+                2 => Self::Normal,
+                3 => Self::Emissive,
+                4 => Self::DBufferColorNormalRoughness,
+                5 => Self::DBufferColor,
+                6 => Self::DBufferColorNormal,
+                7 => Self::DBufferColorRoughness,
+                8 => Self::DBufferNormal,
+                9 => Self::DBufferNormalRoughness,
+                10 => Self::DBufferRoughness,
+                11 => Self::VolumetricDistanceFunction,
+                12 => Self::AlphaComposite,
+                13 => Self::AmbientOcclusion,
+                _ => Self::Translucent,
+            });
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Resolve DecalBlendMode: {e}"))?;
+        Ok(match name.rsplit("::").next() {
+            Some("DBM_Stain") => Self::Stain,
+            Some("DBM_Normal") => Self::Normal,
+            Some("DBM_Emissive") => Self::Emissive,
+            Some("DBM_DBuffer_ColorNormalRoughness") => Self::DBufferColorNormalRoughness,
+            Some("DBM_DBuffer_Color") => Self::DBufferColor,
+            Some("DBM_DBuffer_ColorNormal") => Self::DBufferColorNormal,
+            Some("DBM_DBuffer_ColorRoughness") => Self::DBufferColorRoughness,
+            Some("DBM_DBuffer_Normal") => Self::DBufferNormal,
+            Some("DBM_DBuffer_NormalRoughness") => Self::DBufferNormalRoughness,
+            Some("DBM_DBuffer_Roughness") => Self::DBufferRoughness,
+            Some("DBM_Volumetric_DistanceFunction") => Self::VolumetricDistanceFunction,
+            Some("DBM_AlphaComposite") => Self::AlphaComposite,
+            Some("DBM_AmbientOcclusion") => Self::AmbientOcclusion,
+            _ => Self::Translucent,
+        })
+    }
+}
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub enum EBlendMode {
@@ -105,6 +214,69 @@ impl EBlendMode {
 }
 
 impl FMaterialProgram {
+    /// Report the [Emissive, GBufferA, GBufferB, GBufferC] targets written by a decal blend mode.
+    pub fn decal_outputs(&self) -> [bool; 4] {
+        if self.decal_blend_mode == EDecalBlendMode::VolumetricDistanceFunction {
+            return [false; 4];
+        }
+        let emissive =
+            self.emissive_output.is_some() || self.decal_blend_mode == EDecalBlendMode::Emissive;
+        let normal = !matches!(
+            self.decal_blend_mode,
+            EDecalBlendMode::Stain
+                | EDecalBlendMode::Emissive
+                | EDecalBlendMode::AlphaComposite
+                | EDecalBlendMode::DBufferColor
+                | EDecalBlendMode::DBufferRoughness
+                | EDecalBlendMode::DBufferColorRoughness
+                | EDecalBlendMode::AmbientOcclusion
+        );
+        let roughness = !matches!(
+            self.decal_blend_mode,
+            EDecalBlendMode::Stain
+                | EDecalBlendMode::Emissive
+                | EDecalBlendMode::Normal
+                | EDecalBlendMode::DBufferColor
+                | EDecalBlendMode::DBufferNormal
+                | EDecalBlendMode::DBufferColorNormal
+                | EDecalBlendMode::AmbientOcclusion
+        );
+        let base_color = !matches!(
+            self.decal_blend_mode,
+            EDecalBlendMode::Normal
+                | EDecalBlendMode::DBufferNormal
+                | EDecalBlendMode::DBufferRoughness
+                | EDecalBlendMode::DBufferNormalRoughness
+                | EDecalBlendMode::Emissive
+                | EDecalBlendMode::AmbientOcclusion
+        );
+        [emissive, normal, roughness, base_color]
+    }
+
+    /// Normalize deferred decal blend state and disconnect channels excluded by DecalBlendMode.
+    pub(super) fn apply_decal_fixups(&mut self, default_color: super::Register) {
+        if self.domain != EMaterialDomain::DeferredDecal {
+            return;
+        }
+        self.blend = if self.decal_blend_mode == EDecalBlendMode::Stain {
+            EBlendMode::Modulate
+        } else {
+            EBlendMode::Translucent
+        };
+        let [_, normal, roughness, base_color] = self.decal_outputs();
+        if !base_color {
+            self.color = default_color;
+        }
+        if !normal {
+            self.normal_output = None;
+        }
+        if !roughness {
+            self.metallic_output = None;
+            self.specular_output = None;
+            self.roughness_output = None;
+        }
+    }
+
     /// Keep neutral opaque programs compact when no optional scalar output is live.
     pub(super) fn has_auxiliary_inputs(&self) -> bool {
         self.blend != EBlendMode::Opaque || self.ambient_occlusion.is_some()
@@ -117,8 +289,10 @@ impl FMaterialProgram {
 }
 
 impl FMaterialCompiler<'_> {
-    /// Resolve the shading model on the material owner independently of editor-only graph data.
-    pub(super) fn shading_model(scope: &Scope<'_>) -> Result<(Option<String>, bool), String> {
+    /// Resolve shading model, material domain, and decal blend mode on the material owner.
+    pub(super) fn material_settings(
+        scope: &Scope<'_>,
+    ) -> Result<(Option<String>, EMaterialDomain, EDecalBlendMode), String> {
         let asset = scope
             .package
             .exports
@@ -142,12 +316,17 @@ impl FMaterialCompiler<'_> {
         };
         let model = resolve(&["ShadingModel", "LightingModel"])
             .map_err(|e| format!("Resolve shading model: {e}"))?;
-        let domain =
-            resolve(&["MaterialDomain"]).map_err(|e| format!("Resolve material domain: {e}"))?;
-        Ok((
-            model,
-            domain.as_deref().and_then(|s| s.rsplit("::").next()) == Some("MD_Volume"),
-        ))
+        let domain = EMaterialDomain::from_tag(
+            scope.package,
+            tags.iter().rev().find(|t| t.name == "MaterialDomain"),
+        )
+        .map_err(|e| format!("Resolve material domain: {e}"))?;
+        let decal_blend = EDecalBlendMode::from_tag(
+            scope.package,
+            tags.iter().rev().find(|t| t.name == "DecalBlendMode"),
+        )
+        .map_err(|e| format!("Resolve decal blend mode: {e}"))?;
+        Ok((model, domain, decal_blend))
     }
 
     /// Bind the shared cloth amount or hair backlighting input in the material graph.
@@ -177,6 +356,7 @@ impl FMaterialCompiler<'_> {
     ) -> Result<bool, String> {
         let key = field.name.as_str();
         match (self.program.blend, key) {
+            (_, "Opacity") if self.program.domain == EMaterialDomain::DeferredDecal => {}
             (EBlendMode::Opaque, "Opacity") if self.program.subsurface_output.is_some() => {}
             (_, "AmbientOcclusion")
             | (EBlendMode::Masked { .. }, "OpacityMask")

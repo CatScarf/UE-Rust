@@ -286,6 +286,80 @@ impl FHLSLMaterialTranslator {
         format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n")
     }
 
+    /// Emit projected deferred decal MRT outputs for BeforeLighting blending.
+    fn decal_outputs(
+        code: &mut String,
+        program: &FMaterialProgram,
+        outputs: [(&str, Option<usize>, f32); 3],
+        decal_outputs: [bool; 4],
+    ) -> Result<(), String> {
+        let opacity = program
+            .opacity_output
+            .map_or_else(|| "1.0".to_owned(), |r| format!("saturate(r{r}.x)"));
+        code.push_str(&format!(
+            "float DecalOpacity=({opacity})*Parameters.DecalFading;\n"
+        ));
+        let emissive = program
+            .emissive_output
+            .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("max(r{r},0)"));
+        let alpha_composite = program.decal_blend_mode == super::EDecalBlendMode::AlphaComposite;
+        if decal_outputs[0] {
+            let scaled = if alpha_composite {
+                format!("({emissive})*DecalOpacity")
+            } else {
+                emissive
+            };
+            code.push_str(&format!("Out.MRT[0]=float4({scaled},DecalOpacity);\n"));
+        } else {
+            code.push_str("Out.MRT[0]=0;\n");
+        }
+        if decal_outputs[1] {
+            let normal = program.normal_output.map_or_else(
+                || "(-Parameters.DecalAxisX)".to_owned(),
+                |r| if program.world_space_normal {
+                    format!("r{r}")
+                } else {
+                    format!("normalize(-r{r}.z*Parameters.DecalAxisX+r{r}.y*Parameters.DecalAxisY+r{r}.x*Parameters.DecalAxisZ)")
+                },
+            );
+            code.push_str(&format!(
+                "Out.MRT[1]=float4(EncodeNormal(normalize({normal})),DecalOpacity);\n"
+            ));
+        } else {
+            code.push_str("Out.MRT[1]=0;\n");
+        }
+        if decal_outputs[2] {
+            for (field, index, value) in outputs {
+                if !value.is_finite() {
+                    return Err(format!("Invalid {field} value"));
+                }
+                let expr = index.map_or_else(|| format!("{value:?}"), |i| format!("r{i}.x"));
+                code.push_str(&format!("PixelMaterialInputs.{field}={expr};\n"));
+            }
+            code.push_str("float noise=InterleavedGradientNoise(In.SvPosition.xy,View.StateFrameIndexMod8);\n");
+            code.push_str("float specular=DitherXbits(GetMaterialSpecular(PixelMaterialInputs),noise,1.0/255.0);\n");
+            code.push_str("Out.MRT[2]=float4(GetMaterialMetallic(PixelMaterialInputs),specular,GetMaterialRoughness(PixelMaterialInputs),DecalOpacity);\n");
+        } else {
+            code.push_str("Out.MRT[2]=0;\n");
+        }
+        if decal_outputs[3] {
+            let ao = program
+                .ambient_occlusion
+                .map_or_else(|| "1.0".to_owned(), |r| format!("r{r}.x"));
+            let stain =
+                program.decal_blend_mode == super::EDecalBlendMode::Stain || alpha_composite;
+            let color_expr = if stain {
+                "GetMaterialBaseColor(PixelMaterialInputs)*DecalOpacity".to_owned()
+            } else {
+                "GetMaterialBaseColor(PixelMaterialInputs)".to_owned()
+            };
+            code.push_str(&format!("PixelMaterialInputs.BaseColor=r{};\nPixelMaterialInputs.AmbientOcclusion={ao};\nOut.MRT[3]=float4({color_expr},DecalOpacity);\n", program.color));
+        } else {
+            code.push_str("Out.MRT[3]=0;\n");
+        }
+        Ok(())
+    }
+
     /// Feed the generated material values to the mounted Lumen card base pass.
     fn card_outputs(
         code: &mut String,
@@ -330,6 +404,14 @@ Out.MRT[2]=Capture.Target2;
     pub fn gbuffer(program: &FMaterialProgram, attachment: usize) -> Result<Option<Self>, String> {
         let shader = FMaterialShader::translate(program)
             .map_err(|e| format!("Validate material graph: {e}"))?;
+        if (program.domain == super::EMaterialDomain::DeferredDecal) != (attachment == 8) {
+            return Ok(None);
+        }
+        let decal_outputs = if attachment == 8 {
+            program.decal_outputs()
+        } else {
+            [false; 4]
+        };
         let mut live = vec![false; program.instructions.len()];
         let outputs = [
             ("Metallic", program.metallic_output, program.metallic),
@@ -377,6 +459,31 @@ Out.MRT[2]=Capture.Target2;
             4 | 7 => {
                 if let Some(emission) = program.emissive_output {
                     live[emission] = true;
+                }
+            }
+            8 => {
+                if decal_outputs[0]
+                    && let Some(r) = program.emissive_output
+                {
+                    live[r] = true;
+                }
+                if decal_outputs[1]
+                    && let Some(r) = program.normal_output
+                {
+                    live[r] = true;
+                }
+                if decal_outputs[2] {
+                    for (_, index, _) in outputs {
+                        if let Some(i) = index {
+                            live[i] = true;
+                        }
+                    }
+                }
+                if decal_outputs[3] {
+                    live[program.color] = true;
+                    if let Some(r) = program.ambient_occlusion {
+                        live[r] = true;
+                    }
                 }
             }
             _ => return Err(format!("Unknown GBuffer attachment {attachment}")),
@@ -760,6 +867,51 @@ Out.MRT[2]=Capture.Target2;
                         .push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
                     continue;
                 }
+                72 => {
+                    let yi = y as usize;
+                    if yi == 0 {
+                        vec4_expr[i] = true;
+                        let src = if attachment == 8 {
+                            "Parameters.DecalColor"
+                        } else {
+                            "float4(1,1,1,1)"
+                        };
+                        result
+                            .expressions
+                            .push_str(&format!("float4 r4_{i}={src};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+                        continue;
+                    }
+                    if attachment == 8 {
+                        let c = ["x", "y", "z", "w"][(yi - 1).min(3)];
+                        format!("Parameters.DecalColor.{c}.xxx")
+                    } else {
+                        "float3(1,1,1)".to_owned()
+                    }
+                }
+                73 => {
+                    if attachment == 8 {
+                        "Parameters.DecalLifetimeOpacity.xxx".to_owned()
+                    } else {
+                        "float3(0,0,0)".to_owned()
+                    }
+                }
+                74 => {
+                    if attachment == 8 {
+                        format!(
+                            "float3(ComputeDecal{}(Parameters),0)",
+                            if y as usize == 1 { "DDY" } else { "DDX" }
+                        )
+                    } else {
+                        "float3(0,0,0)".to_owned()
+                    }
+                }
+                75 => {
+                    if attachment == 8 {
+                        format!("ComputeDecalMipmapLevel(Parameters,r{a}.xy).xxx")
+                    } else {
+                        "float3(0,0,0)".to_owned()
+                    }
+                }
                 _ => return Ok(None),
             };
             result
@@ -767,6 +919,13 @@ Out.MRT[2]=Capture.Target2;
                 .push_str(&format!("float3 r{i}={expression};\n"));
         }
         let code = &mut result.expressions;
+        if attachment == 8 {
+            Self::decal_outputs(code, program, outputs, decal_outputs)?;
+            if !helpers.is_empty() {
+                result.expressions = format!("{helpers}// --- MAIN ---\n{}", result.expressions);
+            }
+            return Ok(Some(result));
+        }
         if attachment == 7 {
             if program.blend != super::EBlendMode::Modulate {
                 return Err("Non-modulating surface in modulation pass".into());

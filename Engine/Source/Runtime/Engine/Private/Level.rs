@@ -212,6 +212,7 @@ impl ULevel {
                 "PointLightComponent"
                     | "SpotLightComponent"
                     | "RectLightComponent"
+                    | "DecalComponent"
                     | "StaticMeshComponent"
                     | "InstancedStaticMeshComponent"
                     | "SplineMeshComponent"
@@ -316,6 +317,40 @@ impl ULevel {
                         Ok(light) => result.local_lights.push(light),
                         Err(e) => persistent.component_errors.push(format!(
                             "{}.{}: Local light: {e}",
+                            result.actors[owner].label, item.name
+                        )),
+                    }
+                }
+                continue;
+            }
+            if kind == "DecalComponent" {
+                let root = components[owner].index;
+                if root != (j + 1) as i32 {
+                    let fields = FPropertyTag::read(bytes, &package, item)
+                        .map_err(|e| format!("Decal {}: {e}", item.name))?;
+                    let actor = result.transforms[owner];
+                    match crate::instanced_static_mesh::FLevelMeshComponent::attachment(
+                        bytes, &package, item, root, actor, &fields,
+                    ) {
+                        Ok(relative) => {
+                            let world_transform = actor.child(relative, [false; 3]);
+                            match crate::decal_component::UDecalComponent::from_package(
+                                &package,
+                                owner,
+                                world_transform,
+                                relative,
+                                &fields,
+                                Some(item.name.clone()),
+                            ) {
+                                Ok(decal) => result.decals.push(decal),
+                                Err(e) => persistent.component_errors.push(format!(
+                                    "{}.{}: Decal: {e}",
+                                    result.actors[owner].label, item.name
+                                )),
+                            }
+                        }
+                        Err(e) => persistent.component_errors.push(format!(
+                            "{}.{}: Decal attachment: {e}",
                             result.actors[owner].label, item.name
                         )),
                     }
@@ -633,6 +668,17 @@ impl ULevel {
                     .map_err(|e| format!("Local light: {e}"))?,
                 )
             }
+            "DecalComponent" => world.decals.push(
+                crate::decal_component::UDecalComponent::from_package(
+                    package,
+                    i,
+                    world.transforms[i],
+                    FTransform::identity(),
+                    fields,
+                    None,
+                )
+                .map_err(|e| format!("Decal: {e}"))?,
+            ),
             "ExponentialHeightFogComponent" => world.fogs.push(
                 crate::height_fog::UExponentialHeightFogComponent::from_package(package, fields, i)
                     .map_err(|e| format!("Fog: {e}"))?,

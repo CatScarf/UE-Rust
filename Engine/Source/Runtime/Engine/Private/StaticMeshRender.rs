@@ -20,6 +20,7 @@ pub struct FStaticMeshSection {
     pub polygon_group: usize,
     pub dynamic_material: Option<i32>,
     pub(crate) custom_depth_stencil: Option<u8>,
+    pub(crate) receives_decals: bool,
     pub(crate) world_transform: Option<ue_core::transform::FTransform>,
     pub material_index: Option<usize>,
     pub material: Option<String>,
@@ -128,6 +129,12 @@ impl<'a> FStaticMeshBatch<'a> {
         let first = triangles.next()?;
         let last = triangles.next_back().unwrap_or(first);
         self.mesh.component_trace_bounds(first, last)
+    }
+
+    /// Report whether this section allows deferred decal projection.
+    pub fn receives_decals(self) -> bool {
+        self.section
+            .map_or(self.mesh.receives_decals, |s| s.receives_decals)
     }
 
     /// Return the stencil write value when this section participates in CustomDepth.
@@ -411,6 +418,7 @@ impl FStaticMeshInstance {
             sections.push(FStaticMeshSection {
                 dynamic_material: None,
                 custom_depth_stencil: None,
+                receives_decals: true,
                 world_transform: None,
                 polygon_group,
                 material_index,

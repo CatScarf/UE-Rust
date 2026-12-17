@@ -18,6 +18,7 @@ pub struct UWorldPartition {
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
     pub local_lights: Vec<crate::local_light::ULocalLightComponent>,
+    pub decals: Vec<crate::decal_component::UDecalComponent>,
     pub ies_profiles:
         BTreeMap<String, std::sync::Arc<crate::texture_light_profile::UTextureLightProfile>>,
     pub light_functions:
@@ -105,6 +106,18 @@ impl UWorldPartition {
                 );
                 continue;
             }
+            if a.class == "DecalActor" {
+                result.decals.push(
+                    crate::decal_component::UDecalComponent::read(
+                        &bytes,
+                        a.guid,
+                        i,
+                        result.transforms[i],
+                    )
+                    .map_err(|e| format!("Decal {}: {e}", a.label))?,
+                );
+                continue;
+            }
             if a.class == "PostProcessVolume" {
                 let volume = crate::post_process_volume::APostProcessVolume::read(
                     &bytes,
@@ -161,6 +174,45 @@ impl UWorldPartition {
     }
 
     /// Resolve referenced IES photometric profiles and light function programs for local lights.
+    /// Compile unique decal material assets once and attach shader programs to decal components.
+    pub fn resolve_decals(
+        &mut self,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let mut compiled = BTreeMap::<
+            String,
+            Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
+        >::new();
+        for decal in &mut self.decals {
+            let Some(path) = decal.decal_material.as_deref() else {
+                continue;
+            };
+            if let Some(entry) = compiled.get(path) {
+                decal.material_program = entry.clone();
+                continue;
+            }
+            let program = match resolve(path)
+                .map_err(|e| format!("Resolve decal material {path}: {e}"))?
+            {
+                Some(file) => match crate::material_input::FMaterialGraph::load_program(
+                    &file,
+                    Some(path),
+                    resolve,
+                ) {
+                    Ok(program) => Some(std::sync::Arc::new(program)),
+                    Err(e) => {
+                        tracing::warn!(material=%path, reason=%e, "Decal material compilation skipped");
+                        None
+                    }
+                },
+                None => None,
+            };
+            compiled.insert(path.to_owned(), program.clone());
+            decal.material_program = program;
+        }
+        Ok(())
+    }
+
     pub fn resolve_local_lights(
         &mut self,
         resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,

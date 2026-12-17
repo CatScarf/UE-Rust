@@ -1713,6 +1713,50 @@ impl FSceneTextures {
         }
     }
 
+    /// Switch SceneDepth and PrimitiveId to read-only states for projected decal blending.
+    pub(super) fn bind_decals(&self, list: &ID3D12GraphicsCommandList) {
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            Self::TRANSLUCENT_DEPTH,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.images[Self::PRIMITIVE_ID],
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+        let handles = [5, 0, 1, 2].map(|i| self.target(i));
+        self.bind_viewport(list);
+        #[allow(unsafe_code)]
+        // SAFETY: Four BeforeLighting RTVs and read-only scene depth match the active viewport size.
+        unsafe {
+            list.OMSetRenderTargets(
+                handles.len() as u32,
+                Some(handles.as_ptr()),
+                false,
+                Some(&self.translucent_dsv),
+            );
+        }
+    }
+
+    /// Restore writable SceneDepth and PrimitiveId after projected decals finish.
+    pub(super) fn finish_decals(&self, list: &ID3D12GraphicsCommandList) {
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.images[Self::PRIMITIVE_ID],
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            Self::TRANSLUCENT_DEPTH,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        );
+    }
+
     /// Reuse the diagnostic display attachment while the deferred pass holds read-only depth.
     pub(super) fn bind_editor(&self, list: &ID3D12GraphicsCommandList) {
         let target = self.target(Self::FORMATS.len());

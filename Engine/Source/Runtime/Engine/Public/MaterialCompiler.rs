@@ -29,7 +29,7 @@ pub use vertex::{FMaterialVertexParameters, FMaterialVertexShader};
 
 #[path = "../Private/Materials/MaterialInterface.rs"]
 mod interface;
-pub use interface::{EBlendMode, EMaterialShadingModel};
+pub use interface::{EBlendMode, EDecalBlendMode, EMaterialDomain, EMaterialShadingModel};
 type Guid = [u32; 4];
 type Resolve<'a> = dyn Fn(&str) -> Result<Option<PathBuf>, String> + 'a;
 type Register = usize;
@@ -73,6 +73,8 @@ pub struct FMaterialProgram {
     pub emissive_output: Option<Register>,
     pub subsurface_output: Option<Register>,
     pub shading_model: EMaterialShadingModel,
+    pub domain: EMaterialDomain,
+    pub decal_blend_mode: EDecalBlendMode,
     pub volume_domain: bool,
     pub custom_data0: Option<Register>,
     pub blend: EBlendMode,
@@ -245,7 +247,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=36|41|43|45|47..=71) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=36|41|43|45|47..=75) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -682,9 +684,19 @@ impl<'a> FMaterialCompiler<'a> {
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Material roots failed: {e}"))?;
         let scope = Scope::root(bytes, package);
-        let (model, volume) =
-            Self::shading_model(&scope).map_err(|e| format!("Material settings: {e}"))?;
+        let (model, domain, decal_blend) =
+            Self::material_settings(&scope).map_err(|e| format!("Material settings: {e}"))?;
+        let volume = domain == EMaterialDomain::Volume;
+        compiler.program.domain = domain;
+        compiler.program.decal_blend_mode = decal_blend;
         compiler.program.volume_domain = volume;
+        if domain == EMaterialDomain::DeferredDecal {
+            compiler.program.blend = if decal_blend == EDecalBlendMode::Stain {
+                EBlendMode::Modulate
+            } else {
+                EBlendMode::Translucent
+            };
+        }
         let shading = model.as_deref().and_then(|s| s.rsplit("::").next());
         let unlit = matches!(shading, Some("MSM_Unlit" | "MLM_Unlit"));
         let model = EMaterialShadingModel::from_name(shading);
@@ -708,6 +720,12 @@ impl<'a> FMaterialCompiler<'a> {
             compiler
                 .bind_attributes(values, &fields)
                 .map_err(|e| format!("Bind layer outputs: {e}"))?;
+            if compiler.program.domain == EMaterialDomain::DeferredDecal {
+                let zero = compiler
+                    .push(0, [0.; 3])
+                    .map_err(|e| format!("Decal fallback: {e}"))?;
+                compiler.program.apply_decal_fixups(zero);
+            }
             return compiler
                 .finish(None)
                 .map_err(|e| format!("Link layer shader: {e}"));
@@ -896,6 +914,7 @@ impl<'a> FMaterialCompiler<'a> {
         compiler.program.color = match color {
             Some(index) => index,
             None if volume
+                || compiler.program.domain == EMaterialDomain::DeferredDecal
                 || compiler.program.emissive_output.is_some()
                 || compiler.program.vertex_shader.is_some()
                 || compiler.program.normal_output.is_some()
@@ -912,6 +931,12 @@ impl<'a> FMaterialCompiler<'a> {
             }
             None => return Err("Missing base color".into()),
         };
+        if compiler.program.domain == EMaterialDomain::DeferredDecal {
+            let zero = compiler
+                .push(0, [0.; 3])
+                .map_err(|e| format!("Decal fallback: {e}"))?;
+            compiler.program.apply_decal_fixups(zero);
+        }
         compiler
             .finish(None)
             .map_err(|e| format!("Finalize material graph: {e}"))
@@ -988,7 +1013,7 @@ impl<'a> FMaterialCompiler<'a> {
         match op as u8 {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
             4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
-            66..=70 => 1,
+            66..=70 | 75 => 1,
             71 => 2,
             10 | 26 | 27 | 34 | 55 => 3,
             _ => 0,
@@ -2907,6 +2932,34 @@ impl<'a> FMaterialCompiler<'a> {
             "CameraPositionWS" => self.push(47, [0.; 3]),
             "ParticlePositionWS" if self.sprite_pixel => self.push(40, [0.; 3]),
             "CameraVectorWS" if !self.spatial => self.push(41, [0.; 3]),
+            "DecalColor" if output <= 5 => {
+                let channel = if output == 5 { 0 } else { output };
+                self.last_width = if channel == 0 { 4 } else { 1 };
+                self.push(72, [channel as f32, 0., 0.])
+            }
+            "DecalLifetimeOpacity" if output == 0 => {
+                self.last_width = 1;
+                self.push(73, [0.; 3])
+            }
+            "DecalDerivative" if output <= 1 => {
+                self.last_width = 2;
+                self.push(74, [output as f32, 0., 0.])
+            }
+            "DecalMipmapLevel" if output == 0 => {
+                let size =
+                    if connected("TextureSize").map_err(|e| format!("Decal mip size link: {e}"))? {
+                        input(self, "TextureSize").map_err(|e| format!("Decal mip size: {e}"))?
+                    } else {
+                        let w = scalar("ConstWidth", 256.)
+                            .map_err(|e| format!("Decal mip width: {e}"))?;
+                        let h = scalar("ConstHeight", 256.)
+                            .map_err(|e| format!("Decal mip height: {e}"))?;
+                        self.push(0, [w, h, 0.])
+                            .map_err(|e| format!("Decal mip default: {e}"))?
+                    };
+                self.last_width = 1;
+                self.push(75, [size as f32, 0., 0.])
+            }
             "PixelNormalWS" if self.sprite_pixel => {
                 if let Some(index) = self.program.normal_output {
                     self.push(42, [index as f32, 0., 0.])

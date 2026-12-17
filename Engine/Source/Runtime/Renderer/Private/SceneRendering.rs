@@ -1,5 +1,7 @@
 #[path = "BasePassRendering.rs"]
 mod base_pass;
+#[path = "Decals/DecalRendering.rs"]
+mod decal_rendering;
 #[path = "DistanceFieldObjectManagement.rs"]
 pub mod distance_field_object_management;
 #[path = "DistanceFieldStreaming.rs"]

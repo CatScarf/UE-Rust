@@ -26,6 +26,8 @@ impl<'a> FMaterialBindings<'a> {
             scene_color: self.scene_color,
             custom_depth: self.custom_depth,
             custom_stencil: self.custom_stencil,
+            primitive_id: None,
+            receives_decals: None,
         }
     }
 }
@@ -66,6 +68,7 @@ pub(super) struct FBasePass {
     geometry: [[ID3D12PipelineState; 3]; 3],
     vertex_code: Vec<u8>,
     dynamic_pipelines: Vec<FDynamicPipeline>,
+    decal_pipelines: Vec<FDecalCacheEntry>,
     permutations: Vec<(Weak<rhi::FRHIMaterialShader>, FMaterialPipeline)>,
     geometry_root: ID3D12RootSignature,
     materials: shader_resource_view::FMaterialViews,
@@ -128,10 +131,359 @@ impl FDynamicPipeline {
     }
 }
 
+struct FDecalCube {
+    _vertex: ID3D12Resource,
+    _index: ID3D12Resource,
+    vbv: D3D12_VERTEX_BUFFER_VIEW,
+    ibv: D3D12_INDEX_BUFFER_VIEW,
+}
+
+impl FDecalCube {
+    /// Allocate static [-1,1]^3 cube vertex and index buffers for projected decals.
+    fn new(rhi: &FD3D12DynamicRHI) -> Result<Self, String> {
+        let mut vertices = [[0f32; 3]; 8];
+        for (i, slot) in vertices.iter_mut().enumerate() {
+            *slot = [
+                if i & 4 != 0 { -1. } else { 1. },
+                if i & 2 != 0 { -1. } else { 1. },
+                if i & 1 != 0 { -1. } else { 1. },
+            ];
+        }
+        const INDICES: [u32; 36] = [
+            0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6,
+            2, 1, 3, 7, 1, 7, 5,
+        ];
+        let v_bytes = bytemuck::cast_slice(&vertices);
+        let i_bytes = bytemuck::cast_slice(&INDICES);
+        let vertex = rhi
+            .buffer(v_bytes.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate decal cube vertices: {e}"))?;
+        let index = rhi
+            .buffer(i_bytes.len(), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate decal cube indices: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&vertex, &[(0, v_bytes)])
+            .map_err(|e| format!("Upload decal cube vertices: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&index, &[(0, i_bytes)])
+            .map_err(|e| format!("Upload decal cube indices: {e}"))?;
+        #[allow(unsafe_code)]
+        // SAFETY: Both upload buffers stay retained on FSharedResources for all decal draws.
+        let (vbv, ibv) = unsafe {
+            (
+                D3D12_VERTEX_BUFFER_VIEW {
+                    BufferLocation: vertex.GetGPUVirtualAddress(),
+                    SizeInBytes: v_bytes.len() as u32,
+                    StrideInBytes: 12,
+                },
+                D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: index.GetGPUVirtualAddress(),
+                    SizeInBytes: i_bytes.len() as u32,
+                    Format: DXGI_FORMAT_R32_UINT,
+                },
+            )
+        };
+        Ok(Self {
+            _vertex: vertex,
+            _index: index,
+            vbv,
+            ibv,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct FDecalPipeline {
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+    heap: Option<ID3D12DescriptorHeap>,
+    uniforms: Option<FD3D12UniformBuffer>,
+}
+
+struct FPreparedDecal {
+    constants: [u32; 32],
+    pipeline: FDecalPipeline,
+}
+
+struct FDecalCacheEntry {
+    vertex_code: Weak<Vec<u8>>,
+    code: Weak<Vec<u8>>,
+    textures: usize,
+    dynamic: bool,
+    outputs: [bool; 4],
+    modulate: bool,
+    alpha_composite: bool,
+    cull_front: bool,
+    scene_depth: bool,
+    sky_light: bool,
+    scene_color: bool,
+    custom_depth: bool,
+    custom_stencil: bool,
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+}
+
+impl FDecalCacheEntry {
+    /// Match immutable decal shader code, blend mode, raster cull, and SRV table layout.
+    fn matches(&self, shader: &rhi::FRHIMaterialShader, cull_front: bool) -> bool {
+        self.outputs == shader.decal_outputs
+            && self.modulate == shader.decal_modulate
+            && self.alpha_composite == shader.decal_alpha_composite
+            && self.cull_front == cull_front
+            && self.textures == shader.resources.len()
+            && self.dynamic == !shader.uniforms.is_empty()
+            && self.sky_light == shader.sky_light
+            && self.scene_color == shader.scene_color
+            && self.custom_depth == shader.custom_depth
+            && self.custom_stencil == shader.custom_stencil
+            && self.scene_depth
+            && self.code.ptr_eq(&Arc::downgrade(&shader.code))
+            && shader
+                .vertex_code
+                .as_ref()
+                .is_some_and(|v| self.vertex_code.ptr_eq(&Arc::downgrade(v)))
+    }
+}
+
+/// Convert IEEE float32 scalar to binary16 bits for DecalParameters color packing.
+fn f32_to_f16(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let abs = bits & 0x7fff_ffff;
+    if abs >= 0x7f80_0000 {
+        return sign | 0x7c00 | u16::from(abs > 0x7f80_0000);
+    }
+    let exp = ((abs >> 23) as i32) - 127 + 15;
+    let mant = abs & 0x007f_ffff;
+    if exp >= 31 {
+        return sign | 0x7bff;
+    }
+    if exp <= 0 {
+        if exp < -10 {
+            return sign;
+        }
+        let m = (mant | 0x0080_0000) >> (14 - exp);
+        return sign | m as u16;
+    }
+    sign | ((exp as u16) << 10) | ((mant >> 13) as u16)
+}
+
+/// Pack 32 DWORDs of DecalParameters (DecalToClip, TranslatedWorldToDecal, Color, Fade).
+fn pack_decal_constants(draw: &rhi::FRHIDecalDraw) -> [u32; 32] {
+    let mut out = [0u32; 32];
+    for (dst, &val) in out[..16].iter_mut().zip(draw.matrix.as_flattened()) {
+        *dst = val.to_bits();
+    }
+    for (dst, &val) in out[16..28]
+        .iter_mut()
+        .zip(draw.world_to_decal.as_flattened())
+    {
+        *dst = val.to_bits();
+    }
+    let [r, g, b, a] = draw.color.map(f32_to_f16);
+    out[28] = u32::from(r) | (u32::from(g) << 16);
+    out[29] = u32::from(b) | (u32::from(a) << 16);
+    out[30] = draw.lifetime_opacity.to_bits();
+    out[31] = draw.screen_size_fade.to_bits();
+    out
+}
+
+/// Create the D3D12 root signature shared by projected decal VS and PS (b2 + SRVs + b0 + b1).
+fn create_decal_signature(
+    device: &ID3D12Device,
+    dynamic: bool,
+    srv_count: u32,
+) -> Result<ID3D12RootSignature, String> {
+    let range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        NumDescriptors: srv_count.max(1),
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: 0,
+    };
+    let mut params = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 2,
+                    RegisterSpace: 0,
+                    Num32BitValues: 32,
+                },
+            },
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &range,
+                },
+            },
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: 26,
+                },
+            },
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR {
+                    ShaderRegister: 1,
+                    RegisterSpace: 0,
+                },
+            },
+        },
+    ];
+    let sampler = D3D12_STATIC_SAMPLER_DESC {
+        Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        MaxAnisotropy: 1,
+        ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+        MaxLOD: f32::MAX,
+        ShaderRegister: 0,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        ..Default::default()
+    };
+    let count = if dynamic { 4 } else { 3 };
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: count,
+        pParameters: params.as_mut_ptr(),
+        NumStaticSamplers: 1,
+        pStaticSamplers: &sampler,
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+    };
+    let mut blob = None;
+    #[allow(unsafe_code)]
+    // SAFETY: All descriptor ranges, parameters, and static samplers outlive serialization.
+    unsafe { D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None) }
+        .map_err(|e| format!("Serialize decal root signature: {e}"))?;
+    let blob = blob.ok_or("Missing decal root signature blob")?;
+    #[allow(unsafe_code)]
+    // SAFETY: Owned ID3DBlob slice backs synchronous D3D12 CreateRootSignature.
+    unsafe {
+        let bytes =
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        device.CreateRootSignature(0, bytes)
+    }
+    .map_err(|e| format!("Create decal root signature: {e}"))
+}
+
+/// Configure independent MRT blend state matching UE BeforeLighting decal blend modes.
+fn decal_rt_blend(
+    src: D3D12_BLEND,
+    dst: D3D12_BLEND,
+    enabled: bool,
+) -> D3D12_RENDER_TARGET_BLEND_DESC {
+    if !enabled {
+        return D3D12_RENDER_TARGET_BLEND_DESC::default();
+    }
+    D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: TRUE,
+        SrcBlend: src,
+        DestBlend: dst,
+        BlendOp: D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D12_BLEND_ZERO,
+        DestBlendAlpha: D3D12_BLEND_ONE,
+        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+        LogicOp: D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: 7,
+        ..Default::default()
+    }
+}
+
+/// Build the projected decal PSO with LESS_EQUAL reversed-Z depth test and back-face culling.
+fn create_decal_pso(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    shader: &rhi::FRHIMaterialShader,
+    cull_front: bool,
+) -> Result<ID3D12PipelineState, String> {
+    let vs = shader.vertex_code.as_deref().ok_or("Missing decal VS")?;
+    let input_layout = [D3D12_INPUT_ELEMENT_DESC {
+        SemanticName: windows::core::s!("POSITION"),
+        SemanticIndex: 0,
+        Format: DXGI_FORMAT_R32G32B32_FLOAT,
+        InputSlot: 0,
+        AlignedByteOffset: 0,
+        InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+        InstanceDataStepRate: 0,
+    }];
+    FD3D12DynamicRHI::graphics_pipeline(device, root, vs, &shader.code, |desc| {
+        desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+            pInputElementDescs: input_layout.as_ptr(),
+            NumElements: input_layout.len() as u32,
+        };
+        desc.RasterizerState.FrontCounterClockwise = TRUE;
+        desc.RasterizerState.CullMode = if cull_front {
+            D3D12_CULL_MODE_FRONT
+        } else {
+            D3D12_CULL_MODE_BACK
+        };
+        desc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC {
+            DepthEnable: TRUE,
+            DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ZERO,
+            DepthFunc: D3D12_COMPARISON_FUNC_LESS_EQUAL,
+            ..Default::default()
+        };
+        desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+        desc.NumRenderTargets = 4;
+        desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.RTVFormats[1] = DXGI_FORMAT_R10G10B10A2_UNORM;
+        desc.RTVFormats[2] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.RTVFormats[3] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        desc.BlendState.IndependentBlendEnable = TRUE;
+        let out = shader.decal_outputs;
+        let ac = shader.decal_alpha_composite;
+        desc.BlendState.RenderTarget[0] = decal_rt_blend(
+            if ac {
+                D3D12_BLEND_ONE
+            } else {
+                D3D12_BLEND_SRC_ALPHA
+            },
+            if ac {
+                D3D12_BLEND_INV_SRC_ALPHA
+            } else {
+                D3D12_BLEND_ONE
+            },
+            out[0],
+        );
+        desc.BlendState.RenderTarget[1] =
+            decal_rt_blend(D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA, out[1]);
+        desc.BlendState.RenderTarget[2] = decal_rt_blend(
+            if ac {
+                D3D12_BLEND_ONE
+            } else {
+                D3D12_BLEND_SRC_ALPHA
+            },
+            D3D12_BLEND_INV_SRC_ALPHA,
+            out[2],
+        );
+        let src3 = if shader.decal_modulate {
+            D3D12_BLEND_DEST_COLOR
+        } else if ac {
+            D3D12_BLEND_ONE
+        } else {
+            D3D12_BLEND_SRC_ALPHA
+        };
+        desc.BlendState.RenderTarget[3] = decal_rt_blend(src3, D3D12_BLEND_INV_SRC_ALPHA, out[3]);
+    })
+}
 struct FSharedResources {
     _white: FD3D12Texture,
     srv: ID3D12DescriptorHeap,
     quad: FSimpleElementBuffers,
+    decal_cube: FDecalCube,
 }
 
 /// An indexed draw carries a state change only at a winding boundary.
@@ -494,6 +846,8 @@ struct FPassView {
     sections: Vec<FSection>,
     translucent: Vec<(usize, f32)>,
     modulation: Vec<usize>,
+    decals: Vec<FPreparedDecal>,
+    _receives_decals_mask: Option<ID3D12Resource>,
     rect: [u32; 4],
     channel: EGBufferChannel,
     transform: [[f32; 4]; 4],
@@ -632,6 +986,7 @@ impl FBasePass {
                 .map_err(|e| format!("Editor overlay: {e}"))?,
             vertex_code: vs.to_vec(),
             dynamic_pipelines: Vec::new(),
+            decal_pipelines: Vec::new(),
             permutations: Vec::new(),
             materials: Default::default(),
             scalar,
@@ -764,10 +1119,13 @@ impl FBasePass {
                 .map_err(|e| format!("GBuffer white material: {e}"))?;
             let quad = preview::FTexturePreview::geometry(rhi)
                 .map_err(|e| format!("GBuffer resolve quad: {e}"))?;
+            let decal_cube =
+                FDecalCube::new(rhi).map_err(|e| format!("GBuffer decal cube: {e}"))?;
             self.shared = Some(FSharedResources {
                 _white: white,
                 srv,
                 quad,
+                decal_cube,
             });
         }
         let deferred = matches!(pass.channel, EGBufferChannel::Deferred);
@@ -874,6 +1232,9 @@ impl FBasePass {
         let sections = self
             .prepare_sections(rhi, pass, &textures, scene_color)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
+        let (decals, _receives_decals_mask) = self
+            .prepare_decals(rhi, pass, &textures, scene_color)
+            .map_err(|e| format!("Bind deferred decals: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
         let mut camera = [0.; 25];
@@ -916,6 +1277,8 @@ impl FBasePass {
             shadow_materials,
             translucent,
             modulation,
+            decals,
+            _receives_decals_mask,
             camera,
             textures,
             stream,
@@ -926,6 +1289,122 @@ impl FBasePass {
         })
     }
 
+    /// Upload ReceivesDecalsMask bitset and prepare cached PSOs for all active decals in the view.
+    fn prepare_decals(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        pass: &FRHIBasePass,
+        textures: &FSceneTextures,
+        scene_color: Option<&ID3D12Resource>,
+    ) -> Result<(Vec<FPreparedDecal>, Option<ID3D12Resource>), String> {
+        if pass.decals.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let words: &[u32] = if pass.receives_decals_mask.is_empty() {
+            &[u32::MAX]
+        } else {
+            &pass.receives_decals_mask
+        };
+        let bytes = bytemuck::cast_slice(words);
+        let mask_res = rhi
+            .buffer(bytes.len().max(4), D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Allocate receives decals mask: {e}"))?;
+        FD3D12DynamicRHI::upload_regions(&mask_res, &[(0, bytes)])
+            .map_err(|e| format!("Upload receives decals mask: {e}"))?;
+        let mut prepared = Vec::with_capacity(pass.decals.len());
+        self.decal_pipelines
+            .retain(|p| p.code.strong_count() > 0 && p.vertex_code.strong_count() > 0);
+        for draw in &pass.decals {
+            let shader = &draw.shader;
+            if shader.scene_color && scene_color.is_none() {
+                return Err("Decal requires HDR SceneColor buffer".into());
+            }
+            let srvs = shader_resource_view::FMaterialSceneSRVs {
+                depth: Some(&textures.depth),
+                sky_light: shader.sky_light.then_some(textures.sky_cubemap()),
+                scene_color: shader.scene_color.then_some(scene_color).flatten(),
+                custom_depth: shader.custom_depth.then_some(&textures.custom_depth),
+                custom_stencil: shader.custom_stencil.then_some(&textures.custom_depth),
+                primitive_id: Some(&textures.images[4]),
+                receives_decals: Some((&mask_res, words.len() as u32)),
+            };
+            let total_srvs = (shader.resources.len() + srvs.count()) as u32;
+            let (root, state) = if let Some(entry) = self
+                .decal_pipelines
+                .iter()
+                .find(|p| p.matches(shader, draw.determinant_negative))
+            {
+                (entry.root.clone(), entry.state.clone())
+            } else {
+                let root =
+                    create_decal_signature(&rhi.device, !shader.uniforms.is_empty(), total_srvs)?;
+                let state =
+                    create_decal_pso(&rhi.device, &root, shader, draw.determinant_negative)?;
+                self.decal_pipelines.push(FDecalCacheEntry {
+                    vertex_code: Arc::downgrade(
+                        shader.vertex_code.as_ref().ok_or("Missing decal VS")?,
+                    ),
+                    code: Arc::downgrade(&shader.code),
+                    textures: shader.resources.len(),
+                    dynamic: !shader.uniforms.is_empty(),
+                    outputs: shader.decal_outputs,
+                    modulate: shader.decal_modulate,
+                    alpha_composite: shader.decal_alpha_composite,
+                    cull_front: draw.determinant_negative,
+                    scene_depth: true,
+                    sky_light: shader.sky_light,
+                    scene_color: shader.scene_color,
+                    custom_depth: shader.custom_depth,
+                    custom_stencil: shader.custom_stencil,
+                    root: root.clone(),
+                    state: state.clone(),
+                });
+                (root, state)
+            };
+            let heap = self
+                .materials
+                .table(rhi, &shader.resources, srvs)
+                .map_err(|e| format!("Bind decal SRVs: {e}"))?;
+            let uniforms = FD3D12UniformBuffer::material(rhi, &shader.uniforms)
+                .map_err(|e| format!("Bind decal constants: {e}"))?;
+            prepared.push(FPreparedDecal {
+                constants: pack_decal_constants(draw),
+                pipeline: FDecalPipeline {
+                    root,
+                    state,
+                    heap,
+                    uniforms,
+                },
+            });
+        }
+        Ok((prepared, Some(mask_res)))
+    }
+
+    /// Draw sorted projected decal boxes over BeforeLighting targets using read-only SceneDepth.
+    fn draw_decals(list: &ID3D12GraphicsCommandList, view: &FPassView, shared: &FSharedResources) {
+        let sign = 1.0f32.to_bits();
+        #[allow(unsafe_code)]
+        // SAFETY: The static decal cube buffers and decal pipelines live through submission.
+        unsafe {
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.IASetVertexBuffers(0, Some(&[shared.decal_cube.vbv]));
+            list.IASetIndexBuffer(Some(&shared.decal_cube.ibv));
+            for decal in &view.decals {
+                let heap = decal.pipeline.heap.as_ref().unwrap_or(&shared.srv);
+                list.SetGraphicsRootSignature(&decal.pipeline.root);
+                list.SetPipelineState(&decal.pipeline.state);
+                list.SetGraphicsRoot32BitConstants(0, 32, decal.constants.as_ptr().cast(), 0);
+                list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
+                list.SetGraphicsRoot32BitConstant(2, sign, 25);
+                if let Some(buffer) = &decal.pipeline.uniforms {
+                    buffer.bind(list);
+                }
+                list.SetDescriptorHeaps(&[Some(heap.clone())]);
+                list.SetGraphicsRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
+                list.DrawIndexedInstanced(36, 1, 0, 0, 0);
+            }
+        }
+    }
     /// Convert projected winding into the native counterclockwise front-face convention.
     fn set_cull_mode(
         desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC,
@@ -1872,6 +2351,13 @@ impl FBasePass {
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
         )
         .map_err(|e| format!("Dump depth: {e}"))?;
+        if !view.decals.is_empty() {
+            dump.begin("Scene/DeferredDecals", &["SceneDepth", "PrimitiveId"]);
+            view.textures.bind_decals(list);
+            Self::draw_decals(list, view, shared);
+            view.textures.finish_decals(list);
+            dump.end();
+        }
         view.textures.begin_editor_depth(list);
         self.editor
             .record(list, textures, &shared.srv, &view.transform, dump)

@@ -440,6 +440,204 @@ pub fn gbuffer_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, Str
         .map_err(|e| format!("Standalone GBuffer: {e}"))
 }
 
+const DECAL_VERTEX_SOURCE: &str = r#"cbuffer DecalParameters : register(b2)
+{
+    row_major float4x4 DecalToClip;
+    float4 TranslatedWorldToDecal[3];
+    uint2 PackedDecalColor;
+    float DecalLifetimeOpacity;
+    float DecalScreenSizeFade;
+};
+
+float4 Main(float3 Position : POSITION) : SV_Position
+{
+    return mul(float4(Position, 1.0f), DecalToClip);
+}
+"#;
+
+const DECAL_PIXEL_ENTRY: &str = r#"void MainPS(
+    in float4 SvPosition : SV_Position,
+    out float4 OutTarget0 : SV_Target0,
+    out float4 OutTarget1 : SV_Target1,
+    out float4 OutTarget2 : SV_Target2,
+    out float4 OutTarget3 : SV_Target3
+)
+{
+    FPixelShaderIn PixelShaderIn = (FPixelShaderIn)0;
+    FPixelShaderOut PixelShaderOut = (FPixelShaderOut)0;
+    PixelShaderIn.SvPosition = SvPosition;
+    PixelShaderIn.bIsFrontFace = true;
+    ResolvedView = ResolveView();
+    uint2 PixelCoord = uint2(SvPosition.xy);
+    float DeviceZ = OpaqueDepth.Load(int3(PixelCoord, 0));
+    if (DeviceZ <= 0.0f) { discard; }
+    uint PrimitiveId = uint(round(PrimitiveIdTex.Load(int3(PixelCoord, 0))));
+    if (PrimitiveId == 0u) { discard; }
+    uint MaskIndex = PrimitiveId - 1u;
+    uint MaskBytes = 0u;
+    ReceivesDecalsMask.GetDimensions(MaskBytes);
+    uint MaskOffset = (MaskIndex >> 5) * 4u;
+    if (MaskOffset + 4u <= MaskBytes && ((ReceivesDecalsMask.Load(MaskOffset) >> (MaskIndex & 31u)) & 1u) == 0u)
+    {
+        discard;
+    }
+    float3 TranslatedWorld = SvPositionToResolvedTranslatedWorld(float4(SvPosition.xy, DeviceZ, 1.0f));
+    float4 Pos4 = float4(TranslatedWorld, 1.0f);
+    float3 OSPosition = float3(
+        dot(TranslatedWorldToDecal[0], Pos4),
+        dot(TranslatedWorldToDecal[1], Pos4),
+        dot(TranslatedWorldToDecal[2], Pos4)
+    );
+    clip(OSPosition + 1.0f);
+    clip(1.0f - OSPosition);
+    float3 SwizzlePos = (OSPosition * 0.5f + 0.5f).zyx;
+    float2 DecalUV = SwizzlePos.xy;
+    float EdgeFade = saturate(4.0f - 4.0f * abs(SwizzlePos.z * 2.0f - 1.0f));
+    float3 AxisX = normalize(TranslatedWorldToDecal[0].xyz);
+    float3 AxisY = normalize(TranslatedWorldToDecal[1].xyz);
+    float3 AxisZ = normalize(TranslatedWorldToDecal[2].xyz);
+    FDecalPixelParameters Parameters = (FDecalPixelParameters)0;
+    Parameters.UV = DecalUV;
+    Parameters.ExtraUV = float4(DecalUV, DecalUV);
+    Parameters.Position = float4(TranslatedWorld + ResolvedView.Origin, 1.0f);
+    Parameters.Normal = float4(EncodeNormal(-AxisX), 0.0f);
+    Parameters.Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    Parameters.DecalSvPosition = SvPosition;
+    Parameters.DecalColor = UnpackDecalColor(PackedDecalColor);
+    Parameters.DecalLifetimeOpacity = DecalLifetimeOpacity;
+    Parameters.DecalFading = EdgeFade * DecalScreenSizeFade;
+    Parameters.DecalAxisX = AxisX;
+    Parameters.DecalAxisY = AxisY;
+    Parameters.DecalAxisZ = AxisZ;
+    FPixelShaderInOut_MainPS(Parameters, PixelShaderIn, PixelShaderOut);
+    OutTarget0 = PixelShaderOut.MRT[0];
+    OutTarget1 = PixelShaderOut.MRT[1];
+    OutTarget2 = PixelShaderOut.MRT[2];
+    OutTarget3 = PixelShaderOut.MRT[3];
+}
+"#;
+
+/// Build projected decal shader declarations matching root parameter b2 and scene SRV slots.
+fn decal_header(primitive_slot: usize) -> String {
+    format!(
+        r#"
+cbuffer DecalParameters : register(b2)
+{{
+    row_major float4x4 DecalToClip;
+    float4 TranslatedWorldToDecal[3];
+    uint2 PackedDecalColor;
+    float DecalLifetimeOpacity;
+    float DecalScreenSizeFade;
+}};
+Texture2D<float> PrimitiveIdTex : register(t{primitive_slot});
+ByteAddressBuffer ReceivesDecalsMask : register(t{mask_slot});
+struct FDecalPixelParameters
+{{
+    float2 UV;
+    float4 ExtraUV;
+    float4 Position;
+    float4 Normal;
+    float4 Color;
+    float4 DecalSvPosition;
+    float4 DecalColor;
+    float DecalLifetimeOpacity;
+    float DecalFading;
+    float3 DecalAxisX;
+    float3 DecalAxisY;
+    float3 DecalAxisZ;
+}};
+#define FVertexFactoryInterpolantsVSToPS FDecalPixelParameters
+float4 UnpackDecalColor(uint2 Packed)
+{{
+    return float4(
+        f16tof32(Packed.x & 0xffffu),
+        f16tof32(Packed.x >> 16u),
+        f16tof32(Packed.y & 0xffffu),
+        f16tof32(Packed.y >> 16u)
+    );
+}}
+float2 ComputeDecalUVFromSvPosition(float4 SvPos)
+{{
+    uint Width, Height;
+    OpaqueDepth.GetDimensions(Width, Height);
+    int2 Coord = clamp(int2(SvPos.xy), int2(0, 0), int2(max(int(Width) - 1, 0), max(int(Height) - 1, 0)));
+    float DevZ = OpaqueDepth.Load(int3(Coord, 0));
+    float3 TranslatedWorld = SvPositionToResolvedTranslatedWorld(float4(SvPos.xy, DevZ, 1.0f));
+    float4 Pos4 = float4(TranslatedWorld, 1.0f);
+    float3 OS = float3(
+        dot(TranslatedWorldToDecal[0], Pos4),
+        dot(TranslatedWorldToDecal[1], Pos4),
+        dot(TranslatedWorldToDecal[2], Pos4)
+    );
+    return ((OS * 0.5f + 0.5f).zyx).xy;
+}}
+float2 ComputeDecalDDX(FDecalPixelParameters Parameters)
+{{
+    float4 Delta = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    float2 Diff0 = Parameters.UV - ComputeDecalUVFromSvPosition(Parameters.DecalSvPosition - Delta);
+    float2 Diff1 = ComputeDecalUVFromSvPosition(Parameters.DecalSvPosition + Delta) - Parameters.UV;
+    return dot(Diff0, Diff0) < dot(Diff1, Diff1) ? Diff0 : Diff1;
+}}
+float2 ComputeDecalDDY(FDecalPixelParameters Parameters)
+{{
+    float4 Delta = float4(0.0f, 1.0f, 0.0f, 0.0f);
+    float2 Diff0 = Parameters.UV - ComputeDecalUVFromSvPosition(Parameters.DecalSvPosition - Delta);
+    float2 Diff1 = ComputeDecalUVFromSvPosition(Parameters.DecalSvPosition + Delta) - Parameters.UV;
+    return dot(Diff0, Diff0) < dot(Diff1, Diff1) ? Diff0 : Diff1;
+}}
+float ComputeDecalMipmapLevel(FDecalPixelParameters Parameters, float2 TextureSize)
+{{
+    float2 Dx = ComputeDecalDDX(Parameters) * TextureSize;
+    float2 Dy = ComputeDecalDDY(Parameters) * TextureSize;
+    return 0.5f * log2(max(max(dot(Dx, Dx), dot(Dy, Dy)), 1e-8f));
+}}
+SamplerState MaterialSampler : register(s0);
+
+"#,
+        mask_slot = primitive_slot + 1
+    )
+}
+
+/// Compile and cache one DXIL shader binary inside the material shader cache directory.
+fn compile_cached_dxil(
+    session: &FCompilerSession,
+    source: &str,
+    args: &[&str],
+    filename: &str,
+) -> Result<Vec<u8>, String> {
+    let mut key = session.key.clone();
+    key.append(source.as_bytes());
+    for arg in args {
+        key.append(arg.as_bytes());
+    }
+    let id = key.signature(&[]);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../../Intermediate/Shaders/D3D12/Materials")
+        .join(format!(
+            "{:032x}",
+            u128::from_le_bytes(std::array::from_fn(|i| id[i]))
+        ));
+    let output = dir.join(filename);
+    if key
+        .matches(&output)
+        .map_err(|e| format!("Check {filename}: {e}"))?
+    {
+        return fs::read(output).map_err(|e| format!("Read cached {filename}: {e}"));
+    }
+    let (bytes, _) = native::run(
+        &session.dxc,
+        &session.mount,
+        source.as_bytes(),
+        args,
+        Vec::new(),
+    )
+    .map_err(|e| format!("Compile {filename}: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Create {filename} cache: {e}"))?;
+    fs::write(&output, &bytes).map_err(|e| format!("Write {filename}: {e}"))?;
+    key.save(&output)
+        .map_err(|e| format!("Save {filename} key: {e}"))?;
+    Ok(bytes)
+}
 impl FMaterialShaderCompiler {
     /// Cache linked signatures within the lifetime of the active material map.
     pub fn compile(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
@@ -536,6 +734,80 @@ impl FMaterialShaderCompiler {
         Ok(bytes)
     }
 
+    /// Compile the projected decal cube vertex shader matching root parameter b2.
+    pub fn compile_decal_vertex(&mut self) -> Result<Vec<u8>, String> {
+        self.compile_vertex(DECAL_VERTEX_SOURCE)
+            .map_err(|e| format!("Compile decal vertex: {e}"))
+    }
+
+    /// Compile a screen-space projected decal pixel shader without interpolant semantics.
+    pub fn compile_decal(&mut self, expressions: &str, textures: usize) -> Result<Vec<u8>, String> {
+        if self.session.is_none() {
+            self.session =
+                Some(FCompilerSession::new().map_err(|e| format!("Open material compiler: {e}"))?);
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or("No material compiler session")?;
+        let sentinel = format!(
+            "{expressions}\n// OpaqueDepth.Load( SvPositionToResolvedTranslatedWorld EncodeNormal DecodeNormal"
+        );
+        let assembled = session
+            .assemble(&sentinel, textures)
+            .map_err(|e| format!("Assemble decal material: {e}"))?;
+        let base =
+            String::from_utf8(assembled).map_err(|e| format!("Decode decal shader UTF-8: {e}"))?;
+        let extra_slot = textures
+            + 1
+            + usize::from(base.contains("SkyLightCubemap : register("))
+            + usize::from(base.contains("SceneColorBuffer : register("))
+            + usize::from(base.contains("CustomDepthTex : register("))
+            + usize::from(base.contains("CustomStencilTex : register("));
+        let struct_start = base
+            .find("\nstruct FVertexFactoryInterpolantsVSToPS {")
+            .ok_or("Missing decal interpolant struct")?;
+        let sampler_marker = "SamplerState MaterialSampler : register(s0);\n\n";
+        let sampler_end = base[struct_start..]
+            .find(sampler_marker)
+            .map(|offset| struct_start + offset + sampler_marker.len())
+            .ok_or("Missing decal material sampler")?;
+        let body_end = base[sampler_end..]
+            .find("\n}\n")
+            .map(|offset| sampler_end + offset + 3)
+            .ok_or("Missing decal pixel shader body end")?;
+        let header = decal_header(extra_slot);
+        let source = format!(
+            "{}{header}{}{DECAL_PIXEL_ENTRY}",
+            &base[..struct_start],
+            &base[sampler_end..body_end]
+        );
+        let mut args = vec![
+            "-HV",
+            "2021",
+            "-T",
+            "ps_6_0",
+            "-E",
+            "MainPS",
+            "-Ges",
+            "-WX",
+            "-DPIXELSHADER=1",
+            "-DMaterialFloat4=float4",
+            "-DMaterialFloat3=float3",
+            "-DMaterialFloat2=float2",
+            "-DMaterialFloat=float",
+            "-DMaterialFloat3x3=float3x3",
+            "-DMaterialFloat4x4=float4x4",
+            "-DPIXELSHADEROUTPUT_MRT0=1",
+            "-DPIXELSHADEROUTPUT_MRT1=1",
+            "-DPIXELSHADEROUTPUT_MRT2=1",
+            "-DPIXELSHADEROUTPUT_MRT3=1",
+            "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
+            "-DFIsFrontFace=bool",
+        ];
+        args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
+        compile_cached_dxil(session, &source, &args, "Decal.dxil")
+    }
     /// Compile a view-dependent SimpleElement-compatible material vertex shader via DXC.
     pub fn compile_vertex(&mut self, source: &str) -> Result<Vec<u8>, String> {
         if self.session.is_none() {

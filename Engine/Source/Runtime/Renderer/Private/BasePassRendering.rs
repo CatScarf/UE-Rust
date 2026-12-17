@@ -5,7 +5,7 @@ mod particles;
 #[path = "ShadowSetup.rs"]
 mod shadow_setup;
 #[path = "ConvexVolume.rs"]
-mod volume;
+pub(super) mod volume;
 use super::{FSceneView, UWorld, hit_proxy_rendering::FHitProxyMesh};
 use ue_engine::{EViewModeIndex, scene_component::EComponentMobility};
 use volume::FConvexVolume;
@@ -365,6 +365,7 @@ pub(super) fn opaque(
     };
     let mut draw_index = 0u32;
     let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
+    let decal_view_to_clip = transform;
     let mut world_to_clip = transform;
     let [wa, wb, wc, wd] = world_to_clip;
     world_to_clip[3] = std::array::from_fn(|k| {
@@ -421,7 +422,10 @@ pub(super) fn opaque(
                     return Ok(None);
                 };
                 if let Some(program) = &resource.program {
-                    use ue_engine::material_compiler::EBlendMode;
+                    use ue_engine::material_compiler::{EBlendMode, EMaterialDomain};
+                    if program.domain == EMaterialDomain::DeferredDecal {
+                        continue;
+                    }
                     if !deferred
                         && matches!(
                             program.blend,
@@ -663,6 +667,7 @@ pub(super) fn opaque(
                 sections.push(rhi::FRHIGBufferSection {
                     card_ranges: command.card_ranges.clone(),
                     primitive,
+                    receives_decals: batch.receives_decals(),
                     card_shader,
                     nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                     shadow_depth,
@@ -936,6 +941,7 @@ pub(super) fn opaque(
             sections.push(rhi::FRHIGBufferSection {
                 card_ranges: command.card_ranges.clone(),
                 primitive,
+                receives_decals: batch.receives_decals(),
                 card_shader,
                 nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                 shadow_depth,
@@ -1061,7 +1067,29 @@ pub(super) fn opaque(
     } else {
         Vec::new()
     };
+    let (decals, receives_decals_mask) = if deferred && view.surface_override.is_none() {
+        let scale = view.projection_scale();
+        super::decal_rendering::collect(
+            view,
+            world,
+            processor,
+            &super::decal_rendering::FDecalViewInfo {
+                time: clock[0],
+                proj_scale_max: scale[0].max(scale[1]) as f32,
+                view_to_clip: decal_view_to_clip,
+                world_to_clip,
+                view_size_inv,
+                volume: &volume,
+                sections: &sections,
+            },
+        )
+        .map_err(|e| format!("Collect deferred decals: {e}"))?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(Some(rhi::FRHIBasePass {
+        decals,
+        receives_decals_mask,
         geometry_origin: origin,
         card_capture: Default::default(),
         editor_triangles,

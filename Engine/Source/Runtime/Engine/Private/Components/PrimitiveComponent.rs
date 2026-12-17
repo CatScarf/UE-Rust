@@ -66,6 +66,7 @@ pub struct UPrimitiveComponent {
     pub affect_distance_field_lighting: bool,
     pub ray_tracing_far_field: bool,
     pub reverse_culling: bool,
+    pub receives_decals: bool,
     pub render_custom_depth: bool,
     pub custom_depth_stencil_value: u8,
     pub first_person_primitive_type: EFirstPersonPrimitiveType,
@@ -108,6 +109,7 @@ impl Default for UPrimitiveComponent {
             affect_distance_field_lighting: true,
             ray_tracing_far_field: false,
             reverse_culling: false,
+            receives_decals: true,
             render_custom_depth: false,
             custom_depth_stencil_value: 0,
             first_person_primitive_type: Default::default(),
@@ -135,6 +137,7 @@ enum EPrimitiveField {
     AffectDistanceFieldLighting,
     RayTracingFarField,
     ReverseCulling,
+    ReceivesDecals,
     RenderCustomDepth,
     CustomDepthStencilValue,
     CastShadow,
@@ -229,6 +232,7 @@ impl UPrimitiveComponent {
         inherit!(AffectDistanceFieldLighting, affect_distance_field_lighting);
         inherit!(RayTracingFarField, ray_tracing_far_field);
         inherit!(ReverseCulling, reverse_culling);
+        inherit!(ReceivesDecals, receives_decals);
         inherit!(RenderCustomDepth, render_custom_depth);
         inherit!(CustomDepthStencilValue, custom_depth_stencil_value);
         inherit!(CastShadow, cast_shadow);
@@ -281,6 +285,7 @@ impl UPrimitiveComponent {
         use EPrimitiveField as Field;
         let (field, target) = match tag.name.as_str() {
             "bVisible" => (Field::Visible, &mut self.visible),
+            "bReceivesDecals" => (Field::ReceivesDecals, &mut self.receives_decals),
             "bHiddenInGame" => (Field::HiddenInGame, &mut self.hidden_in_game),
             "bVisibleInRayTracing" => {
                 (Field::VisibleInRayTracing, &mut self.visible_in_ray_tracing)

@@ -77,16 +77,20 @@ pub fn load_map(
             .or_insert(&asset.path);
     }
     if let Some(partition) = world.partition.as_mut() {
+        let resolve = |key: &str| {
+            if let Some(&path) = packages.get(key) {
+                return Ok(Some(path.clone()));
+            }
+            mounts
+                .resolve(key)
+                .map_err(|e| format!("Runtime mount failed: {e}"))
+        };
         partition
-            .resolve_local_lights(&|key| {
-                if let Some(&path) = packages.get(key) {
-                    return Ok(Some(path.clone()));
-                }
-                mounts
-                    .resolve(key)
-                    .map_err(|e| format!("Runtime mount failed: {e}"))
-            })
+            .resolve_local_lights(&resolve)
             .map_err(|e| format!("Runtime local light assets: {e}"))?;
+        partition
+            .resolve_decals(&resolve)
+            .map_err(|e| format!("Runtime decal assets: {e}"))?;
     }
     let partition = world
         .partition

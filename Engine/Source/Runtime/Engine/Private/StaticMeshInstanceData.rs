@@ -158,6 +158,7 @@ pub(super) struct FActorMesh {
     pub fallback_cards: Vec<(std::ops::Range<usize>, Option<usize>)>,
     pub(crate) primary_cards: Vec<(std::ops::Range<usize>, Option<usize>)>,
     pub section_custom_depth: Vec<Option<u8>>,
+    pub section_receives_decals: Vec<bool>,
     pub section_transforms: Vec<Option<FTransform>>,
 }
 
@@ -206,16 +207,19 @@ impl FActorMesh {
         Ok(adjusted)
     }
 
-    /// Attach component-level CustomDepth stencil and world transform to newly allocated groups.
+    /// Attach component-level flags and world transform to newly allocated groups.
     pub(super) fn tag_sections(
         &mut self,
         start_group: usize,
         custom_depth: Option<u8>,
+        receives_decals: bool,
         world_transform: FTransform,
     ) {
         self.section_custom_depth.resize(self.slots.len(), None);
+        self.section_receives_decals.resize(self.slots.len(), true);
         self.section_transforms.resize(self.slots.len(), None);
         self.section_custom_depth[start_group..].fill(custom_depth);
+        self.section_receives_decals[start_group..].fill(receives_decals);
         self.section_transforms[start_group..].fill(Some(world_transform));
     }
 

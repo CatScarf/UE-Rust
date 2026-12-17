@@ -183,6 +183,10 @@ pub struct FRHIMaterialShader {
     pub uniforms: Vec<[f32; 4]>,
     pub tangent_space: bool,
     pub attachment: usize,
+    pub decal: bool,
+    pub decal_outputs: [bool; 4],
+    pub decal_modulate: bool,
+    pub decal_alpha_composite: bool,
     pub vertex_code: Option<std::sync::Arc<Vec<u8>>>,
     pub code: std::sync::Arc<Vec<u8>>,
     pub resources: Vec<std::sync::Arc<FRHIGBufferTexture>>,
@@ -314,6 +318,7 @@ impl FRHIMeshDrawSpan {
 pub struct FRHIGBufferSection {
     pub card_ranges: Vec<FRHICardRange>,
     pub primitive: u32,
+    pub receives_decals: bool,
     pub card_shader: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub nanite: bool,
     pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
@@ -949,7 +954,19 @@ impl FRHICardCapture {
     }
 }
 
+pub struct FRHIDecalDraw {
+    pub matrix: [[f32; 4]; 4],
+    pub world_to_decal: [[f32; 4]; 3],
+    pub color: [f32; 4],
+    pub lifetime_opacity: f32,
+    pub screen_size_fade: f32,
+    pub determinant_negative: bool,
+    pub shader: std::sync::Arc<FRHIMaterialShader>,
+}
+
 pub struct FRHIBasePass {
+    pub decals: Vec<FRHIDecalDraw>,
+    pub receives_decals_mask: Vec<u32>,
     pub geometry_origin: [f32; 3],
     pub card_capture: FRHICardCapture,
     pub editor_triangles: Vec<FSimpleElementVertex>,

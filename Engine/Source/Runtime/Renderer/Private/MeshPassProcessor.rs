@@ -236,7 +236,9 @@ impl FMeshMaterialShader {
             specular: program.specular,
             roughness: program.roughness,
         });
+        let decal = attachment == 8;
         let vertex_source = if attachment != 6
+            && !decal
             && let Some(vs) = &program.vertex_shader
             && let Some(source) = vs
                 .hlsl_with_interpolants(graph.separate_color, graph.separate_extra_uv)
@@ -253,16 +255,21 @@ impl FMeshMaterialShader {
         } else {
             None
         };
-        let vertex_code = vertex_source
-            .map(|source| {
-                cache
-                    .vertex_bytecode(source)
-                    .map_err(|e| format!("Compile vertex material: {e}"))
-            })
-            .transpose()?;
-        if graph.uses_uv
-            || (vertex_code.is_some()
-                && program.vertex_shader.as_ref().is_some_and(|v| v.uses_uv()))
+        let vertex_code = if decal {
+            Some(cache.decal_vertex_bytecode()?)
+        } else {
+            vertex_source
+                .map(|source| {
+                    cache
+                        .vertex_bytecode(source)
+                        .map_err(|e| format!("Compile vertex material: {e}"))
+                })
+                .transpose()?
+        };
+        if !decal
+            && (graph.uses_uv
+                || (vertex_code.is_some()
+                    && program.vertex_shader.as_ref().is_some_and(|v| v.uses_uv())))
         {
             shader.coordinates[1] = Some(Coordinates {
                 scale: [1.; 2],
@@ -286,13 +293,23 @@ impl FMeshMaterialShader {
                     .map_err(|e| format!("Material input {texture}: {e}"))?,
             );
         }
-        let code = cache
-            .bytecode(
-                graph.expressions,
-                resources.len(),
-                !program.parameters.is_empty(),
-            )
-            .map_err(|e| format!("Compile raster material: {e}"))?;
+        let code = if decal {
+            cache
+                .decal_bytecode(
+                    graph.expressions,
+                    resources.len(),
+                    !program.parameters.is_empty(),
+                )
+                .map_err(|e| format!("Compile decal material: {e}"))?
+        } else {
+            cache
+                .bytecode(
+                    graph.expressions,
+                    resources.len(),
+                    !program.parameters.is_empty(),
+                )
+                .map_err(|e| format!("Compile raster material: {e}"))?
+        };
         shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader {
             vertex_code,
             code,
@@ -301,6 +318,17 @@ impl FMeshMaterialShader {
                 .uniform_parameters()
                 .map_err(|e| format!("Material uniform buffer: {e}"))?,
             attachment,
+            decal: attachment == 8,
+            decal_outputs: if attachment == 8 {
+                program.decal_outputs()
+            } else {
+                [false; 4]
+            },
+            decal_modulate: attachment == 8
+                && program.decal_blend_mode == ue_engine::material_compiler::EDecalBlendMode::Stain,
+            decal_alpha_composite: attachment == 8
+                && program.decal_blend_mode
+                    == ue_engine::material_compiler::EDecalBlendMode::AlphaComposite,
             vertex_color: graph.vertex_color,
             separate_color: graph.separate_color,
             separate_extra_uv: graph.separate_extra_uv,
@@ -366,6 +394,10 @@ struct FMaterialTextureCache {
     dynamic_code: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
     #[cfg(windows)]
     dynamic_vertex: std::collections::BTreeMap<String, Arc<Vec<u8>>>,
+    #[cfg(windows)]
+    decal_vertex: Option<Arc<Vec<u8>>>,
+    #[cfg(windows)]
+    dynamic_decal: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
     resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
 }
 
@@ -382,6 +414,44 @@ impl FMaterialTextureCache {
                 .map_err(|e| format!("Material vertex bytecode: {e}"))?,
         );
         self.dynamic_vertex.insert(source, bytes.clone());
+        Ok(bytes)
+    }
+
+    /// Cache the shared projected decal cube vertex shader bytecode.
+    #[cfg(windows)]
+    fn decal_vertex_bytecode(&mut self) -> Result<Arc<Vec<u8>>, String> {
+        if let Some(bytes) = &self.decal_vertex {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile_decal_vertex()
+                .map_err(|e| format!("Decal vertex bytecode: {e}"))?,
+        );
+        self.decal_vertex = Some(bytes.clone());
+        Ok(bytes)
+    }
+
+    /// Compile and cache a projected decal pixel shader permutation.
+    #[cfg(windows)]
+    fn decal_bytecode(
+        &mut self,
+        source: String,
+        textures: usize,
+        dynamic: bool,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        let key = (source, textures);
+        if dynamic && let Some(bytes) = self.dynamic_decal.get(&key) {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile_decal(&key.0, textures)
+                .map_err(|e| format!("Decal bytecode: {e}"))?,
+        );
+        if dynamic {
+            self.dynamic_decal.insert(key, bytes.clone());
+        }
         Ok(bytes)
     }
 
@@ -468,6 +538,17 @@ impl FMeshPassProcessor {
     ) -> Result<Option<FMeshMaterialShader>, String> {
         self.uniform_pass(inputs, 3)
             .map_err(|e| format!("Deferred uniform: {e}"))
+    }
+
+    /// Compile and cache a projected deferred decal pixel shader.
+    pub fn decal_material(
+        &mut self,
+        program: &Arc<FMaterialProgram>,
+    ) -> Result<Option<Arc<rhi::FRHIMaterialShader>>, String> {
+        let shader = self
+            .permutation(program, 8)
+            .map_err(|e| format!("Decal graph: {e}"))?;
+        Ok(shader.and_then(|s| s.pixel_shader))
     }
 
     /// Build the capture shader independently of the camera GBuffer permutation.

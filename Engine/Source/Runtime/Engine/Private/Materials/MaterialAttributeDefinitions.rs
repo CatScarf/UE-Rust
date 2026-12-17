@@ -380,7 +380,12 @@ impl FMaterialCompiler<'_> {
         self.program.custom_data0 = get("CustomData0");
         self.program.ambient_occlusion = get("AmbientOcclusion");
         self.program.refraction_output = get("Refraction");
-        self.program.opacity_output = get("OpacityMask").or_else(|| get("Opacity"));
+        self.program.opacity_output =
+            if self.program.domain == super::EMaterialDomain::DeferredDecal {
+                get("Opacity").or_else(|| get("OpacityMask"))
+            } else {
+                get("OpacityMask").or_else(|| get("Opacity"))
+            };
         Ok(())
     }
 

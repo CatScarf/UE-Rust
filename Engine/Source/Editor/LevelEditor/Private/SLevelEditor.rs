@@ -915,6 +915,9 @@ impl SLevelEditor {
             partition
                 .resolve_local_lights(&|name| mounts.resolve(name))
                 .map_err(|e| format!("Load {} lights: {e}", asset.name))?;
+            partition
+                .resolve_decals(&|name| mounts.resolve(name))
+                .map_err(|e| format!("Load {} decals: {e}", asset.name))?;
             if let Err(e) = ue_engine::camera_component::UCameraProxyMeshComponent::register(
                 partition,
                 |name| mounts.resolve(name),

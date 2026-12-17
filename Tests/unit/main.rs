@@ -68,6 +68,7 @@ fn screen_percentage() -> Result<(), String> {
     assert_eq!(driver.resolve([1920, 1080], 1., true), scale);
     Ok(())
 }
+mod decal;
 mod localization;
 mod material;
 mod material_expressions;
@@ -972,6 +973,9 @@ pub fn run() -> Result<(), String> {
     })
     .map_err(|e| format!("Material expression bench: {e}"))?;
     expr_result.map_err(|e| format!("Material expression checks failed: {e}"))?;
+    let mut decal_result = Ok(());
+    check("decal", || decal_result = decal::run()).map_err(|e| format!("Decal bench: {e}"))?;
+    decal_result.map_err(|e| format!("Decal checks failed: {e}"))?;
     check("mesh description", mesh::description).map_err(|e| format!("Mesh description: {e}"))?;
     check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;
     check("time limits", || {

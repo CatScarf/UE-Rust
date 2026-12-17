@@ -21,7 +21,7 @@ impl FPlane {
     }
 }
 
-pub(super) struct FConvexVolume {
+pub(crate) struct FConvexVolume {
     planes: [FPlane; 5],
     far: Option<FPlane>,
     caster_planes: Vec<FPlane>,

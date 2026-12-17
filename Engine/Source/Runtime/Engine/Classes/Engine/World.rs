@@ -61,6 +61,10 @@ pub use bookmark::UBookMark;
 #[path = "../GameFramework/WorldSettings.rs"]
 mod world_settings;
 pub use world_settings::AWorldSettings;
+#[path = "../../Private/Components/DecalComponent.rs"]
+pub mod decal_component;
+#[path = "../../Public/SceneProxies/DecalSceneProxy.rs"]
+pub mod decal_scene_proxy;
 #[path = "../../Private/Components/DirectionalLightComponent.rs"]
 pub mod directional_light;
 #[path = "EngineTypes.rs"]

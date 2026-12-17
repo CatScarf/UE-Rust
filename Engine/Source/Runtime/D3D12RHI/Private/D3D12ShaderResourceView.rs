@@ -92,6 +92,8 @@ pub(super) struct FMaterialSceneSRVs<'a> {
     pub scene_color: Option<&'a ID3D12Resource>,
     pub custom_depth: Option<&'a ID3D12Resource>,
     pub custom_stencil: Option<&'a ID3D12Resource>,
+    pub primitive_id: Option<&'a ID3D12Resource>,
+    pub receives_decals: Option<(&'a ID3D12Resource, u32)>,
 }
 
 impl FMaterialSceneSRVs<'_> {
@@ -103,6 +105,8 @@ impl FMaterialSceneSRVs<'_> {
             self.scene_color,
             self.custom_depth,
             self.custom_stencil,
+            self.primitive_id,
+            self.receives_decals.map(|(r, _)| r),
         ]
         .into_iter()
         .filter(|r| r.is_some())
@@ -233,6 +237,37 @@ impl FMaterialViews {
             let view = super::render_target::FSceneTextures::custom_stencil_view();
             #[allow(unsafe_code)]
             // SAFETY: The descriptor slot is reserved for G8 CustomStencil integer samples.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
+            }
+            slot += 1;
+        }
+        if let Some(resource) = extra.primitive_id {
+            #[allow(unsafe_code)]
+            // SAFETY: The descriptor slot is reserved for PrimitiveId R32F samples.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(resource, None, next_handle(slot));
+            }
+            slot += 1;
+        }
+        if let Some((resource, words)) = extra.receives_decals {
+            let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_SRV {
+                        FirstElement: 0,
+                        NumElements: words,
+                        StructureByteStride: 0,
+                        Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                    },
+                },
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: The descriptor slot is reserved for the raw ReceivesDecalsMask bitset.
             unsafe {
                 rhi.device
                     .CreateShaderResourceView(resource, Some(&view), next_handle(slot));

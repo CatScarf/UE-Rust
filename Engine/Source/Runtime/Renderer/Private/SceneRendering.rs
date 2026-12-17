@@ -1118,7 +1118,11 @@ impl FSceneRenderer {
                     layout.ray_geometry.push(rhi::FRHIRayTracingGeometry {
                         scene_base,
                         dynamic: ray_tracing_instance_mask::dynamic_geometry(
-                            section, &masks, clock,
+                            section,
+                            &masks,
+                            clock,
+                            view.origin,
+                            [view.right, view.up, view.forward],
                         )
                         .map_err(|e| format!("Prepare dynamic ray draw {primitive}: {e}"))?,
                         local: instances

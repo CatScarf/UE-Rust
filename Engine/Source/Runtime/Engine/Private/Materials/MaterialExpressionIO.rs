@@ -351,6 +351,17 @@ impl FExpressionInput {
         let class = package
             .object(export.class)
             .map_err(|e| format!("Expression class failed: {e}"))?;
+        if matches!(
+            class,
+            "MaterialExpressionConstant"
+                | "MaterialExpressionConstant2Vector"
+                | "MaterialExpressionConstant3Vector"
+                | "MaterialExpressionConstant4Vector"
+        ) {
+            let fields = FPropertyTag::read(bytes, package, export)
+                .map_err(|e| format!("Constant node failed: {e}"))?;
+            return self.evaluate_constant(&fields, class);
+        }
         let vector = match class {
             "MaterialExpressionScalarParameter" => false,
             "MaterialExpressionVectorParameter" => true,
@@ -407,6 +418,55 @@ pub struct FMaterialInputs {
     pub specular: f32,
 }
 
+impl FExpressionInput {
+    /// Evaluate constant literal nodes and their channel masks without dynamic parameter lookups.
+    fn evaluate_constant(
+        &self,
+        fields: &[FPropertyTag<'_>],
+        class: &str,
+    ) -> Result<Option<Value>, String> {
+        let scalar = |key: &str| -> Result<f32, String> {
+            match fields.iter().find(|f| f.name == key) {
+                Some(prop) => Value::components::<1>(prop.data)
+                    .map(|[v]| v)
+                    .map_err(|e| format!("Constant {key} failed: {e}")),
+                None => Ok(0.),
+            }
+        };
+        let alpha = class == "MaterialExpressionConstant4Vector" && self.mask == [1, 0, 0, 0, 1];
+        if !alpha && self.mask[0] != 0 && self.mask[1..] != [1, 1, 1, 0] {
+            return Err(format!("Unsupported material swizzle {:?}", self.mask));
+        }
+        let value = match class {
+            "MaterialExpressionConstant" if self.output == 0 => Value::Scalar(scalar("R")?),
+            "MaterialExpressionConstant" => return Err("Invalid constant scalar output".into()),
+            "MaterialExpressionConstant2Vector" => {
+                let rgba = [scalar("R")?, scalar("G")?, 0., 0.];
+                if (1..=4).contains(&self.output) {
+                    Value::Scalar(rgba[self.output as usize - 1])
+                } else {
+                    Value::Vector(rgba)
+                }
+            }
+            _ => {
+                let rgba = match fields.iter().find(|f| f.name == "Constant") {
+                    Some(prop) => Value::components(prop.data)
+                        .map_err(|e| format!("Constant color failed: {e}"))?,
+                    None => [0.; 4],
+                };
+                if alpha {
+                    Value::Scalar(rgba[3])
+                } else if (1..=4).contains(&self.output) {
+                    Value::Scalar(rgba[self.output as usize - 1])
+                } else {
+                    Value::Vector(rgba)
+                }
+            }
+        };
+        Ok(Some(value))
+    }
+}
+
 impl FMaterialInputs {
     /// Evaluate a directly connected opaque color, metallic, specular and roughness source graph.
     pub fn evaluate(
@@ -439,10 +499,7 @@ impl FMaterialInputs {
         if package.summary.ue5 < 1010
             && !props.iter().any(|f| f.name == "EditorOnlyData")
             && props.iter().any(|f| {
-                (matches!(
-                    f.name.as_str(),
-                    "BaseColor" | "EmissiveColor" | "SubsurfaceColor"
-                ) && f.types.get(1).is_some_and(|t| t == "ColorMaterialInput"))
+                f.types.get(1).is_some_and(|t| t.ends_with("MaterialInput"))
                     || f.name == "MaterialAttributes"
             })
         {

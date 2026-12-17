@@ -236,7 +236,25 @@ impl FMeshMaterialShader {
             specular: program.specular,
             roughness: program.roughness,
         });
-        if graph.uses_uv {
+        let vertex_code = if attachment == 6 {
+            None
+        } else if let Some(vs) = &program.vertex_shader
+            && let Some(source) = vs
+                .hlsl()
+                .map_err(|e| format!("Translate view vertex shader: {e}"))?
+        {
+            Some(
+                cache
+                    .vertex_bytecode(source)
+                    .map_err(|e| format!("Compile vertex material: {e}"))?,
+            )
+        } else {
+            None
+        };
+        if graph.uses_uv
+            || (vertex_code.is_some()
+                && program.vertex_shader.as_ref().is_some_and(|v| v.uses_uv()))
+        {
             shader.coordinates[1] = Some(Coordinates {
                 scale: [1.; 2],
                 offset: [0.; 2],
@@ -267,6 +285,7 @@ impl FMeshMaterialShader {
             )
             .map_err(|e| format!("Compile raster material: {e}"))?;
         shader.pixel_shader = Some(Arc::new(rhi::FRHIMaterialShader {
+            vertex_code,
             code,
             resources,
             uniforms: program
@@ -276,6 +295,7 @@ impl FMeshMaterialShader {
             vertex_color: graph.vertex_color,
             extra_uv: graph.extra_uv,
             object_bounds: graph.object_bounds,
+            sky_light: graph.sky_light,
             tangent_space: graph.tangent_space,
         }));
         Ok(Some(shader))
@@ -287,7 +307,15 @@ impl FMeshMaterialShader {
         attachment: usize,
         cache: &mut FMaterialTextureCache,
     ) -> Result<Option<Self>, String> {
-        let Some((inputs, bindings)) = Self::lower(program, attachment) else {
+        let view_wpo = attachment != 6
+            && program
+                .vertex_shader
+                .as_ref()
+                .is_some_and(|v| v.view_dependent() && !v.is_dynamic());
+        let Some((inputs, bindings)) = (!view_wpo)
+            .then(|| Self::lower(program, attachment))
+            .flatten()
+        else {
             #[cfg(windows)]
             return Self::translated(program, attachment, cache)
                 .map_err(|e| format!("GBuffer permutation: {e}"));
@@ -317,10 +345,27 @@ struct FMaterialTextureCache {
     compiler: shader_format_d3d::FMaterialShaderCompiler,
     #[cfg(windows)]
     dynamic_code: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
+    #[cfg(windows)]
+    dynamic_vertex: std::collections::BTreeMap<String, Arc<Vec<u8>>>,
     resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
 }
 
 impl FMaterialTextureCache {
+    /// Cache compiled DXIL for view-dependent material vertex shaders across draws.
+    #[cfg(windows)]
+    fn vertex_bytecode(&mut self, source: String) -> Result<Arc<Vec<u8>>, String> {
+        if let Some(bytes) = self.dynamic_vertex.get(&source) {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile_vertex(&source)
+                .map_err(|e| format!("Material vertex bytecode: {e}"))?,
+        );
+        self.dynamic_vertex.insert(source, bytes.clone());
+        Ok(bytes)
+    }
+
     /// Keep DXIL stable while only uniform values change across draws.
     #[cfg(windows)]
     fn bytecode(
@@ -479,6 +524,7 @@ impl FMeshPassProcessor {
                     .compile(&expression, 0)
                     .map_err(|e| format!("Compile interpolated normals: {e}"))?;
                 self.smooth = Some(Arc::new(rhi::FRHIMaterialShader {
+                    vertex_code: None,
                     code: Arc::new(code),
                     resources: Vec::new(),
                     uniforms: Vec::new(),
@@ -486,6 +532,7 @@ impl FMeshPassProcessor {
                     vertex_color: false,
                     extra_uv: [0; 2],
                     object_bounds: false,
+                    sky_light: false,
                     tangent_space: false,
                 }));
             }
@@ -535,7 +582,11 @@ impl FMeshPassProcessor {
         program: Option<&Arc<FMaterialProgram>>,
     ) -> Result<Arc<rhi::FRHIMaterialShader>, String> {
         if let Some(source) = program
-            && source.opacity_output.is_some()
+            && (source.opacity_output.is_some()
+                || source
+                    .vertex_shader
+                    .as_ref()
+                    .is_some_and(|v| v.view_dependent() && !v.is_dynamic()))
         {
             return self
                 .permutation(source, 5)

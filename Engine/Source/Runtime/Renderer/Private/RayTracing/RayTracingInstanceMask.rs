@@ -188,8 +188,10 @@ pub(super) fn dynamic_geometry(
     batch: FStaticMeshBatch<'_>,
     masks: &[rhi::FRayTracingInstanceMaskAndFlags],
     clock: [f32; 2],
+    camera_origin: [f32; 3],
+    view_axes: [[f32; 3]; 3],
 ) -> Result<Option<Arc<[ue_engine::mesh::Triangle]>>, String> {
-    let Some(mut factory) = batch.dynamic_vertices(clock) else {
+    let Some(mut factory) = batch.dynamic_vertices(camera_origin, view_axes, clock) else {
         return Ok(None);
     };
     if !masks.is_empty() && !masks.iter().any(|mask| mask.dynamic_geometry) {
@@ -205,6 +207,7 @@ pub(super) fn dynamic_geometry(
                     shape.faces()[face],
                     shape.normals().get(face).copied(),
                     shape.texture_coordinates().get(face).copied(),
+                    Some(shape.vertex_colors(face)),
                 )
                 .map_err(|e| format!("Displace ray tracing face {face}: {e}"))
         })

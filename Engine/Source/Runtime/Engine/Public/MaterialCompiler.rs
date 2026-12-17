@@ -234,7 +234,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=36|41|43|48..=53) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=36|41|43|45|47..=62) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -432,21 +432,39 @@ impl FMaterialProgram {
 
 #[path = "../Private/Materials/MaterialExpressionTextureObject.rs"]
 mod texture_object;
-use texture_object::FTextureObject;
 
 #[path = "../Private/Materials/MaterialAttributeDefinitions.rs"]
 mod attributes;
 
+type PinKey = (usize, i32, i32, [i32; 5]);
+
 enum FMaterialArgument {
-    Attributes(attributes::FMaterialAttributes),
-    Value(Register),
-    Texture(FTextureObject),
+    Value {
+        rgb: Register,
+        alpha: Option<Register>,
+    },
+    Pending(Pin),
 }
 
 struct Scope<'a> {
+    id: usize,
     bytes: &'a [u8],
     package: &'a FPackage,
     args: BTreeMap<Guid, FMaterialArgument>,
+    caller: Option<&'a Scope<'a>>,
+}
+
+impl<'a> Scope<'a> {
+    /// Construct a top-level scope with no bound function arguments.
+    fn root(bytes: &'a [u8], package: &'a FPackage) -> Self {
+        Self {
+            id: 0,
+            bytes,
+            package,
+            args: BTreeMap::new(),
+            caller: None,
+        }
+    }
 }
 
 pub struct FMaterialCompiler<'a> {
@@ -454,6 +472,9 @@ pub struct FMaterialCompiler<'a> {
     instances: &'a [UMaterialInstance],
     resolve: &'a Resolve<'a>,
     textures: BTreeMap<String, usize>,
+    reg_memo: BTreeMap<PinKey, Register>,
+    attr_memo: BTreeMap<PinKey, attributes::FMaterialAttributes>,
+    next_scope: usize,
     remaining: usize,
     dynamic: bool,
     particle: bool,
@@ -477,7 +498,10 @@ impl<'a> FMaterialCompiler<'a> {
             instances,
             resolve,
             textures: BTreeMap::new(),
-            remaining: 1024,
+            reg_memo: BTreeMap::new(),
+            attr_memo: BTreeMap::new(),
+            next_scope: 1,
+            remaining: 16384,
             dynamic: false,
             particle: false,
             sprite_uv: false,
@@ -510,11 +534,7 @@ impl<'a> FMaterialCompiler<'a> {
         let pin = Pin::from_package(package, field.data, Some(false))
             .map_err(|e| format!("Mask input: {e}"))?;
         let mut compiler = Self::new(&[], resolve);
-        let scope = Scope {
-            bytes,
-            package,
-            args: BTreeMap::new(),
-        };
+        let scope = Scope::root(bytes, package);
         compiler.program.color = match pin.constant {
             Some(Value::Scalar(value)) => compiler.push(0, [value; 3]),
             _ => compiler.emit(&scope, pin, 0),
@@ -545,11 +565,7 @@ impl<'a> FMaterialCompiler<'a> {
         let pin = Pin::from_package(package, field.data, Some(true))
             .map_err(|e| format!("Color input: {e}"))?;
         let mut compiler = Self::new(instances, resolve);
-        let scope = Scope {
-            bytes,
-            package,
-            args: BTreeMap::new(),
-        };
+        let scope = Scope::root(bytes, package);
         compiler.program.color = match pin.constant {
             Some(Value::Vector([r, g, b, _])) => compiler.push(0, [r, g, b]),
             _ => compiler.emit(&scope, pin, 0),
@@ -638,11 +654,7 @@ impl<'a> FMaterialCompiler<'a> {
             EBlendMode::read(bytes, package).map_err(|e| format!("Surface policy: {e}"))?;
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Material roots failed: {e}"))?;
-        let scope = Scope {
-            bytes,
-            package,
-            args: BTreeMap::new(),
-        };
+        let scope = Scope::root(bytes, package);
         let (model, volume) =
             Self::shading_model(&scope).map_err(|e| format!("Material settings: {e}"))?;
         compiler.program.volume_domain = volume;
@@ -858,6 +870,13 @@ impl<'a> FMaterialCompiler<'a> {
             Some(index) => index,
             None if volume
                 || compiler.program.emissive_output.is_some()
+                || compiler.program.vertex_shader.is_some()
+                || compiler.program.normal_output.is_some()
+                || compiler.program.roughness_output.is_some()
+                || compiler.program.metallic_output.is_some()
+                || compiler.program.specular_output.is_some()
+                || compiler.program.opacity_output.is_some()
+                || compiler.program.ambient_occlusion.is_some()
                 || model != EMaterialShadingModel::DefaultLit =>
             {
                 compiler
@@ -940,10 +959,28 @@ impl<'a> FMaterialCompiler<'a> {
     /// Count register operands separately from swizzles, texture IDs and literals.
     fn arity(op: f32) -> usize {
         match op as u8 {
-            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 => 1,
-            4..=7 | 28 | 33 | 45 | 49 => 2,
-            10 | 26 | 27 | 34 => 3,
+            3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
+            4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
+            10 | 26 | 27 | 34 | 55 => 3,
             _ => 0,
+        }
+    }
+
+    /// Create an isolated child scope with a unique cache identifier.
+    fn child_scope<'s>(
+        &mut self,
+        bytes: &'s [u8],
+        package: &'s FPackage,
+        args: BTreeMap<Guid, FMaterialArgument>,
+    ) -> Scope<'s> {
+        let id = self.next_scope;
+        self.next_scope += 1;
+        Scope {
+            id,
+            bytes,
+            package,
+            args,
+            caller: None,
         }
     }
 
@@ -1159,8 +1196,8 @@ impl<'a> FMaterialCompiler<'a> {
         Pin::from_package(p, tag.data, None).map_err(|e| format!("Pin {key} failed: {e}"))
     }
 
-    /// Convert an unconnected function preview from its serialized FVector4.
-    fn preview_constant(package: &FPackage, fields: &[Tag<'_>]) -> Result<[f32; 3], String> {
+    /// Convert an unconnected function preview from its serialized FVector4 including alpha.
+    fn preview_constant(package: &FPackage, fields: &[Tag<'_>]) -> Result<[f32; 4], String> {
         let kind = if let Some(tag) = fields.iter().find(|t| t.name == "InputType") {
             package
                 .names
@@ -1187,11 +1224,12 @@ impl<'a> FMaterialCompiler<'a> {
                 n => return Err(format!("Invalid preview vector size {n}")),
             }
         }
-        let [x, y, z, _] = values;
+        let [x, y, z, w] = values;
         match kind.as_str() {
-            "FunctionInput_Scalar" => Ok([x; 3]),
-            "FunctionInput_Vector2" => Ok([x, y, 0.]),
-            "FunctionInput_Vector3" => Ok([x, y, z]),
+            "FunctionInput_Scalar" => Ok([x; 4]),
+            "FunctionInput_Vector2" => Ok([x, y, 0., 0.]),
+            "FunctionInput_Vector3" => Ok([x, y, z, 0.]),
+            "FunctionInput_Vector4" => Ok([x, y, z, w]),
             _ => Err(format!("Unsupported unconnected function input {kind}")),
         }
     }
@@ -1266,8 +1304,6 @@ impl<'a> FMaterialCompiler<'a> {
         let (bytes, func) = self
             .load_function(path)
             .map_err(|e| format!("Function {path} failed: {e}"))?;
-        let attribute_inputs = Self::attribute_inputs(&bytes, &func)
-            .map_err(|e| format!("Function {path} input types: {e}"))?;
         let mut args = BTreeMap::new();
         let inputs = if fields.iter().any(|f| f.name == "FunctionInputs") {
             ports("FunctionInputs", "FunctionExpressionInput")
@@ -1280,26 +1316,7 @@ impl<'a> FMaterialCompiler<'a> {
                 .map_err(|e| format!("Input identity failed: {e}"))?;
             let pin = Self::pin(package, &row, "Input")
                 .map_err(|e| format!("Input on {path} failed: {e}"))?;
-            if pin.expression == 0 {
-                continue;
-            }
-            let reg = if attribute_inputs.contains(&key) {
-                FMaterialArgument::Attributes(
-                    self.attributes(scope, pin, depth)
-                        .map_err(|e| format!("Layer argument {path}: {e}"))?,
-                )
-            } else if let Some(texture) = self
-                .texture_object(scope, &pin, depth)
-                .map_err(|e| format!("Texture argument of {path}: {e}"))?
-            {
-                FMaterialArgument::Texture(texture)
-            } else {
-                FMaterialArgument::Value(
-                    self.emit(scope, pin, depth)
-                        .map_err(|e| format!("Argument of {path} failed: {e}"))?,
-                )
-            };
-            if args.insert(key, reg).is_some() {
+            if pin.expression != 0 && args.insert(key, FMaterialArgument::Pending(pin)).is_some() {
                 return Err(format!("Duplicate pin {key:x?}"));
             }
         }
@@ -1318,17 +1335,10 @@ impl<'a> FMaterialCompiler<'a> {
             }
             let root =
                 Self::pin(&func, &tags, "A").map_err(|e| format!("Function result failed: {e}"))?;
-            return compile(
-                self,
-                &Scope {
-                    bytes: &bytes,
-                    package: &func,
-                    args,
-                },
-                root,
-                depth,
-            )
-            .map_err(|e| format!("{path} output {output} failed: {e}"));
+            let mut child = self.child_scope(&bytes, &func, args);
+            child.caller = Some(scope);
+            return compile(self, &child, root, depth)
+                .map_err(|e| format!("{path} output {output} failed: {e}"));
         }
         Err(format!("Unknown output {id:x?} on {path}"))
     }
@@ -1357,6 +1367,52 @@ impl<'a> FMaterialCompiler<'a> {
         Ok(index)
     }
 
+    /// Compose selected RGB channels and scalar alpha when a component mask includes channel four.
+    fn compose_alpha_mask(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        mask: [bool; 4],
+        depth: usize,
+    ) -> Result<Register, String> {
+        if pin.output != 0 {
+            return Err(format!("Unsupported four-channel swizzle {mask:?}"));
+        }
+        let alpha_src = self
+            .alpha_pin(scope, pin.clone())?
+            .ok_or("Missing alpha output")?;
+        let alpha = self
+            .emit(scope, alpha_src, depth)
+            .map_err(|e| format!("Emit alpha: {e}"))?;
+        let rgb: Vec<usize> = (0..3).filter(|&i| mask[i]).collect();
+        if rgb.is_empty() {
+            return Ok(alpha);
+        }
+        if rgb.len() > 2 {
+            return Err(format!("Unsupported four-channel swizzle {mask:?}"));
+        }
+        let color = self
+            .emit(scope, pin, depth)
+            .map_err(|e| format!("Emit mask input: {e}"))?;
+        let mut channels = Vec::with_capacity(rgb.len() + 1);
+        for channel in rgb {
+            channels.push(self.push(3, [color as f32, channel as f32, channel as f32])?);
+        }
+        channels.push(alpha);
+        let mut result = None;
+        for (axis, reg) in channels.into_iter().enumerate() {
+            let mut basis = [0.; 3];
+            basis[axis] = 1.;
+            let basis = self.push(0, basis)?;
+            let term = self.push(6, [reg as f32, basis as f32, 0.])?;
+            result = Some(match result {
+                Some(acc) => self.push(4, [acc as f32, term as f32, 0.])?,
+                None => term,
+            });
+        }
+        result.ok_or_else(|| "Empty alpha mask".into())
+    }
+
     /// Lower component masks to the original expression's alpha output or an RGB swizzle.
     fn component_mask(
         &mut self,
@@ -1365,36 +1421,10 @@ impl<'a> FMaterialCompiler<'a> {
         mask: [bool; 4],
         depth: usize,
     ) -> Result<Register, String> {
-        let mut pin =
+        let pin =
             Self::pin(scope.package, tags, "Input").map_err(|e| format!("Mask source: {e}"))?;
         if mask[3] {
-            if mask[..3].contains(&true) || pin.expression <= 0 || pin.output != 0 {
-                return Err(format!("Unsupported four-channel swizzle {mask:?}"));
-            }
-            let source = scope
-                .package
-                .exports
-                .get(pin.expression as usize - 1)
-                .ok_or("Missing mask source")?;
-            let class = scope
-                .package
-                .object(source.class)
-                .map_err(|e| format!("Read mask source class: {e}"))?;
-            match class {
-                "MaterialExpressionConstant4Vector" => pin.mask = [1, 0, 0, 0, 1],
-                "MaterialExpressionTextureSample"
-                | "MaterialExpressionTextureSampleParameter2D"
-                | "MaterialExpressionVectorParameter"
-                | "MaterialExpressionVertexColor"
-                | "MaterialExpressionParticleColor" => {
-                    pin.output = 4;
-                    pin.mask = [1, 0, 0, 0, 1];
-                }
-                _ => return Err(format!("Missing alpha output on {class}")),
-            }
-            return self
-                .emit(scope, pin, depth)
-                .map_err(|e| format!("Emit alpha: {e}"));
+            return self.compose_alpha_mask(scope, pin, mask, depth);
         }
         let mut selected = (0..3).filter(|&i| mask[i]);
         let first = selected.next().ok_or("No channels selected")?;
@@ -1467,13 +1497,188 @@ impl<'a> FMaterialCompiler<'a> {
             .map_err(|e| format!("Restore pivot: {e}"))
     }
 
-    /// Lower connected native expressions in dependency order, bounding recursive graphs.
+    /// Remap a pin to its scalar alpha source when a downstream node requests channel four.
+    fn alpha_pin(&self, scope: &Scope<'_>, pin: Pin) -> Result<Option<Pin>, String> {
+        let mut pin = pin
+            .routed(scope.bytes, scope.package, self.instances)
+            .map_err(|e| format!("Route alpha source: {e}"))?;
+        if pin.expression <= 0 || pin.output != 0 {
+            return Ok(None);
+        }
+        let source = scope
+            .package
+            .exports
+            .get(pin.expression as usize - 1)
+            .ok_or("Missing mask source")?;
+        let class = scope
+            .package
+            .object(source.class)
+            .map_err(|e| format!("Read mask source class: {e}"))?;
+        match class {
+            "MaterialExpressionConstant4Vector"
+            | "MaterialExpressionFunctionInput"
+            | "MaterialExpressionAppendVector" => {
+                pin.mask = [1, 0, 0, 0, 1];
+            }
+            "MaterialExpressionTextureSample"
+            | "MaterialExpressionTextureSampleParameter2D"
+            | "MaterialExpressionVectorParameter"
+            | "MaterialExpressionVertexColor"
+            | "MaterialExpressionParticleColor" => {
+                pin.output = 4;
+                pin.mask = [1, 0, 0, 0, 1];
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(pin))
+    }
+
+    /// Lower an If node using strict comparison semantics and optional thresholded equality branch.
+    fn emit_if(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let pin_opt = |key: &str| -> Result<Option<Pin>, String> {
+            let Some(tag) = tags.iter().find(|t| t.name == key) else {
+                return Ok(None);
+            };
+            Pin::from_package(p, tag.data, None)
+                .map(|v| (v.expression != 0).then_some(v))
+                .map_err(|e| format!("If.{key}: {e}"))
+        };
+        let a = self
+            .emit(
+                scope,
+                Self::pin(p, tags, "A").map_err(|e| format!("If.A: {e}"))?,
+                depth,
+            )
+            .map_err(|e| format!("If.A: {e}"))?;
+        let b = if let Some(pin) = pin_opt("B")? {
+            self.emit(scope, pin, depth)
+                .map_err(|e| format!("If.B: {e}"))?
+        } else {
+            let value = match tags.iter().find(|f| f.name == "ConstB") {
+                Some(tag) => {
+                    Value::components::<1>(tag.data).map_err(|e| format!("If.ConstB: {e}"))?[0]
+                }
+                None => 0.,
+            };
+            self.push(0, [value; 3])
+                .map_err(|e| format!("If default B: {e}"))?
+        };
+        let gt = self
+            .emit(
+                scope,
+                Self::pin(p, tags, "AGreaterThanB")
+                    .map_err(|e| format!("If.AGreaterThanB: {e}"))?,
+                depth,
+            )
+            .map_err(|e| format!("If.AGreaterThanB: {e}"))?;
+        let lt = self
+            .emit(
+                scope,
+                Self::pin(p, tags, "ALessThanB").map_err(|e| format!("If.ALessThanB: {e}"))?,
+                depth,
+            )
+            .map_err(|e| format!("If.ALessThanB: {e}"))?;
+        let b_minus_a = self.push(5, [b as f32, a as f32, 0.])?;
+        let branch = self.push(55, [b_minus_a as f32, lt as f32, gt as f32])?;
+        let Some(eq_pin) = pin_opt("AEqualsB")? else {
+            return Ok(branch);
+        };
+        let eq = self
+            .emit(scope, eq_pin, depth)
+            .map_err(|e| format!("If.AEqualsB: {e}"))?;
+        let threshold = match tags.iter().find(|f| f.name == "EqualsThreshold") {
+            Some(tag) => {
+                Value::components::<1>(tag.data).map_err(|e| format!("If.EqualsThreshold: {e}"))?[0]
+            }
+            None => 0.00001,
+        };
+        let diff = self.push(5, [a as f32, b as f32, 0.])?;
+        let dist = self.push(8, [diff as f32, 0., 0.])?;
+        let tol = self.push(0, [threshold; 3])?;
+        let exceeds = self.push(5, [dist as f32, tol as f32, 0.])?;
+        self.push(55, [exceeds as f32, branch as f32, eq as f32])
+    }
+
+    /// Lower connected native expressions once per caller scope and reuse shared DAG results.
     fn emit(&mut self, scope: &Scope<'_>, pin: Pin, depth: usize) -> Result<Register, String> {
-        if depth >= 48 || self.remaining == 0 {
+        let key = (scope.id, pin.expression, pin.output, pin.mask);
+        if let Some(&reg) = self.reg_memo.get(&key) {
+            return Ok(reg);
+        }
+        if depth >= 96 || self.remaining == 0 {
             return Err("Material expansion limit reached".into());
         }
         self.remaining -= 1;
-        let depth = depth + 1;
+        let reg = self.emit_uncached(scope, pin, depth + 1)?;
+        self.reg_memo.insert(key, reg);
+        Ok(reg)
+    }
+
+    /// Lower recognized HLSL custom nodes after compiling their bound named inputs.
+    fn emit_custom(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let text = |key: &str| {
+            tags.iter()
+                .find(|t| t.name == key)
+                .and_then(|t| FArchive::new(t.data).string().ok())
+                .unwrap_or_default()
+        };
+        let code = text("Code");
+        let compact: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+        let rows = if let Some(tag) = tags.iter().find(|t| t.name == "Inputs") {
+            tag.structures(&p.names, p.summary.property_version(), "CustomInput")
+                .map_err(|e| format!("Custom inputs: {e}"))?
+        } else {
+            Vec::new()
+        };
+        let mut args = BTreeMap::new();
+        for row in rows {
+            let name = Self::field(&row, "InputName")
+                .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)))
+                .map_err(|e| format!("Custom input name: {e}"))?;
+            if name != "None" {
+                let pin =
+                    Self::pin(p, &row, "Input").map_err(|e| format!("Custom input {name}: {e}"))?;
+                let reg = self
+                    .emit(scope, pin, depth)
+                    .map_err(|e| format!("Custom {name}: {e}"))?;
+                args.insert(name, reg);
+            }
+        }
+        match compact.as_str() {
+            "length(x)" | "return length(x);" if args.contains_key("x") => {
+                let x = args["x"];
+                self.push(if self.spatial { 15 } else { 62 }, [x as f32, 0., 0.])
+            }
+            "sign(x)" | "return sign(x);" if args.contains_key("x") => {
+                let x = args["x"];
+                self.push(if self.spatial { 16 } else { 61 }, [x as f32, 0., 0.])
+            }
+            _ => Err(format!(
+                "Unsupported Custom ({}): {code}",
+                text("Description")
+            )),
+        }
+    }
+
+    /// Evaluate a single node in a local DAG without inspecting the scope register memo.
+    fn emit_uncached(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        depth: usize,
+    ) -> Result<Register, String> {
         let p = scope.package;
         let pin = pin
             .routed(scope.bytes, p, self.instances)
@@ -1551,15 +1756,36 @@ impl<'a> FMaterialCompiler<'a> {
                 .call(scope, &tags, output, depth, Self::emit)
                 .map_err(|e| format!("{} failed: {e}", export.name)),
             "FunctionInput" => {
+                let alpha = pin.mask == [1, 0, 0, 0, 1];
                 let key = Self::guid(&tags, "Id").map_err(|e| format!("Input ID failed: {e}"))?;
                 if let Some(arg) = scope.args.get(&key) {
                     return match arg {
-                        FMaterialArgument::Value(index) => Ok(*index),
-                        FMaterialArgument::Attributes(_) => {
-                            Err("Expected a numeric function argument".into())
+                        FMaterialArgument::Value { alpha: a, .. } if alpha => {
+                            a.ok_or_else(|| "Missing function alpha argument".into())
                         }
-                        FMaterialArgument::Texture(binding) => {
-                            Err(format!("Texture {} needs a sampler", binding.path))
+                        FMaterialArgument::Value { rgb, .. } => Ok(*rgb),
+                        FMaterialArgument::Pending(caller_pin) => {
+                            let caller = scope.caller.ok_or("Missing function caller scope")?;
+                            let target = if alpha {
+                                let class = caller_pin
+                                    .routed(caller.bytes, caller.package, self.instances)
+                                    .ok()
+                                    .and_then(|r| {
+                                        caller
+                                            .package
+                                            .exports
+                                            .get(r.expression.checked_sub(1)? as usize)
+                                    })
+                                    .and_then(|e| caller.package.object(e.class).ok())
+                                    .unwrap_or("Unknown");
+                                self.alpha_pin(caller, caller_pin.clone())?.ok_or_else(|| {
+                                    format!("Missing function alpha argument ({class})")
+                                })?
+                            } else {
+                                caller_pin.clone()
+                            };
+                            self.emit(caller, target, depth)
+                                .map_err(|e| format!("Argument failed: {e}"))
                         }
                     };
                 }
@@ -1568,15 +1794,21 @@ impl<'a> FMaterialCompiler<'a> {
                         let preview = Self::pin(p, &tags, "Preview")
                             .map_err(|e| format!("Preview pin: {e}"))?;
                         if preview.expression != 0 {
+                            let target = if alpha {
+                                self.alpha_pin(scope, preview)?
+                                    .ok_or("Missing function preview alpha")?
+                            } else {
+                                preview
+                            };
                             return self
-                                .emit(scope, preview, depth)
+                                .emit(scope, target, depth)
                                 .map_err(|e| format!("Preview link: {e}"));
                         }
                     }
-                    let value = Self::preview_constant(p, &tags)
+                    let [r, g, b, w] = Self::preview_constant(p, &tags)
                         .map_err(|e| format!("Function preview: {e}"))?;
                     return self
-                        .push(0, value)
+                        .push(0, if alpha { [w; 3] } else { [r, g, b] })
                         .map_err(|e| format!("Preview literal: {e}"));
                 }
                 Err(format!("Unbound argument {key:x?}"))
@@ -1823,14 +2055,22 @@ impl<'a> FMaterialCompiler<'a> {
                 let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
                 self.push(12, [u, v, index as f32])
             }
-            "Length" | "Sign" if self.spatial => {
+            "Length" | "Sign" => {
                 let a = input(self, "Input").map_err(|e| format!("{kind} vector: {e}"))?;
-                self.push(if kind == "Length" { 15 } else { 16 }, [a as f32, 0., 0.])
+                let op = match (self.spatial, kind) {
+                    (true, "Length") => 15,
+                    (true, _) => 16,
+                    (false, "Length") => 62,
+                    (false, _) => 61,
+                };
+                self.push(op, [a as f32, 0., 0.])
             }
             "ObjectRadius" if self.spatial => self.push(32, [0.; 3]),
-            "ObjectPositionWS" if !self.spatial && !self.sprite_pixel => self.push(52, [0.; 3]),
+            "ObjectPositionWS" | "ActorPositionWS" if !self.spatial && !self.sprite_pixel => {
+                self.push(52, [0.; 3])
+            }
             "ObjectRadius" if !self.spatial && !self.sprite_pixel => self.push(53, [0.; 3]),
-            "ObjectPositionWS" if self.spatial => self.push(17, [0.; 3]),
+            "ObjectPositionWS" | "ActorPositionWS" if self.spatial => self.push(17, [0.; 3]),
             "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
             "WorldPosition" if self.spatial => {
                 let space = tags
@@ -1956,6 +2196,12 @@ impl<'a> FMaterialCompiler<'a> {
                 let value = input(self, "Input").map_err(|e| format!("Square root input: {e}"))?;
                 self.push(50, [value as f32, 0., 0.])
             }
+            "Fmod" => {
+                let a = input(self, "A").map_err(|e| format!("Fmod A: {e}"))?;
+                let b = input(self, "B").map_err(|e| format!("Fmod B: {e}"))?;
+                self.push(54, [a as f32, b as f32, 0.])
+            }
+            "If" => self.emit_if(scope, &tags, depth),
             "DepthFade" if !self.sprite_pixel && !self.spatial => {
                 let mut operand = |key: &str, field: &str, default: f32| {
                     if connected(key).map_err(|e| format!("Depth fade connection {key}: {e}"))? {
@@ -2016,6 +2262,19 @@ impl<'a> FMaterialCompiler<'a> {
                 self.push(33, [base as f32, exp as f32, 0.])
             }
             "AppendVector" => {
+                if pin.mask == [1, 0, 0, 0, 1] {
+                    let b = Self::pin(p, &tags, "B").map_err(|e| format!("Append alpha B: {e}"))?;
+                    if Self::is_pair(scope, &tags, "B").unwrap_or(false) {
+                        let reg = self
+                            .emit(scope, b, depth)
+                            .map_err(|e| format!("Append alpha pair: {e}"))?;
+                        return self.push(3, [reg as f32, 1., 1.]);
+                    }
+                    let target = self.alpha_pin(scope, b.clone())?.unwrap_or(b);
+                    return self
+                        .emit(scope, target, depth)
+                        .map_err(|e| format!("Append alpha: {e}"));
+                }
                 let x = input(self, "A").map_err(|e| format!("Append first component: {e}"))?;
                 let y = input(self, "B").map_err(|e| format!("Append second component: {e}"))?;
                 if Self::is_pair(scope, &tags, "A").map_err(|e| format!("Append width: {e}"))? {
@@ -2119,8 +2378,29 @@ impl<'a> FMaterialCompiler<'a> {
                         [0., 5., 0.04],
                     )
                 } else {
-                    if tags.iter().any(|t| t.name == "ClampMode") {
-                        return Err("Unsupported single-sided clamp".into());
+                    let clamp_mode = tags
+                        .iter()
+                        .find(|t| t.name == "ClampMode")
+                        .map(|t| p.names.resolve(&mut FArchive::new(t.data)))
+                        .transpose()
+                        .map_err(|e| format!("Clamp mode: {e}"))?;
+                    if let Some(op) = match clamp_mode.as_deref() {
+                        Some("CMODE_ClampMin") => Some((57u8, "Min", "MinDefault", 0.)),
+                        Some("CMODE_ClampMax") => Some((56u8, "Max", "MaxDefault", 1.)),
+                        None | Some("CMODE_Clamp") => None,
+                        Some(other) => return Err(format!("Unsupported clamp mode {other}")),
+                    } {
+                        let x = input(self, "Input").map_err(|e| format!("Compile Input: {e}"))?;
+                        let bound =
+                            if connected(op.1).map_err(|e| format!("Clamp input {}: {e}", op.1))? {
+                                input(self, op.1).map_err(|e| format!("Compile {}: {e}", op.1))?
+                            } else {
+                                let val = scalar(op.2, op.3)
+                                    .map_err(|e| format!("Clamp {}: {e}", op.2))?;
+                                self.push(0, [val; 3])
+                                    .map_err(|e| format!("Constant {}: {e}", op.1))?
+                            };
+                        return self.push(op.0, [x as f32, bound as f32, 0.]);
                     }
                     (
                         ["Input", "Min", "Max"],
@@ -2148,6 +2428,30 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(if fresnel { 26 } else { 27 }, args)
             }
+            "Min" | "Max" | "CrossProduct" => {
+                let a = if connected("A").map_err(|e| format!("{kind}.A check: {e}"))? {
+                    input(self, "A").map_err(|e| format!("{kind}.A: {e}"))?
+                } else if kind != "CrossProduct" {
+                    let v = scalar("ConstA", 0.)?;
+                    self.push(0, [v; 3])?
+                } else {
+                    return Err("Missing CrossProduct.A".into());
+                };
+                let b = if connected("B").map_err(|e| format!("{kind}.B check: {e}"))? {
+                    input(self, "B").map_err(|e| format!("{kind}.B: {e}"))?
+                } else if kind != "CrossProduct" {
+                    let v = scalar("ConstB", 1.)?;
+                    self.push(0, [v; 3])?
+                } else {
+                    return Err("Missing CrossProduct.B".into());
+                };
+                let op = match kind {
+                    "Min" => 56,
+                    "Max" => 57,
+                    _ => 58,
+                };
+                self.push(op, [a as f32, b as f32, 0.])
+            }
             "LinearInterpolate" => {
                 let mut operands = [0.; 3];
                 for (i, key) in ["A", "B", "Alpha"].into_iter().enumerate() {
@@ -2162,7 +2466,7 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 self.push(10, operands)
             }
-            "CameraPositionWS" if self.sprite_pixel => self.push(47, [0.; 3]),
+            "CameraPositionWS" => self.push(47, [0.; 3]),
             "ParticlePositionWS" if self.sprite_pixel => self.push(40, [0.; 3]),
             "CameraVectorWS" if !self.spatial => self.push(41, [0.; 3]),
             "PixelNormalWS" if self.sprite_pixel => {
@@ -2188,11 +2492,28 @@ impl<'a> FMaterialCompiler<'a> {
                 };
                 self.push(43, [normal as f32, 0., 0.])
             }
-            "Distance" if self.sprite_pixel => {
+            "Distance" => {
                 let a = input(self, "A").map_err(|e| format!("Distance A: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Distance B: {e}"))?;
                 self.push(45, [a as f32, b as f32, 0.])
             }
+            "SkyLightEnvMapSample" if !self.spatial && !self.sprite_pixel => {
+                let dir = if connected("Direction").map_err(|e| format!("Sky dir link: {e}"))? {
+                    input(self, "Direction").map_err(|e| format!("Sky dir: {e}"))?
+                } else {
+                    self.push(0, [0., 0., 1.])
+                        .map_err(|e| format!("Sky dir default: {e}"))?
+                };
+                let rough =
+                    if connected("Roughness").map_err(|e| format!("Sky roughness link: {e}"))? {
+                        input(self, "Roughness").map_err(|e| format!("Sky roughness: {e}"))?
+                    } else {
+                        self.push(0, [0.; 3])
+                            .map_err(|e| format!("Sky roughness default: {e}"))?
+                    };
+                self.push(60, [dir as f32, rough as f32, 0.])
+            }
+            "Custom" => self.emit_custom(scope, &tags, depth),
             "ParticleColor" if self.sprite_pixel && output <= 4 => {
                 self.push(37, [output as f32, 0., 0.])
             }
@@ -2206,7 +2527,7 @@ impl<'a> FMaterialCompiler<'a> {
             "ParticleColor" if !self.particle && output <= 4 => self.push(0, [1.; 3]),
             "ParticlePositionWS" if !self.particle => self.push(36, [0.; 3]),
             "ParticleSpeed" if !self.particle => self.push(0, [0.; 3]),
-            "Transform" if !self.spatial => {
+            "Transform" => {
                 let space = |key: &str, default: &str| -> Result<String, String> {
                     tags.iter()
                         .find(|field| field.name == key)
@@ -2221,11 +2542,14 @@ impl<'a> FMaterialCompiler<'a> {
                     .map_err(|e| format!("Vector target: {e}"))?;
                 let vector = input(self, "Input").map_err(|e| format!("Transform input: {e}"))?;
                 match (source.as_str(), target.as_str()) {
-                    ("TRANSFORMSOURCE_World", "TRANSFORM_Tangent") => {
+                    ("TRANSFORMSOURCE_World", "TRANSFORM_Tangent") if !self.spatial => {
                         self.push(48, [vector as f32, 0., 0.])
                     }
                     ("TRANSFORMSOURCE_View", "TRANSFORM_World") => {
                         self.push(35, [vector as f32, 0., 0.])
+                    }
+                    ("TRANSFORMSOURCE_Local", "TRANSFORM_World") if self.spatial => {
+                        self.push(59, [vector as f32, 0., 0.])
                     }
                     _ => Err(format!("Unsupported transform {source} to {target}")),
                 }
@@ -2242,7 +2566,7 @@ impl<'a> FMaterialCompiler<'a> {
                     },
                 )
             }
-            "VertexColor" if output <= 4 && !self.spatial && !self.sprite_pixel => {
+            "VertexColor" if output <= 4 && !self.sprite_pixel => {
                 self.push(51, [output as f32, 0., 0.])
             }
             "FontSampleParameter" | "FontSample" if output <= 4 => {

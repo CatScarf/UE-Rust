@@ -555,7 +555,7 @@ pub(super) fn opaque(
         let dynamic = index >= static_count;
         if dynamic {
             first_dynamic.get_or_insert(sections.len());
-            if caster || (cast_shadow && batch.vertex_time_key(clock).is_some()) {
+            if caster || (cast_shadow && batch.has_dynamic_displacement()) {
                 shadows.animated = true;
             }
         }
@@ -594,6 +594,9 @@ pub(super) fn opaque(
                     spans: command.main_spans(&volume, stream.origin, visible),
                     first,
                     count,
+                    vertex_bounds: batch.wpo_bounds().map(|(c, radius)| {
+                        (std::array::from_fn(|k| c[k] - stream.origin[k]), radius)
+                    }),
                     pixel_shader: material.pixel_shader,
                     textures: material.textures,
                 });
@@ -626,7 +629,8 @@ pub(super) fn opaque(
         let mut main_ranges = Vec::new();
         let mut shadow_ranges = Vec::new();
         let two_sided = batch.resource().is_some_and(|surface| surface.two_sided);
-        let mut vertex_factory = batch.dynamic_vertices(clock);
+        let mut vertex_factory =
+            batch.dynamic_vertices(view.origin, [view.right, view.up, view.forward], clock);
         let mut push_face = |vertices: &mut mesh_draw_commands::FMeshDrawCommandBuilder,
                              material: &mut super::mesh_pass::FMeshMaterialShader,
                              face: ue_engine::mesh::Triangle,
@@ -694,6 +698,7 @@ pub(super) fn opaque(
                         shape.faces()[triangle],
                         shape.normals().get(triangle).copied(),
                         shape.texture_coordinates().get(triangle).copied(),
+                        Some(shape.vertex_colors(triangle)),
                     )
                     .map_err(|e| format!("Displace primitive {i} triangle {triangle}: {e}"))?
             } else {
@@ -857,6 +862,9 @@ pub(super) fn opaque(
                 first,
                 count,
                 spans: command.main_spans(&volume, origin, visible),
+                vertex_bounds: batch
+                    .wpo_bounds()
+                    .map(|(c, radius)| (std::array::from_fn(|k| c[k] - origin[k]), radius)),
                 textures: material.textures,
                 pixel_shader: material.pixel_shader,
             });
@@ -975,6 +983,8 @@ pub(super) fn opaque(
         sv_position_to_translated_world: inverse,
         clock,
         origin: view.origin,
+        right: view.right,
+        up: view.up,
         forward: view.forward,
         sections,
         rect: [

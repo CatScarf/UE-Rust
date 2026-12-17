@@ -10,6 +10,7 @@ use std::{
 struct FMaterialInterface {
     card_capture: bool,
     scene_depth: bool,
+    sky_light: bool,
     translated_position: bool,
     tangent_space: bool,
     textures: usize,
@@ -54,6 +55,7 @@ impl FCompilerSession {
         let interface = FMaterialInterface {
             card_capture: expressions.contains("LumenCardBasePass("),
             scene_depth: expressions.contains("OpaqueDepth.Load("),
+            sky_light: expressions.contains("SkyLightCubemap.SampleLevel("),
             translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
             tangent_space: expressions.contains("AssembleTangentToWorld("),
             textures,
@@ -349,6 +351,15 @@ FMaterialView ResolveView(){return View;}
             .as_bytes(),
         );
     }
+    if interface.sky_light {
+        source.extend_from_slice(
+            format!(
+                "\nTextureCube SkyLightCubemap : register(t{});",
+                interface.textures + usize::from(interface.scene_depth)
+            )
+            .as_bytes(),
+        );
+    }
     for index in 0..interface.textures {
         source.extend_from_slice(
             format!("\nTexture2D MaterialTexture{index} : register(t{index});").as_bytes(),
@@ -477,6 +488,62 @@ impl FMaterialShaderCompiler {
         fs::write(&output, &bytes).map_err(|e| format!("Write GBuffer: {e}"))?;
         key.save(&output)
             .map_err(|e| format!("Save GBuffer key: {e}"))?;
+        Ok(bytes)
+    }
+
+    /// Compile a view-dependent SimpleElement-compatible material vertex shader via DXC.
+    pub fn compile_vertex(&mut self, source: &str) -> Result<Vec<u8>, String> {
+        if self.session.is_none() {
+            self.session =
+                Some(FCompilerSession::new().map_err(|e| format!("Open material compiler: {e}"))?);
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or("No material compiler session")?;
+        let args = [
+            "-HV",
+            "2021",
+            "-T",
+            "vs_6_0",
+            "-E",
+            "Main",
+            "-Ges",
+            "-WX",
+            "-DVERTEXSHADER=1",
+            "-Zpr",
+        ];
+        let mut key = session.key.clone();
+        key.append(source.as_bytes());
+        for arg in args {
+            key.append(arg.as_bytes());
+        }
+        let id = key.signature(&[]);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../../Intermediate/Shaders/D3D12/Materials")
+            .join(format!(
+                "{:032x}",
+                u128::from_le_bytes(std::array::from_fn(|i| id[i]))
+            ));
+        let output = dir.join("Vertex.dxil");
+        if key
+            .matches(&output)
+            .map_err(|e| format!("Check vertex DXIL: {e}"))?
+        {
+            return fs::read(output).map_err(|e| format!("Read vertex DXIL: {e}"));
+        }
+        let (bytes, _) = native::run(
+            &session.dxc,
+            &session.mount,
+            source.as_bytes(),
+            &args,
+            Vec::new(),
+        )
+        .map_err(|e| format!("Compile material vertex shader: {e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| format!("Create vertex cache: {e}"))?;
+        fs::write(&output, &bytes).map_err(|e| format!("Write vertex DXIL: {e}"))?;
+        key.save(&output)
+            .map_err(|e| format!("Save vertex DXIL key: {e}"))?;
         Ok(bytes)
     }
 }

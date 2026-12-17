@@ -145,11 +145,7 @@ impl FParticleSpriteMaterial {
                 )
             })
         {
-            let scope = super::Scope {
-                bytes,
-                package,
-                args: Default::default(),
-            };
+            let scope = super::Scope::root(bytes, package);
             let program = super::FParticleMaterialProgram::compile(&scope, &fields, resolve)
                 .map_err(|e| format!("Dynamic sprite: {e}"))?;
             material.sub_uv = Some(program.interpolate);
@@ -250,11 +246,7 @@ impl FParticleSpriteMaterial {
                 | "Divide",
                 _,
             ) => {
-                let scope = super::Scope {
-                    bytes,
-                    package: p,
-                    args: Default::default(),
-                };
+                let scope = super::Scope::root(bytes, p);
                 let mut compiler = FMaterialCompiler::new(&[], resolve);
                 compiler.sprite_uv = true;
                 compiler.program.color = compiler

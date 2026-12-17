@@ -397,6 +397,7 @@ pub struct FStaticMeshInstance {
     vertex_colors: Vec<[[u8; 4]; 3]>,
     extra_uvs: Vec<Vec<[[f32; 2]; 3]>>,
     uv0: Vec<[[f32; 2]; 3]>,
+    transform: FTransform,
     pub root: Option<crate::scene_component::USceneComponent>,
     pub slots: Vec<String>,
     groups: Vec<usize>,
@@ -659,12 +660,16 @@ impl FStaticMeshInstance {
         let size = array::from_fn(|i| high[i] - low[i]);
         let normals = Self::world_normals(&self.local_normals, next);
         let displaced = scene_proxy::FDisplacedMesh::build(
-            &self.sections,
-            &faces,
-            &normals,
-            &self.uv0,
-            center,
-            size,
+            scene_proxy::FDisplacementSource {
+                sections: &self.sections,
+                faces: &faces,
+                normals: &normals,
+                uv: &self.uv0,
+                colors: &self.vertex_colors,
+                center,
+                size,
+                transform: next,
+            },
             None,
         )
         .map_err(|e| format!("Reproject vertex offsets for {}: {e}", self.package))?;
@@ -672,6 +677,7 @@ impl FStaticMeshInstance {
             body.refit(next)
                 .map_err(|e| format!("Refit collision: {e}"))?
         }
+        self.transform = next;
         self.center = center;
         self.size = size;
         self.displaced = displaced;
@@ -796,6 +802,7 @@ impl FStaticMeshInstance {
             normals: Self::world_normals(&mesh.normals, t),
             vertex_colors: mesh.colors.clone(),
             uv0: mesh.uv0.clone(),
+            transform: t,
             extra_uvs: mesh.extra_uvs.clone(),
             slots: mesh.materials.clone(),
             groups: mesh.polygon_groups.clone(),
@@ -875,6 +882,7 @@ impl FStaticMeshInstance {
             normals: Vec::new(),
             vertex_colors: Vec::new(),
             uv0: Vec::new(),
+            transform: FTransform::identity(),
             extra_uvs: Vec::new(),
             slots: Vec::new(),
             groups: Vec::new(),

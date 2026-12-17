@@ -8,6 +8,7 @@ pub struct FHLSLMaterialTranslator {
     pub vertex_color: bool,
     pub extra_uv: [u8; 2],
     pub object_bounds: bool,
+    pub sky_light: bool,
 }
 
 impl FHLSLMaterialTranslator {
@@ -126,6 +127,12 @@ Out.MRT[2]=Capture.Target2;
             textures: Vec::new(),
             uses_uv: false,
             extra_uv: [0; 2],
+            sky_light: !matches!(attachment, 5 | 6)
+                && shader
+                    .expressions
+                    .iter()
+                    .zip(&live)
+                    .any(|((op, _), used)| *used && *op == 60),
             object_bounds: shader
                 .expressions
                 .iter()
@@ -267,12 +274,24 @@ Out.MRT[2]=Capture.Target2;
                 31 => format!("cos(r{a})"),
                 32 => format!("normalize(r{a})"),
                 // Screen Y increases downward, opposite the positive view-space Y axis.
-                36 => "ResolvedView.Origin".to_owned(),
+                36 | 47 => "ResolvedView.Origin".to_owned(),
+                54 => format!("fmod(r{a},r{b})"),
+                55 => format!("(r{a}.x>0?r{b}:r{t})"),
+                56 => format!("min(r{a},r{b})"),
+                57 => format!("max(r{a},r{b})"),
+                58 => format!("cross(r{a},r{b})"),
+                61 => format!("sign(r{a})"),
+                62 => format!("length(r{a}).xxx"),
+                60 if matches!(attachment, 5 | 6) => "float3(0,0,0)".to_owned(),
+                60 => format!(
+                    "SkyLightCubemap.SampleLevel(MaterialSampler,r{a},clamp(r{b}.x,0.0,1.0)*7.0).rgb"
+                ),
                 35 => format!(
                     "r{a}.x*normalize(ResolvedView.SVPositionToTranslatedWorld[0].xyz)-r{a}.y*normalize(ResolvedView.SVPositionToTranslatedWorld[1].xyz)+r{a}.z*ResolvedView.Forward"
                 ),
                 34 => format!("saturate((1-length(r{a})/max(r{b}.x,1e-5))/max(1-r{t}.x,1e-5)).xxx"),
                 43 => format!("reflect(normalize({position}),normalize(r{a}))"),
+                45 => format!("length(r{a}-r{b}).xxx"),
                 48 => format!(
                     "mul(AssembleTangentToWorld(Parameters.Position.xyz,float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)),r{a})"
                 ),

@@ -183,6 +183,14 @@ pub(super) enum FExpression {
     Sphere(usize, usize, usize),
     Power(usize, usize),
     Clamp(usize, usize, usize),
+    Fmod(usize, usize),
+    SelectPositive(usize, usize, usize),
+    Min(usize, usize),
+    Max(usize, usize),
+    Cross(usize, usize),
+    Distance(usize, usize),
+    Sign(usize),
+    Length(usize),
     Sample {
         texture: usize,
         uv: usize,
@@ -218,6 +226,14 @@ impl FExpression {
             33 if a < cursor && b < cursor => Self::Power(a, b),
             27 if a < cursor && b < cursor && c < cursor => Self::Clamp(a, b, c),
             10 if a < cursor && b < cursor && c < cursor => Self::Lerp(a, b, c),
+            54 if a < cursor && b < cursor => Self::Fmod(a, b),
+            55 if a < cursor && b < cursor && c < cursor => Self::SelectPositive(a, b, c),
+            56 if a < cursor && b < cursor => Self::Min(a, b),
+            57 if a < cursor && b < cursor => Self::Max(a, b),
+            58 if a < cursor && b < cursor => Self::Cross(a, b),
+            45 if a < cursor && b < cursor => Self::Distance(a, b),
+            61 if a < cursor => Self::Sign(a),
+            62 if a < cursor => Self::Length(a),
             11 | 14 if a < cursor && b <= 4 && c < images => Self::Sample {
                 texture: c,
                 uv: a,
@@ -264,6 +280,39 @@ impl FExpression {
             Self::Power(a, b) => std::array::from_fn(|i| r[a][i].max(0.).powf(r[b][i])),
             Self::Clamp(a, b, t) => std::array::from_fn(|i| r[a][i].max(r[b][i]).min(r[t][i])),
             Self::Lerp(a, b, t) => std::array::from_fn(|i| r[a][i] + r[t][i] * (r[b][i] - r[a][i])),
+            Self::Fmod(a, b) => std::array::from_fn(|i| r[a][i] % r[b][i]),
+            Self::SelectPositive(c, a, b) => {
+                if r[c][0] > 0. {
+                    r[a]
+                } else {
+                    r[b]
+                }
+            }
+            Self::Min(a, b) => std::array::from_fn(|i| r[a][i].min(r[b][i])),
+            Self::Max(a, b) => std::array::from_fn(|i| r[a][i].max(r[b][i])),
+            Self::Distance(a, b) => {
+                [(r[a][0] - r[b][0])
+                    .hypot(r[a][1] - r[b][1])
+                    .hypot(r[a][2] - r[b][2]); 3]
+            }
+            Self::Sign(a) => r[a].map(|x| {
+                if x > 0. {
+                    1.
+                } else if x < 0. {
+                    -1.
+                } else {
+                    0.
+                }
+            }),
+            Self::Length(a) => [r[a][0].hypot(r[a][1]).hypot(r[a][2]); 3],
+            Self::Cross(a, b) => {
+                let (u, v) = (r[a], r[b]);
+                [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ]
+            }
             Self::Sample {
                 texture,
                 uv,
@@ -271,6 +320,46 @@ impl FExpression {
                 normal,
             } => images[texture].sample(r[uv], output, normal),
         }
+    }
+
+    /// Lower one pose-independent expression node into HLSL vertex-shader code.
+    pub(super) fn hlsl(&self) -> Result<String, String> {
+        Ok(match *self {
+            Self::Constant([x, y, z]) => format!("float3({x:?},{y:?},{z:?})"),
+            Self::TexCoord([u, v]) => format!("float3(UV*float2({u:?},{v:?}),0)"),
+            Self::Mask(a, [c0, c1, c2]) => format!("float3(r{a}[{c0}],r{a}[{c1}],r{a}[{c2}])"),
+            Self::Arithmetic(4, a, b) => format!("r{a}+r{b}"),
+            Self::Arithmetic(5, a, b) => format!("r{a}-r{b}"),
+            Self::Arithmetic(6, a, b) => format!("r{a}*r{b}"),
+            Self::Arithmetic(_, a, b) => {
+                format!("r{a}/(max(abs(r{b}),1e-8)*(2*step(0,r{b})-1))")
+            }
+            Self::Quantize(op, a) => {
+                let name = ["ceil", "floor", "frac", "round", "trunc"][usize::from(op - 21)];
+                format!("{name}(r{a})")
+            }
+            Self::Absolute(a) => format!("abs(r{a})"),
+            Self::Saturate(a) => format!("saturate(r{a})"),
+            Self::Dot(a, b) => format!("dot(r{a},r{b}).xxx"),
+            Self::Normalize(a) => format!("(dot(r{a},r{a})>0?normalize(r{a}):float3(0,0,0))"),
+            Self::Sphere(o, r, h) => {
+                format!("saturate((1-length(r{o}.xy)/max(r{r}.x,1e-5))/max(1-r{h}.x,1e-5)).xxx")
+            }
+            Self::Power(a, b) => format!("pow(max(r{a},0.0),r{b})"),
+            Self::Clamp(a, b, t) => format!("min(max(r{a},r{b}),r{t})"),
+            Self::Lerp(a, b, t) => format!("lerp(r{a},r{b},r{t})"),
+            Self::Fmod(a, b) => format!("fmod(r{a},r{b})"),
+            Self::SelectPositive(c, a, b) => format!("(r{c}.x>0?r{a}:r{b})"),
+            Self::Min(a, b) => format!("min(r{a},r{b})"),
+            Self::Max(a, b) => format!("max(r{a},r{b})"),
+            Self::Distance(a, b) => format!("length(r{a}-r{b}).xxx"),
+            Self::Sign(a) => format!("sign(r{a})"),
+            Self::Length(a) => format!("length(r{a}).xxx"),
+            Self::Cross(a, b) => format!("cross(r{a},r{b})"),
+            Self::Sample { .. } => {
+                return Err("Texture sample in view-dependent vertex shader".into());
+            }
+        })
     }
 }
 

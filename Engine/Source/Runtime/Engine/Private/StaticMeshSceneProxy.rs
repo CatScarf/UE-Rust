@@ -1,6 +1,7 @@
 use super::{FMaterialResource, FStaticMeshInstance, FStaticMeshSection, Triangle};
 use crate::material_compiler::{FMaterialVertexParameters, FMaterialVertexShader};
 use geometry_core::TMeshAABBTree3;
+use ue_core::transform::FTransform;
 
 type Vector = [f32; 3];
 type TexCoords = [[f32; 2]; 3];
@@ -13,14 +14,20 @@ pub struct FDynamicMeshVertexFactory<'a> {
     clock: [f32; 2],
     center: Vector,
     radius: f32,
+    transform: FTransform,
+    camera_origin: Vector,
+    view_axes: [Vector; 3],
 }
 
 impl<'a> FDynamicMeshVertexFactory<'a> {
-    /// Bind the source bounds and the current view's game and real clocks once per draw.
+    /// Bind the source bounds, transform, and the current view's game and real clocks once per draw.
     pub(super) fn new(
         shader: &'a FMaterialVertexShader,
         center: Vector,
         size: Vector,
+        transform: FTransform,
+        camera_origin: Vector,
+        view_axes: [Vector; 3],
         clock: [f32; 2],
     ) -> Self {
         Self {
@@ -29,6 +36,9 @@ impl<'a> FDynamicMeshVertexFactory<'a> {
             clock,
             center,
             radius: 0.5 * size[0].hypot(size[1]).hypot(size[2]),
+            transform,
+            camera_origin,
+            view_axes,
         }
     }
 
@@ -38,15 +48,21 @@ impl<'a> FDynamicMeshVertexFactory<'a> {
         face: Triangle,
         normals: Option<Triangle>,
         uv: Option<TexCoords>,
+        colors: Option<[[u8; 4]; 3]>,
     ) -> Result<Triangle, String> {
         let normal = normals.unwrap_or_else(|| [FDisplacedMesh::normal(face); 3]);
         let corners = uv.unwrap_or_default();
+        let vertex_colors = colors.unwrap_or([[255; 4]; 3]);
         let mut result = face;
         for (corner, position) in result.iter_mut().enumerate() {
             let input = FMaterialVertexParameters {
                 position: *position,
                 normal: normal[corner],
                 uv: corners[corner],
+                color: vertex_colors[corner].map(|c| f32::from(c) / 255.),
+                transform: self.transform,
+                camera_origin: self.camera_origin,
+                view_axes: self.view_axes,
                 center: self.center,
                 radius: self.radius,
             };
@@ -57,6 +73,17 @@ impl<'a> FDynamicMeshVertexFactory<'a> {
         }
         Ok(result)
     }
+}
+
+pub(super) struct FDisplacementSource<'a> {
+    pub(super) sections: &'a [FStaticMeshSection],
+    pub(super) faces: &'a [Triangle],
+    pub(super) normals: &'a [Triangle],
+    pub(super) uv: &'a [TexCoords],
+    pub(super) colors: &'a [[[u8; 4]; 3]],
+    pub(super) center: Vector,
+    pub(super) size: Vector,
+    pub(super) transform: FTransform,
 }
 
 pub(super) struct FDisplacedMesh {
@@ -81,24 +108,37 @@ impl FDisplacedMesh {
 
     /// Deform only the affected polygon groups and leave the collision hierarchy intact.
     pub(super) fn build(
-        sections: &[FStaticMeshSection],
-        faces: &[Triangle],
-        normals: &[Triangle],
-        uv: &[TexCoords],
-        center: Vector,
-        size: Vector,
+        source: FDisplacementSource<'_>,
         replacement: Replacement<'_>,
     ) -> Result<Option<Self>, String> {
+        let FDisplacementSource {
+            sections,
+            faces,
+            normals,
+            uv,
+            colors,
+            center,
+            size,
+            transform,
+        } = source;
         let mut output = None;
         for section in sections {
             let Some(shader) = Self::shader(section, replacement) else {
                 continue;
             };
-            if shader.time_key([0.; 2]).is_some() {
+            if shader.is_dynamic() || shader.view_dependent() {
                 continue;
             }
             let vertices = output.get_or_insert_with(|| faces.to_vec());
-            let mut draw = FDynamicMeshVertexFactory::new(shader, center, size, [0.; 2]);
+            let mut draw = FDynamicMeshVertexFactory::new(
+                shader,
+                center,
+                size,
+                transform,
+                [0.; 3],
+                [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                [0.; 2],
+            );
             for &index in section.triangles() {
                 let triangle = faces
                     .get(index)
@@ -108,6 +148,7 @@ impl FDisplacedMesh {
                         *triangle,
                         normals.get(index).copied(),
                         uv.get(index).copied(),
+                        colors.get(index).copied(),
                     )
                     .map_err(|e| {
                         format!("Group {} triangle {index}: {e}", section.polygon_group)
@@ -158,12 +199,16 @@ impl FStaticMeshInstance {
         replacement: Replacement<'_>,
     ) -> Result<(), String> {
         let next = FDisplacedMesh::build(
-            sections,
-            &self.faces,
-            &self.normals,
-            &self.uv0,
-            self.center,
-            self.size,
+            FDisplacementSource {
+                sections,
+                faces: &self.faces,
+                normals: &self.normals,
+                uv: &self.uv0,
+                colors: &self.vertex_colors,
+                center: self.center,
+                size: self.size,
+                transform: self.transform,
+            },
             replacement,
         )
         .map_err(|e| format!("Evaluate vertex shader on {}: {e}", self.package))?;

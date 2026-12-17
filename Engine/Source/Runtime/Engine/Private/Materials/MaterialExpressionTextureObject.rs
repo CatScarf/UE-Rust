@@ -63,7 +63,7 @@ impl FMaterialCompiler<'_> {
         pin: &Pin,
         depth: usize,
     ) -> Result<Option<FTextureObject>, String> {
-        if depth >= 48 {
+        if depth >= 96 {
             return Err("Texture binding recursion limit".into());
         }
         let pin = pin
@@ -99,10 +99,13 @@ impl FMaterialCompiler<'_> {
         }
         let id = Self::guid(&tags, "Id").map_err(|e| format!("Function argument ID: {e}"))?;
         if let Some(arg) = scope.args.get(&id) {
-            return Ok(match arg {
-                FMaterialArgument::Texture(object) => Some(object.clone()),
-                FMaterialArgument::Value(_) | FMaterialArgument::Attributes(_) => None,
-            });
+            return match arg {
+                FMaterialArgument::Pending(caller_pin) => {
+                    let caller = scope.caller.ok_or("Missing function caller scope")?;
+                    self.texture_object(caller, caller_pin, depth + 1)
+                }
+                FMaterialArgument::Value { .. } => Ok(None),
+            };
         }
         if tags
             .iter()

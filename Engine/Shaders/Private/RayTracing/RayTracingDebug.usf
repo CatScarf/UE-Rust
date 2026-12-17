@@ -124,6 +124,16 @@ float3x3 MaterialExpression(uint op,float4 code,uint textures,float3 position,fl
             result[0]=op==21 ? ceil(a[0]) : op==22 ? floor(a[0]) : op==23 ? frac(a[0]) : op==24 ? round(a[0]) : trunc(a[0]);
             if(op==23){result[1]=a[1];result[2]=a[2];}
         }
+        else if(op==47)result[0]=Scene[0].xyz;
+        else if(op==54)result[0]=fmod(a[0],b[0]);
+        else if(op==55)result=(a[0].x>0 ? b : t);
+        else if(op==56)result[0]=min(a[0],b[0]);
+        else if(op==57)result[0]=max(a[0],b[0]);
+        else if(op==45)result[0]=length(a[0]-b[0]).xxx;
+        else if(op==58)result[0]=cross(a[0],b[0]);
+        else if(op==60)result[0]=0;
+        else if(op==61)result[0]=sign(a[0]);
+        else if(op==62)result[0]=length(a[0]).xxx;
         else if(op==10)
         {
             result[0]=lerp(a[0],b[0],t[0]);
@@ -165,9 +175,9 @@ float3 MaterialColorGrad(uint base,float3 position,float3 normal,float3 dx,float
         uint destination=encoded>>8;
         uint3 args=(uint3)code.yzw;
         float3x3 a=0,b=0,t=0;
-        if((op>=3 && op<=11) || op==14 || (op>=21 && op<=28) || op==30 || op==31)a=values[args.x];
-        if((op>=4 && op<=7) || op==10 || op==26 || op==27 || op==28)b=values[args.y];
-        if(op==10 || op==26 || op==27)t=values[args.z];
+        if((op>=3 && op<=11) || op==14 || (op>=21 && op<=28) || op==30 || op==31 || op==45 || (op>=54 && op<=62))a=values[args.x];
+        if((op>=4 && op<=7) || op==10 || op==26 || op==27 || op==28 || op==45 || (op>=54 && op<=60))b=values[args.y];
+        if(op==10 || op==26 || op==27 || op==55)t=values[args.z];
         values[destination==0 ? i : destination-1]=MaterialExpression(op,code,header.z,position,normal,dx,dy,coords,a,b,t);
     }
     uint roughness=(header.y>>6)&127;

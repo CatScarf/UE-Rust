@@ -53,8 +53,10 @@ impl FMeshParticleCollector<'_> {
             vertex_color: template.vertex_color,
             extra_uv: template.extra_uv,
             object_bounds: template.object_bounds,
+            sky_light: false,
             tangent_space: template.tangent_space,
             resources: template.resources.clone(),
+            vertex_code: None,
             code: template.code.clone(),
             uniforms,
         });
@@ -115,6 +117,7 @@ impl FMeshParticleCollector<'_> {
             translucent_distance: Some(distance),
             first,
             count,
+            vertex_bounds: None,
             pixel_shader: Some(pixel_shader),
             textures: shader.textures,
             spans: vec![rhi::FRHIMeshDrawSpan {

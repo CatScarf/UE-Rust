@@ -736,6 +736,16 @@ impl FSceneTextures {
         Ok(())
     }
 
+    /// Expose the convolved sky reflection cubemap resource for BasePass environment samples.
+    pub(super) fn sky_cubemap(&self) -> &ID3D12Resource {
+        &self.sky_capture.convolved.resource
+    }
+
+    /// Expose the full convolved cubemap SRV descriptor for dynamic material descriptor tables.
+    pub(super) fn sky_cube_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        FSkyLightCapture::srv(0, FSkyLightCapture::LEVELS)
+    }
+
     /// Expose the complete filtered pyramid to subsequent lighting passes.
     pub(super) fn sample_sky(&self, list: &ID3D12GraphicsCommandList) {
         self.bind_sky_table(list, FSkyLightCapture::SAMPLE_TABLE);

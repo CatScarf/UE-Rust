@@ -10,6 +10,7 @@ use std::sync::{Arc, Weak};
 #[derive(Clone)]
 struct FMaterialPipeline {
     scene_depth: Option<ID3D12Resource>,
+    sky_light: Option<ID3D12Resource>,
     uniforms: Option<FD3D12UniformBuffer>,
     raster_mode: Option<rhi::ERasterizerCullMode>,
     state: ID3D12PipelineState,
@@ -35,7 +36,9 @@ pub(super) struct FBasePass {
 }
 
 struct FDynamicPipeline {
+    vertex_code: Option<Weak<Vec<u8>>>,
     code: Weak<Vec<u8>>,
+    sky_light: bool,
     attachment: usize,
     textures: usize,
     extra_uv: bool,
@@ -58,8 +61,14 @@ impl FDynamicPipeline {
             && self.extra_uv == (shader.extra_uv[0] != 0)
             && self.vertex_color == shader.vertex_color
             && self.tangent_space == shader.tangent_space
+            && self.sky_light == shader.sky_light
             && self.textures == shader.resources.len()
             && self.code.ptr_eq(&Arc::downgrade(&shader.code))
+            && match (&self.vertex_code, &shader.vertex_code) {
+                (Some(a), Some(b)) => a.ptr_eq(&Arc::downgrade(b)),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -77,6 +86,7 @@ struct FIndexedDraw {
 }
 
 struct FSection {
+    vertex_bounds: Option<([f32; 3], f32)>,
     card: [Option<Box<FMaterialPipeline>>; 3],
     nanite: bool,
     opaque: bool,
@@ -91,6 +101,19 @@ struct FSection {
 }
 
 impl FSection {
+    /// Pack camera pose and object bounds into Transform[1] for GPU view-dependent WPO shaders.
+    fn wpo_constants(&self, view: &FPassView) -> Option<[[f32; 4]; 4]> {
+        let (center, radius) = self.vertex_bounds?;
+        let [cx, cy, cz] = view.wpo_camera;
+        let [r, u, f] = view.view_axes;
+        Some([
+            [cx, cy, cz, radius],
+            [r[0], r[1], r[2], center[0]],
+            [u[0], u[1], u[2], center[1]],
+            [f[0], f[1], f[2], center[2]],
+        ])
+    }
+
     /// Track determinant changes even when mirrored surfaces use the same two-sided PSO.
     fn facing(&self) -> rhi::ECardMaterialFacing {
         self.spans
@@ -399,6 +422,8 @@ impl FCardPass {
 }
 
 struct FPassView {
+    wpo_camera: [f32; 3],
+    view_axes: [[f32; 3]; 3],
     card_capture: Option<FCardPass>,
     shadows: rhi::FRHIShadowAtlas,
     cached_shadows: Vec<bool>,
@@ -583,8 +608,13 @@ impl FBasePass {
             )
             .map_err(|e| format!("Stage editor primitives: {e}"))?;
         self.materials.trim();
-        self.dynamic_pipelines
-            .retain(|pipeline| pipeline.code.strong_count() > 0);
+        self.dynamic_pipelines.retain(|pipeline| {
+            pipeline.code.strong_count() > 0
+                && pipeline
+                    .vertex_code
+                    .as_ref()
+                    .is_none_or(|v| v.strong_count() > 0)
+        });
         self.permutations
             .retain(|(code, _)| code.strong_count() > 0);
         self.views.resize_with(1 + additional.len(), || None);
@@ -612,6 +642,11 @@ impl FBasePass {
                     .iter()
                     .flatten()
                     .any(|view| &view.textures.depth == depth)
+            }) && pipeline.sky_light.as_ref().is_none_or(|sky| {
+                self.views
+                    .iter()
+                    .flatten()
+                    .any(|view| view.textures.sky_cubemap() == sky)
             })
         });
         Ok(())
@@ -753,7 +788,7 @@ impl FBasePass {
             .prepare_shadow(&rhi.device, pass.shadows.extent)
             .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
         let sections = self
-            .prepare_sections(rhi, pass, &textures.depth)
+            .prepare_sections(rhi, pass, &textures.depth, textures.sky_cubemap())
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
@@ -787,6 +822,8 @@ impl FBasePass {
             }
         });
         Ok(FPassView {
+            wpo_camera: std::array::from_fn(|k| pass.origin[k] - pass.geometry_origin[k]),
+            view_axes: [pass.right, pass.up, pass.forward],
             card_capture,
             dynamic,
             shadows: pass.shadows.clone(),
@@ -824,6 +861,7 @@ impl FBasePass {
         rhi: &mut FD3D12DynamicRHI,
         code: &Arc<rhi::FRHIMaterialShader>,
         scene_depth: Option<&ID3D12Resource>,
+        sky_light: Option<&ID3D12Resource>,
         raster_mode: Option<rhi::ERasterizerCullMode>,
     ) -> Result<FMaterialPipeline, String> {
         let key = std::sync::Arc::downgrade(code);
@@ -831,6 +869,7 @@ impl FBasePass {
             owner.ptr_eq(&key)
                 && pipeline.raster_mode == raster_mode
                 && pipeline.scene_depth.as_ref() == scene_depth
+                && pipeline.sky_light.as_ref() == sky_light
         }) {
             return Ok(pipeline.clone());
         }
@@ -850,7 +889,7 @@ impl FBasePass {
         layout[4].AlignedByteOffset = 16;
         let heap = self
             .materials
-            .table(rhi, &code.resources, scene_depth)
+            .table(rhi, &code.resources, scene_depth, sky_light)
             .map_err(|e| format!("Prepare material textures: {e}"))?;
         let shared = self
             .dynamic_pipelines
@@ -865,14 +904,17 @@ impl FBasePass {
                         && (shader.extra_uv[0] != 0) == (code.extra_uv[0] != 0)
                         && shader.vertex_color == code.vertex_color
                         && shader.tangent_space == code.tangent_space
+                        && shader.sky_light == code.sky_light
                         && shader.resources.len() == code.resources.len()
-                        && shader.code == code.code)
+                        && shader.code == code.code
+                        && shader.vertex_code == code.vertex_code)
                         .then(|| (existing.root.clone(), existing.state.clone()))
                 })
             });
         if let Some((root, state)) = shared {
             let pipeline = FMaterialPipeline {
                 scene_depth: scene_depth.cloned(),
+                sky_light: sky_light.cloned(),
                 uniforms,
                 heap,
                 root,
@@ -882,8 +924,12 @@ impl FBasePass {
             self.permutations.push((key, pipeline.clone()));
             return Ok(pipeline);
         }
-        let count = u32::try_from(code.resources.len() + usize::from(scene_depth.is_some()))
-            .map_err(|e| format!("Texture count: {e}"))?;
+        let count = u32::try_from(
+            code.resources.len()
+                + usize::from(scene_depth.is_some())
+                + usize::from(sky_light.is_some()),
+        )
+        .map_err(|e| format!("Texture count: {e}"))?;
         let root = if code.attachment == 6 {
             FSimpleElementBuffers::material_signature(&rhi.device, true, true, count.max(1), true)
                 .map_err(|e| format!("Card root signature: {e}"))?
@@ -896,7 +942,7 @@ impl FBasePass {
         let state = FD3D12DynamicRHI::graphics_pipeline(
             &rhi.device,
             &root,
-            &self.vertex_code,
+            code.vertex_code.as_deref().unwrap_or(&self.vertex_code),
             &code.code,
             |desc| {
                 desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
@@ -958,14 +1004,16 @@ impl FBasePass {
             },
         )
         .map_err(|e| format!("Create material PSO: {e}"))?;
-        if uniforms.is_some() {
+        if uniforms.is_some() || code.vertex_code.is_some() {
             self.dynamic_pipelines.push(FDynamicPipeline {
+                vertex_code: code.vertex_code.as_ref().map(Arc::downgrade),
                 code: Arc::downgrade(&code.code),
                 attachment: code.attachment,
                 textures: code.resources.len(),
                 extra_uv: code.extra_uv[0] != 0,
                 vertex_color: code.vertex_color,
                 tangent_space: code.tangent_space,
+                sky_light: code.sky_light,
                 raster_mode,
                 root: root.clone(),
                 state: state.clone(),
@@ -973,6 +1021,7 @@ impl FBasePass {
         }
         let pipeline = FMaterialPipeline {
             scene_depth: scene_depth.cloned(),
+            sky_light: sky_light.cloned(),
             uniforms,
             heap,
             root,
@@ -1010,6 +1059,7 @@ impl FBasePass {
                                     rhi,
                                     code,
                                     primary.scene_depth.as_ref(),
+                                    primary.sky_light.as_ref(),
                                     Some(mode),
                                 )
                                 .map_err(|e| format!("Resolve {mode:?} material: {e}"))?
@@ -1041,6 +1091,7 @@ impl FBasePass {
         rhi: &mut FD3D12DynamicRHI,
         pass: &FRHIBasePass,
         depth: &ID3D12Resource,
+        sky_cubemap: &ID3D12Resource,
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
         let mut card_modes = vec![[false; 3]; pass.sections.len()];
@@ -1147,6 +1198,7 @@ impl FBasePass {
                         rhi,
                         code,
                         matches!(expected, 4 | 7).then_some(depth),
+                        code.sky_light.then_some(sky_cubemap),
                         Some(first_mode),
                     )
                     .map_err(|e| format!("Section {}: {e}", section.first))?,
@@ -1165,7 +1217,7 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code, None, None)
+                    self.material_pipeline(rhi, code, None, None, None)
                         .map_err(|e| format!("Selection section {}: {e}", section.first))?,
                 )
             } else {
@@ -1185,7 +1237,7 @@ impl FBasePass {
                 for mode in rhi::ERasterizerCullMode::ALL {
                     if requested[index][mode as usize] {
                         let pipeline = self
-                            .material_pipeline(rhi, code, None, Some(mode))
+                            .material_pipeline(rhi, code, None, None, Some(mode))
                             .map_err(|e| {
                                 format!("Shadow section {} ({mode:?}): {e}", section.first)
                             })?;
@@ -1203,7 +1255,7 @@ impl FBasePass {
                 for mode in rhi::ERasterizerCullMode::ALL {
                     if card_modes[index][mode as usize] {
                         let pipeline = self
-                            .material_pipeline(rhi, code, None, Some(mode))
+                            .material_pipeline(rhi, code, None, None, Some(mode))
                             .map_err(|e| {
                                 format!("Card section {} ({mode:?}): {e}", section.first)
                             })?;
@@ -1214,6 +1266,7 @@ impl FBasePass {
                 return Err(format!("Missing card shader for section {index}"));
             }
             sections.push(FSection {
+                vertex_bounds: section.vertex_bounds,
                 card,
                 nanite: section.nanite,
                 shadow,
@@ -1242,6 +1295,7 @@ impl FBasePass {
     fn constants(
         list: &ID3D12GraphicsCommandList,
         transform: &[[f32; 4]; 4],
+        view_data: Option<[[f32; 4]; 4]>,
         channel: Option<usize>,
     ) {
         let weights = preview::FTexturePreview::weights(channel);
@@ -1249,7 +1303,12 @@ impl FBasePass {
         // SAFETY: The root signature declares two vertex matrices and twenty pixel constants.
         unsafe {
             list.SetGraphicsRoot32BitConstants(0, 16, transform.as_ptr().cast(), 0);
-            list.SetGraphicsRoot32BitConstants(0, 16, transform.as_ptr().cast(), 16);
+            list.SetGraphicsRoot32BitConstants(
+                0,
+                16,
+                view_data.as_ref().unwrap_or(transform).as_ptr().cast(),
+                16,
+            );
             list.SetGraphicsRoot32BitConstants(2, 20, weights.as_ptr().cast(), 0);
         }
     }
@@ -1333,6 +1392,8 @@ impl FBasePass {
                         .as_ref()
                         .is_some_and(|p| p.uniforms.is_some())
                     || next.pipeline.as_ref().is_some_and(|p| p.uniforms.is_some())
+                    || section.vertex_bounds.is_some()
+                    || next.vertex_bounds.is_some()
                     || heap(next) != binding
                     || next.pipeline.as_ref().map(|p| &p.state)
                         != section.pipeline.as_ref().map(|p| &p.state)
@@ -1360,7 +1421,7 @@ impl FBasePass {
                     if let Some(buffer) = &pso.uniforms {
                         buffer.bind(list)
                     }
-                    Self::constants(list, transform, None);
+                    Self::constants(list, transform, section.wpo_constants(view), None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
                     list.SetGraphicsRoot32BitConstant(
@@ -1370,7 +1431,7 @@ impl FBasePass {
                     );
                 } else {
                     list.SetGraphicsRootSignature(&self.geometry_root);
-                    Self::constants(list, transform, None);
+                    Self::constants(list, transform, None, None);
                     list.SetPipelineState(&default_pipeline[section.first_mode as usize]);
                 }
                 list.SetDescriptorHeaps(&[Some(binding.clone())]);
@@ -1732,7 +1793,7 @@ impl FBasePass {
                     if let Some(buffer) = &pso.uniforms {
                         buffer.bind(list)
                     }
-                    Self::constants(list, &face.transform, None);
+                    Self::constants(list, &face.transform, section.wpo_constants(view), None);
                     list.SetPipelineState(&pso.state);
                     list.SetGraphicsRoot32BitConstants(2, 25, camera.as_ptr().cast(), 0);
                     list.SetDescriptorHeaps(&[Some(binding.clone())]);
@@ -1812,7 +1873,7 @@ impl FBasePass {
             if let Some(buffer) = &pso.uniforms {
                 buffer.bind(list)
             }
-            Self::constants(list, &view.transform, None);
+            Self::constants(list, &view.transform, section.wpo_constants(view), None);
             list.SetPipelineState(&pso.state);
             list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
             list.SetGraphicsRoot32BitConstant(2, section.facing().determinant().to_bits(), 25);
@@ -1873,7 +1934,7 @@ impl FBasePass {
                 unsafe {
                     list.SetPipelineState(&self.scalar);
                 }
-                Self::constants(list, &identity, Some(component));
+                Self::constants(list, &identity, None, Some(component));
                 textures.sample(list, channel.attachment(), &shared.quad);
                 3
             }
@@ -1884,7 +1945,7 @@ impl FBasePass {
         unsafe {
             list.SetPipelineState(&self.resolve);
         }
-        Self::constants(list, &identity, None);
+        Self::constants(list, &identity, None, None);
         textures.sample(list, input, &shared.quad);
         textures.color.finish(list);
         Ok(())

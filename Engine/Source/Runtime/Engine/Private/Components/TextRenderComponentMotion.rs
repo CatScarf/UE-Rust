@@ -224,12 +224,16 @@ impl FStaticMeshInstance {
             self.size = [0.; 3];
         }
         self.displaced = FDisplacedMesh::build(
-            &self.sections,
-            &self.faces,
-            &self.normals,
-            &self.uv0,
-            self.center,
-            self.size,
+            super::scene_proxy::FDisplacementSource {
+                sections: &self.sections,
+                faces: &self.faces,
+                normals: &self.normals,
+                uv: &self.uv0,
+                colors: &self.vertex_colors,
+                center: self.center,
+                size: self.size,
+                transform: self.transform,
+            },
             None,
         )
         .map_err(|e| format!("Text displacement: {e}"))?;

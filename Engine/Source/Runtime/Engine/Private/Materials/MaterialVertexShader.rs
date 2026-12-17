@@ -1,4 +1,5 @@
 use super::{FMaterialCompiler, Pin, Scope, Value, uniform};
+use ue_core::transform::FTransform;
 use uniform::{FExpression, FSourceTexture};
 
 type Vector = [f32; 3];
@@ -8,6 +9,10 @@ enum Operation {
     Normal,
     Center,
     Radius,
+    VertexColor(usize),
+    LocalToWorldVector(usize),
+    CameraPosition,
+    ViewToWorldVector(usize),
     Time { real: bool, period: f32 },
     Sine(usize),
     Cosine(usize),
@@ -25,6 +30,10 @@ pub struct FMaterialVertexParameters {
     pub position: Vector,
     pub normal: Vector,
     pub uv: [f32; 2],
+    pub color: [f32; 4],
+    pub transform: FTransform,
+    pub camera_origin: Vector,
+    pub view_axes: [Vector; 3],
     pub center: Vector,
     pub radius: f32,
 }
@@ -64,6 +73,10 @@ impl FMaterialCompiler<'_> {
                 2. => Operation::Normal,
                 17. => Operation::Center,
                 32. => Operation::Radius,
+                47. => Operation::CameraPosition,
+                35. if (row[1] as usize) < index => Operation::ViewToWorldVector(row[1] as usize),
+                51. if (row[1] as usize) <= 4 => Operation::VertexColor(row[1] as usize),
+                59. if (row[1] as usize) < index => Operation::LocalToWorldVector(row[1] as usize),
                 29. if matches!(row[1], 0. | 1.) && row[2].is_finite() => {
                     let real = row[1] != 0.;
                     clocks[usize::from(real)] = true;
@@ -91,9 +104,31 @@ impl FMaterialCompiler<'_> {
 }
 
 impl FMaterialVertexShader {
-    /// Mask unused clocks so a paused game does not invalidate game-time-only vertex streams.
+    /// Report whether CPU vertex displacement varies across frames with time clocks.
+    pub fn is_dynamic(&self) -> bool {
+        self.clocks.contains(&true)
+    }
+
+    /// Report whether vertex displacement reads camera position or view-space basis axes.
+    pub fn view_dependent(&self) -> bool {
+        self.code.iter().any(|op| {
+            matches!(
+                op,
+                Operation::CameraPosition | Operation::ViewToWorldVector(_)
+            )
+        })
+    }
+
+    /// Report whether vertex displacement reads mesh texture coordinate channel zero.
+    pub fn uses_uv(&self) -> bool {
+        self.code
+            .iter()
+            .any(|op| matches!(op, Operation::Expression(FExpression::TexCoord(_))))
+    }
+
+    /// Mask unused clocks so static and GPU-view-dependent sections remain cached on GPU.
     pub fn time_key(&self, clock: [f32; 2]) -> Option<[u32; 2]> {
-        self.clocks.contains(&true).then(|| {
+        self.is_dynamic().then(|| {
             std::array::from_fn(|i| {
                 if self.clocks[i] {
                     clock[i].to_bits()
@@ -101,6 +136,88 @@ impl FMaterialVertexShader {
                     0
                 }
             })
+        })
+    }
+
+    /// Emit a single vertex displacement operation as HLSL.
+    fn hlsl_op(op: &Operation) -> Result<String, String> {
+        Ok(match op {
+            Operation::Position => "InPositionHigh.xyz".to_owned(),
+            Operation::Normal => "Normal".to_owned(),
+            Operation::Center => "ObjectCenter".to_owned(),
+            Operation::Radius => "ObjectRadius.xxx".to_owned(),
+            Operation::CameraPosition => "CameraPosition".to_owned(),
+            Operation::ViewToWorldVector(s) => {
+                format!("(r{s}.x*ViewRight+r{s}.y*ViewUp+r{s}.z*ViewForward)")
+            }
+            Operation::Sine(s) => format!("sin(r{s})"),
+            Operation::Cosine(s) => format!("cos(r{s})"),
+            Operation::Expression(e) => e.hlsl()?,
+            Operation::VertexColor(_)
+            | Operation::LocalToWorldVector(_)
+            | Operation::Time { .. } => {
+                return Err("Unsupported node in view-dependent GPU vertex shader".into());
+            }
+        })
+    }
+
+    /// Generate the HLSL SimpleElement-compatible vertex shader when displacement depends on the view.
+    pub fn hlsl(&self) -> Result<Option<String>, String> {
+        if !self.view_dependent() || self.is_dynamic() {
+            return Ok(None);
+        }
+        let mut body = String::from(
+            "float4x4 Transform[2];\nvoid Main(in float4 InPositionHigh:ATTRIBUTE0,in float4 InPositionLow:ATTRIBUTE1,\n\
+            in float2 InTextureCoordinate:ATTRIBUTE2,in float4 InColor:ATTRIBUTE3,in float4 InHitProxyId:ATTRIBUTE4,\n\
+            out float2 OutTextureCoordinate:TEXCOORD0,out float4 OutColor:TEXCOORD1,\n\
+            out float4 OutHitProxyId:TEXCOORD2,out float4 OutPosition:SV_POSITION){\n\
+            float3 CameraPosition=Transform[1][0].xyz;\nfloat ObjectRadius=Transform[1][0].w;\n\
+            float3 ViewRight=Transform[1][1].xyz;\nfloat3 ViewUp=Transform[1][2].xyz;\n\
+            float3 ViewForward=Transform[1][3].xyz;\n\
+            float3 ObjectCenter=float3(Transform[1][1].w,Transform[1][2].w,Transform[1][3].w);\n\
+            float3 NormalRaw=InHitProxyId.xyz*2.0-1.0;\n\
+            float3 Normal=dot(NormalRaw,NormalRaw)>0.0?normalize(NormalRaw):float3(0,0,1);\n\
+            float2 UV=InTextureCoordinate;\n",
+        );
+        for (i, op) in self.code.iter().enumerate() {
+            body.push_str(&format!("float3 r{i}={};\n", Self::hlsl_op(op)?));
+        }
+        body.push_str(&format!(
+            "float3 Displaced=InPositionHigh.xyz+r{};\nOutPosition=mul(float4(Displaced,1.0),Transform[0]);\n\
+            OutTextureCoordinate=InTextureCoordinate;\nOutColor=InColor;\nOutHitProxyId=InHitProxyId;\n}}\n",
+            self.result
+        ));
+        Ok(Some(body))
+    }
+
+    /// Mask unused clocks and include view basis hashes when displacement depends on camera pose.
+    pub fn view_key(
+        &self,
+        clock: [f32; 2],
+        camera_origin: Vector,
+        view_axes: [Vector; 3],
+    ) -> Option<[u32; 2]> {
+        (self.is_dynamic() || self.view_dependent()).then(|| {
+            let mut key = std::array::from_fn(|i| {
+                if self.clocks[i] {
+                    clock[i].to_bits()
+                } else {
+                    0
+                }
+            });
+            if self.view_dependent() {
+                let mut h = 0xcbf29ce484222325u64;
+                for v in camera_origin
+                    .into_iter()
+                    .chain(view_axes.into_iter().flatten())
+                {
+                    h ^= u64::from(v.to_bits());
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+                key[0] ^= h as u32;
+                key[1] ^= (h >> 32) as u32;
+            }
+            key
         })
     }
 
@@ -125,6 +242,27 @@ impl FMaterialVertexShader {
                 Operation::Normal => input.normal,
                 Operation::Center => input.center,
                 Operation::Radius => [input.radius; 3],
+                Operation::VertexColor(ch) => {
+                    if *ch == 0 {
+                        [input.color[0], input.color[1], input.color[2]]
+                    } else {
+                        [input.color[*ch - 1]; 3]
+                    }
+                }
+                Operation::CameraPosition => input.camera_origin,
+                Operation::ViewToWorldVector(source) => {
+                    let v = values[*source];
+                    let [right, up, forward] = input.view_axes;
+                    std::array::from_fn(|axis| {
+                        v[0] * right[axis] + v[1] * up[axis] + v[2] * forward[axis]
+                    })
+                }
+                Operation::LocalToWorldVector(source) => {
+                    let v = values[*source];
+                    let t = input.transform;
+                    let scaled = std::array::from_fn(|axis| t.scale[axis] * f64::from(v[axis]));
+                    t.rotation.rotate(scaled).map(|c| c as f32)
+                }
                 Operation::Time { real, period } => {
                     let value = clock[usize::from(*real)];
                     [if *period == 0. {

@@ -11,7 +11,7 @@ impl FMaterialRegisters {
     /// Retain graph outputs until export and reclaim intermediates immediately after their last read.
     pub(super) fn allocate(program: &FMaterialProgram) -> Result<Self, String> {
         let count = program.instructions.len();
-        if count > 1024 {
+        if count > 16384 {
             return Err(format!("Invalid material instruction count {count}"));
         }
         let mut last: Vec<_> = (0..count).collect();

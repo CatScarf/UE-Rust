@@ -76,7 +76,13 @@ impl FMaterialCompiler<'_> {
                     let register = self
                         .emit(scope, pin, 0)
                         .map_err(|e| format!("Compile {port}: {e}"))?;
-                    args.insert(id, FMaterialArgument::Value(register));
+                    args.insert(
+                        id,
+                        FMaterialArgument::Value {
+                            rgb: register,
+                            alpha: None,
+                        },
+                    );
                 }
             } else {
                 let index = match port.as_str() {
@@ -94,11 +100,7 @@ impl FMaterialCompiler<'_> {
         if legacy.iter().any(Option::is_some) {
             return Err("Missing diffuse/specular conversion endpoint".into());
         }
-        let callee = Scope {
-            bytes: &bytes,
-            package: &package,
-            args,
-        };
+        let callee = self.child_scope(&bytes, &package, args);
         let mut registers = [0; 3];
         for (index, pin) in outputs.into_iter().enumerate() {
             let root = pin.ok_or_else(|| format!("Missing conversion output {index}"))?;

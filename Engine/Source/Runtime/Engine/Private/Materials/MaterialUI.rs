@@ -20,11 +20,7 @@ impl<'a> FMaterialCompiler<'a> {
             return Err("UI material requires destination blending".into());
         }
         compiler.program.blend = blend;
-        let scope = Scope {
-            bytes,
-            package,
-            args: Default::default(),
-        };
+        let scope = Scope::root(bytes, package);
         let fields =
             FMaterialInputs::fields(bytes, package).map_err(|e| format!("UI outputs: {e}"))?;
         let color = fields

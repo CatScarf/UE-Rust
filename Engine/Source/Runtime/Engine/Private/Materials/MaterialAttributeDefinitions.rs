@@ -1,12 +1,12 @@
 use super::{FMaterialArgument, FMaterialCompiler, Guid, Pin, Register};
 use super::{FPackage, Scope, Tag};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use ue_core::archive::FArchive;
 
 #[derive(Default, Clone)]
 pub(super) struct FMaterialAttributes(BTreeMap<&'static str, Register>);
 
-const FIELDS: [(&str, Guid, usize); 8] = [
+const FIELDS: [(&str, Guid, usize); 16] = [
     (
         "BaseColor",
         [0x69b8d336, 0x16ed4d49, 0x9aa49729, 0x2f050f7a],
@@ -28,6 +28,11 @@ const FIELDS: [(&str, Guid, usize); 8] = [
         3,
     ),
     (
+        "Anisotropy",
+        [0x55e2b4fb, 0xc1c54db2, 0x9f11875f, 0x7231eb1e],
+        4,
+    ),
+    (
         "EmissiveColor",
         [0xb769b54d, 0xd08d4440, 0xabc21ba6, 0xcd27d0e2],
         5,
@@ -46,6 +51,41 @@ const FIELDS: [(&str, Guid, usize); 8] = [
         "Normal",
         [0x0fa2821a, 0x200f4a4a, 0xb719b789, 0xc1259c64],
         8,
+    ),
+    (
+        "Tangent",
+        [0xd5f8e9cf, 0xcdc3468d, 0xb10e4465, 0x596a7bba],
+        9,
+    ),
+    (
+        "WorldPositionOffset",
+        [0xf905f895, 0xd5814314, 0x916d2434, 0x8c40ce9e],
+        10,
+    ),
+    (
+        "SubsurfaceColor",
+        [0x5b8fc679, 0x51ce4082, 0x9d777bee, 0xf4f72c44],
+        11,
+    ),
+    (
+        "CustomData0",
+        [0x9e502e69, 0x3c8f48fa, 0x94645cfd, 0x28e5428d],
+        12,
+    ),
+    (
+        "CustomData1",
+        [0xbe4f2ffd, 0x12fc4296, 0xb0124eea, 0x12c28d92],
+        13,
+    ),
+    (
+        "AmbientOcclusion",
+        [0xe8ebd0ad, 0xb1654cbe, 0xb079c3a8, 0xb39b9f15],
+        14,
+    ),
+    (
+        "Refraction",
+        [0xd0b0fa03, 0x14d74455, 0xa851bac5, 0x81a0788b],
+        15,
     ),
 ];
 
@@ -88,44 +128,33 @@ fn keys(p: &FPackage, fields: &[Tag<'_>], key: &str) -> Result<Vec<&'static str>
 }
 
 impl FMaterialCompiler<'_> {
-    /// Distinguish aggregate function parameters from numeric and texture pins.
-    pub(super) fn attribute_inputs(bytes: &[u8], p: &FPackage) -> Result<BTreeSet<Guid>, String> {
-        let mut result = BTreeSet::new();
-        for item in &p.exports {
-            if p.object(item.class) != Ok("MaterialExpressionFunctionInput") {
-                continue;
-            }
-            let fields = Tag::read(bytes, p, item)
-                .map_err(|e| format!("Read function input {}: {e}", item.name))?;
-            if let Some(t) = fields.iter().find(|t| t.name == "InputType")
-                && t.data.len() == 8
-            {
-                let name = p
-                    .names
-                    .resolve(&mut FArchive::new(t.data))
-                    .map_err(|e| format!("Function input enum: {e}"))?;
-                if name == "FunctionInput_MaterialAttributes" {
-                    result.insert(
-                        Self::guid(&fields, "Id")
-                            .map_err(|e| format!("Attribute input ID: {e}"))?,
-                    );
-                }
-            }
-        }
-        Ok(result)
-    }
-
-    /// Follow a struct-valued expression without treating the entire bundle as a float vector.
+    /// Follow a struct-valued expression once per caller scope and cache the resulting attribute bundle.
     pub(super) fn attributes(
         &mut self,
         scope: &Scope<'_>,
         pin: Pin,
         depth: usize,
     ) -> Result<FMaterialAttributes, String> {
-        if depth >= 48 || self.remaining == 0 {
+        let key = (scope.id, pin.expression, pin.output, pin.mask);
+        if let Some(cached) = self.attr_memo.get(&key) {
+            return Ok(cached.clone());
+        }
+        if depth >= 96 || self.remaining == 0 {
             return Err("Material layer recursion limit".into());
         }
         self.remaining -= 1;
+        let result = self.attributes_uncached(scope, pin, depth)?;
+        self.attr_memo.insert(key, result.clone());
+        Ok(result)
+    }
+
+    /// Resolve a struct-valued expression directly without checking the scope cache.
+    fn attributes_uncached(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        depth: usize,
+    ) -> Result<FMaterialAttributes, String> {
         let p = scope.package;
         let pin = pin
             .routed(scope.bytes, p, self.instances)
@@ -148,7 +177,10 @@ impl FMaterialCompiler<'_> {
             "MaterialExpressionFunctionInput" => {
                 let id = Self::guid(&fields, "Id").map_err(|e| format!("Layer parameter: {e}"))?;
                 match scope.args.get(&id) {
-                    Some(FMaterialArgument::Attributes(values)) => Ok(values.clone()),
+                    Some(FMaterialArgument::Pending(caller_pin)) => {
+                        let caller = scope.caller.ok_or("Missing layer caller scope")?;
+                        self.attributes(caller, caller_pin.clone(), depth)
+                    }
                     _ => Err(format!("Missing attribute argument {id:x?}")),
                 }
             }
@@ -247,8 +279,11 @@ impl FMaterialCompiler<'_> {
     fn default_attribute(&mut self, name: &str) -> Result<Register, String> {
         let default = match name {
             "Normal" => [0., 0., 1.],
+            "Tangent" => [1., 0., 0.],
             "Specular" | "Roughness" => [0.5; 3],
-            "Opacity" | "OpacityMask" => [1.; 3],
+            "CustomData1" => [0.1; 3],
+            "Opacity" | "OpacityMask" | "SubsurfaceColor" | "CustomData0" | "AmbientOcclusion"
+            | "Refraction" => [1.; 3],
             _ => [0.; 3],
         };
         self.push(0, default)
@@ -341,6 +376,10 @@ impl FMaterialCompiler<'_> {
         self.program.specular_output = get("Specular");
         self.program.roughness_output = get("Roughness");
         self.program.emissive_output = get("EmissiveColor");
+        self.program.subsurface_output = get("SubsurfaceColor");
+        self.program.custom_data0 = get("CustomData0");
+        self.program.ambient_occlusion = get("AmbientOcclusion");
+        self.program.refraction_output = get("Refraction");
         self.program.opacity_output = get("OpacityMask").or_else(|| get("Opacity"));
         Ok(())
     }

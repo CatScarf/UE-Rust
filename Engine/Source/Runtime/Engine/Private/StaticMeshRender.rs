@@ -128,6 +128,23 @@ impl<'a> FStaticMeshBatch<'a> {
         self.mesh.component_trace_bounds(first, last)
     }
 
+    /// Report whether this section's displacement changes dynamically per frame or camera view.
+    pub fn has_dynamic_displacement(self) -> bool {
+        self.resource()
+            .and_then(|r| r.program.as_ref())
+            .and_then(|p| p.vertex_shader.as_ref())
+            .is_some_and(|s| s.is_dynamic())
+    }
+
+    /// Return the static object center and bounding radius when displacement reads view inputs.
+    pub fn wpo_bounds(self) -> Option<([f32; 3], f32)> {
+        let shader = self.resource()?.program.as_ref()?.vertex_shader.as_ref()?;
+        (shader.view_dependent() && !shader.is_dynamic()).then(|| {
+            let [sx, sy, sz] = self.mesh.size;
+            (self.mesh.center, 0.5 * sx.hypot(sy).hypot(sz))
+        })
+    }
+
     /// Return only the time sources used by this section's live displacement expressions.
     pub fn vertex_time_key(self, clock: [f32; 2]) -> Option<[u32; 2]> {
         self.resource()?
@@ -138,9 +155,26 @@ impl<'a> FStaticMeshBatch<'a> {
             .time_key(clock)
     }
 
+    /// Return time and pose keys used by this section's live displacement expressions.
+    pub fn vertex_view_key(
+        self,
+        clock: [f32; 2],
+        camera_origin: [f32; 3],
+        view_axes: [[f32; 3]; 3],
+    ) -> Option<[u32; 2]> {
+        self.resource()?
+            .program
+            .as_ref()?
+            .vertex_shader
+            .as_ref()?
+            .view_key(clock, camera_origin, view_axes)
+    }
+
     /// Bind an animated section without changing the asset's static collision geometry.
     pub fn dynamic_vertices(
         self,
+        camera_origin: [f32; 3],
+        view_axes: [[f32; 3]; 3],
         clock: [f32; 2],
     ) -> Option<super::scene_proxy::FDynamicMeshVertexFactory<'a>> {
         let shader = self
@@ -149,18 +183,21 @@ impl<'a> FStaticMeshBatch<'a> {
             .as_ref()?
             .vertex_shader
             .as_deref()?;
-        shader.time_key(clock)?;
+        shader.is_dynamic().then_some(())?;
         Some(super::scene_proxy::FDynamicMeshVertexFactory::new(
             shader,
             self.mesh.center,
             self.mesh.size,
+            self.mesh.transform,
+            camera_origin,
+            view_axes,
             clock,
         ))
     }
 
     /// Separate changing materials and labels from stationary surfaces sharing an actor.
     pub fn is_transient(self) -> bool {
-        if self.mesh.motion.is_some() || self.vertex_time_key([0.; 2]).is_some() {
+        if self.mesh.motion.is_some() || self.has_dynamic_displacement() {
             return true;
         }
         if self.mesh.is_displaced() || self.section.is_none() {
@@ -455,12 +492,16 @@ impl FStaticMeshInstance {
         }
         let surface = value.surface.as_ref().and_then(|r| r.as_ref().ok());
         let next = super::scene_proxy::FDisplacedMesh::build(
-            &self.sections,
-            &self.faces,
-            &self.normals,
-            &self.uv0,
-            self.center,
-            self.size,
+            super::scene_proxy::FDisplacementSource {
+                sections: &self.sections,
+                faces: &self.faces,
+                normals: &self.normals,
+                uv: &self.uv0,
+                colors: &self.vertex_colors,
+                center: self.center,
+                size: self.size,
+                transform: self.transform,
+            },
             Some((index, surface)),
         )
         .map_err(|e| format!("Rebind vertex shader at {index}: {e}"))?;

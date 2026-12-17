@@ -70,6 +70,7 @@ fn screen_percentage() -> Result<(), String> {
 }
 mod localization;
 mod material;
+mod material_expressions;
 mod mesh;
 mod niagara_data_interfaces;
 mod niagara_simulation;
@@ -962,6 +963,12 @@ pub fn run() -> Result<(), String> {
     check("directional light", light::component)
         .map_err(|e| format!("Light component failed: {e}"))?;
     check("material input", material::inputs).map_err(|e| format!("Material links failed: {e}"))?;
+    let mut expr_result = Ok(());
+    check("material expressions", || {
+        expr_result = material_expressions::run()
+    })
+    .map_err(|e| format!("Material expression bench: {e}"))?;
+    expr_result.map_err(|e| format!("Material expression checks failed: {e}"))?;
     check("mesh description", mesh::description).map_err(|e| format!("Mesh description: {e}"))?;
     check("template packs", collision::packs).map_err(|e| format!("Content roots: {e}"))?;
     check("time limits", || {

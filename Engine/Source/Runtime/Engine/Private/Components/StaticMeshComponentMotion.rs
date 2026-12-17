@@ -174,12 +174,16 @@ impl FStaticMeshInstance {
         }
         let (center, size) = frame.bounds();
         let displaced = FDisplacedMesh::build(
-            &self.sections,
-            &frame.faces,
-            &frame.normals,
-            &self.uv0,
-            center,
-            size,
+            super::scene_proxy::FDisplacementSource {
+                sections: &self.sections,
+                faces: &frame.faces,
+                normals: &frame.normals,
+                uv: &self.uv0,
+                colors: &self.vertex_colors,
+                center,
+                size,
+                transform: self.transform,
+            },
             None,
         )
         .map_err(|e| format!("Component vertex offsets: {e}"))?;

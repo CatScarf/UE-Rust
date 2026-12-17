@@ -1,5 +1,5 @@
 use rhi::FRHIEyeAdaptationParameters;
-use ue_engine::{EViewModeIndex, FSceneView};
+use ue_engine::{EAutoExposureMethod, EViewModeIndex, FSceneView};
 
 /// Match the EV rate at the boundary between the two adaptation regimes.
 fn exponential_slope(speed: f32, distance: f32) -> f32 {
@@ -24,13 +24,13 @@ fn histogram_range(minimum: f32, maximum: f32, luminance_max: f32) -> [f32; 2] {
 }
 
 /// Translate blended camera and volume settings into scene-referred luminance and stop ranges.
-pub(super) fn parameters(
+pub fn parameters(
     view: &FSceneView,
     deferred: bool,
     quality: ue_engine::scalability::FQualityLevels,
 ) -> Option<FRHIEyeAdaptationParameters> {
     let settings = &view.post_process;
-    if !deferred || view.mode != EViewModeIndex::Lit || !settings.histogram_exposure {
+    if !deferred || view.mode != EViewModeIndex::Lit {
         return None;
     }
     let high = settings.auto_exposure_high_percent.clamp(1., 99.) * 0.01;
@@ -45,8 +45,15 @@ pub(super) fn parameters(
         };
         0.18 * white.max(0.)
     };
-    let upper = brightness(settings.auto_exposure_max_brightness);
-    let lower = brightness(settings.auto_exposure_min_brightness).min(upper);
+    let manual = settings.auto_exposure_method == EAutoExposureMethod::Manual;
+    let (lower, upper) = if manual {
+        let fixed = settings.manual_exposure_luminance(luminance_max) * 0.18;
+        (fixed, fixed)
+    } else {
+        let upper = brightness(settings.auto_exposure_max_brightness);
+        let lower = brightness(settings.auto_exposure_min_brightness).min(upper);
+        (lower, upper)
+    };
     let log_range = histogram_range(
         settings.histogram_log_min,
         settings.histogram_log_max,
@@ -57,8 +64,8 @@ pub(super) fn parameters(
         settings.auto_exposure_speed_up,
         settings.auto_exposure_speed_down,
     ];
-    let force_target = settings.auto_exposure_min_brightness
-        >= settings.auto_exposure_max_brightness
+    let force_target = manual
+        || settings.auto_exposure_min_brightness >= settings.auto_exposure_max_brightness
         || speed.iter().any(|&s| s < 0.);
     let gain = settings.bloom_intensity.max(0.) * settings.bloom_gaussian_intensity.max(0.) / 6.;
     let stages = if gain > 0. {

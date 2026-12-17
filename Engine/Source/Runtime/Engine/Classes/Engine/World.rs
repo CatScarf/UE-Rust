@@ -149,7 +149,7 @@ pub use engine_core as scalability;
 pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
-pub use scene::{EReflectionMethod, FPostProcessSettings};
+pub use scene::{EAutoExposureMethod, EReflectionMethod, FPostProcessSettings};
 pub use scene_view::{FMaterialPreview, FSceneView, FViewMatrices};
 #[path = "../GameFramework/Actor.rs"]
 mod actor;

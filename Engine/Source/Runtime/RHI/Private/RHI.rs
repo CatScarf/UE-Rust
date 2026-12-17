@@ -122,6 +122,8 @@ pub struct FGBufferVertex {
     pub normal: [f32; 3],
     pub properties: [f32; 4],
     pub base_color: [f32; 3],
+    pub vertex_color: [u8; 4],
+    pub extra_uv: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -162,12 +164,22 @@ pub struct FRHIGBufferTexture {
     pub components: [ERHITextureComponent; 4],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FRHIMaterialShader {
     pub extra_uv: [u8; 2],
     pub object_bounds: bool,
+    pub scene_depth: bool,
     pub sky_light: bool,
+    pub scene_color: bool,
+    pub custom_depth: bool,
+    pub custom_stencil: bool,
+    pub world_to_clip: bool,
+    pub view_size: bool,
+    pub world_to_local: bool,
+    pub local_to_world: bool,
     pub vertex_color: bool,
+    pub separate_color: bool,
+    pub separate_extra_uv: bool,
     pub uniforms: Vec<[f32; 4]>,
     pub tangent_space: bool,
     pub attachment: usize,
@@ -306,6 +318,7 @@ pub struct FRHIGBufferSection {
     pub nanite: bool,
     pub shadow_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
     pub selection_depth: Option<std::sync::Arc<FRHIMaterialShader>>,
+    pub custom_depth: Option<(u8, std::sync::Arc<FRHIMaterialShader>)>,
     pub translucent_distance: Option<f32>,
     pub spans: Vec<FRHIMeshDrawSpan>,
     pub vertex_bounds: Option<([f32; 3], f32)>,
@@ -1713,6 +1726,7 @@ pub enum ERHIScenePass {
     DeferredLighting,
     Reflections,
     Fog,
+    Translucency,
     PostProcessing,
     DumpGpu,
     Primary,

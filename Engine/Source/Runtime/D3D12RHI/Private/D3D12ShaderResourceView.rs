@@ -85,6 +85,31 @@ pub(super) struct FMaterialViews {
     entries: std::collections::BTreeMap<usize, FEntry>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FMaterialSceneSRVs<'a> {
+    pub depth: Option<&'a ID3D12Resource>,
+    pub sky_light: Option<&'a ID3D12Resource>,
+    pub scene_color: Option<&'a ID3D12Resource>,
+    pub custom_depth: Option<&'a ID3D12Resource>,
+    pub custom_stencil: Option<&'a ID3D12Resource>,
+}
+
+impl FMaterialSceneSRVs<'_> {
+    /// Count bound scene SRVs following the material's declared textures.
+    pub fn count(&self) -> usize {
+        [
+            self.depth,
+            self.sky_light,
+            self.scene_color,
+            self.custom_depth,
+            self.custom_stencil,
+        ]
+        .into_iter()
+        .filter(|r| r.is_some())
+        .count()
+    }
+}
+
 impl FMaterialViews {
     /// Release descriptors after their material binding and final frame reference expire.
     pub fn trim(&mut self) {
@@ -97,25 +122,22 @@ impl FMaterialViews {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         bindings: &[Arc<FRHIGBufferTexture>],
-        depth: Option<&ID3D12Resource>,
-        sky_light: Option<&ID3D12Resource>,
+        extra: FMaterialSceneSRVs<'_>,
     ) -> Result<Option<ID3D12DescriptorHeap>, String> {
-        if bindings.is_empty() && depth.is_none() && sky_light.is_none() {
+        let extra_count = extra.count();
+        if bindings.is_empty() && extra_count == 0 {
             return Ok(None);
         }
         if let [only] = bindings
-            && depth.is_none()
-            && sky_light.is_none()
+            && extra_count == 0
         {
             return self
                 .resolve(rhi, only)
                 .map(|srv| Some(srv.heap.clone()))
                 .map_err(|e| format!("Material texture: {e}"));
         }
-        let count = u32::try_from(
-            bindings.len() + usize::from(depth.is_some()) + usize::from(sky_light.is_some()),
-        )
-        .map_err(|e| format!("Material binding count: {e}"))?;
+        let count = u32::try_from(bindings.len() + extra_count)
+            .map_err(|e| format!("Material binding count: {e}"))?;
         let ty = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let desc = D3D12_DESCRIPTOR_HEAP_DESC {
             Type: ty,
@@ -151,28 +173,69 @@ impl FMaterialViews {
                     .CreateShaderResourceView(&srv.texture.resource, Some(&srv.desc), handle)
             }
         }
-        if let Some(resource) = depth {
-            let handle = D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: start + bindings.len() * stride,
-            };
+        let mut slot = bindings.len();
+        let next_handle = |idx: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: start + idx * stride,
+        };
+        if let Some(resource) = extra.depth {
             let view = super::render_target::FSceneTextures::depth_view();
             #[allow(unsafe_code)]
             // SAFETY: The descriptor slot is reserved for the retained typeless scene depth.
             unsafe {
                 rhi.device
-                    .CreateShaderResourceView(resource, Some(&view), handle)
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
             }
+            slot += 1;
         }
-        if let Some(resource) = sky_light {
-            let handle = D3D12_CPU_DESCRIPTOR_HANDLE {
-                ptr: start + (bindings.len() + usize::from(depth.is_some())) * stride,
-            };
+        if let Some(resource) = extra.sky_light {
             let view = super::render_target::FSceneTextures::sky_cube_view();
             #[allow(unsafe_code)]
             // SAFETY: The descriptor slot is reserved for the convolved sky reflection cubemap.
             unsafe {
                 rhi.device
-                    .CreateShaderResourceView(resource, Some(&view), handle)
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
+            }
+            slot += 1;
+        }
+        if let Some(resource) = extra.scene_color {
+            #[allow(unsafe_code)]
+            // SAFETY: The raw byte-address buffer remains alive and dword-aligned for the view.
+            unsafe {
+                let elements = (resource.GetDesc().Width / 4) as u32;
+                let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R32_TYPELESS,
+                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_SRV {
+                            NumElements: elements,
+                            Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                            ..Default::default()
+                        },
+                    },
+                };
+                rhi.device
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
+            }
+            slot += 1;
+        }
+        if let Some(resource) = extra.custom_depth {
+            let view = super::render_target::FSceneTextures::custom_depth_view();
+            #[allow(unsafe_code)]
+            // SAFETY: The descriptor slot is reserved for R24 CustomDepth samples.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
+            }
+            slot += 1;
+        }
+        if let Some(resource) = extra.custom_stencil {
+            let view = super::render_target::FSceneTextures::custom_stencil_view();
+            #[allow(unsafe_code)]
+            // SAFETY: The descriptor slot is reserved for G8 CustomStencil integer samples.
+            unsafe {
+                rhi.device
+                    .CreateShaderResourceView(resource, Some(&view), next_handle(slot));
             }
         }
         Ok(Some(heap))

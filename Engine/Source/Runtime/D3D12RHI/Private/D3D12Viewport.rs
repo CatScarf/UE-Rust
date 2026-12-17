@@ -161,7 +161,22 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.prepare_environment_brdf(table)
                 .map_err(|e| format!("Prepare system textures: {e}"))?;
         }
+        if let Some([_, _, _, _, x, y]) = frame.primary_view
+            && x > 0
+            && y > 0
+            && x <= 16384
+            && y <= 16384
+        {
+            eye_adaptation::FEyeAdaptationPass::configure(
+                self,
+                frame.eye_adaptation,
+                [x, y],
+                frame.base_pass.map_or(0., |p| p.clock[0]),
+            )
+            .map_err(|e| format!("Configure eye adaptation: {e}"))?;
+        }
         if let Some(mut pass) = self.base_pass.take() {
+            let scene_color = self.eye.linear_target().cloned();
             let result = pass.prepare(
                 self,
                 frame.base_pass,
@@ -170,6 +185,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 frame
                     .eye_adaptation
                     .map_or(1, |p| p.editor_primitive_samples),
+                scene_color,
             );
             self.base_pass = Some(pass);
             result.map_err(|e| format!("Prepare native GBuffer: {e}"))?;
@@ -274,13 +290,7 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 previous.as_ref().is_some_and(|p| p.deferred),
             )
             .map_err(|e| format!("Configure view fog: {e}"))?;
-            eye_adaptation::FEyeAdaptationPass::configure(
-                self,
-                frame.eye_adaptation,
-                [x, y],
-                frame.base_pass.map_or(0., |p| p.clock[0]),
-            )
-            .map_err(|e| format!("Configure eye adaptation: {e}"))?;
+
             self.reflections
                 .configure(frame.reflections, [x, y])
                 .map_err(|e| format!("Configure reflections: {e}"))?;
@@ -1466,6 +1476,17 @@ impl FD3D12DynamicRHI {
                                 self.screen_history
                                     .store(list, self.eye.linear_target(), &mut dump)
                                     .map_err(|e| format!("Store screen trace history: {e}"))?;
+                            }
+                            Pass::Translucency => {
+                                if let Some(pass) = self.base_pass.as_ref() {
+                                    pass.record_translucency(
+                                        list,
+                                        self.eye.linear_target(),
+                                        &mut dump,
+                                    )
+                                    .map_err(|e| format!("Rasterize translucent surfaces: {e}"))?;
+                                }
+                                self.eye.bind_parameters(list);
                             }
                             Pass::PostProcessing => {
                                 self.eye

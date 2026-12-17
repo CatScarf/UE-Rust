@@ -17,6 +17,8 @@ pub(super) struct FSceneTextures {
     sky_capture: FSkyLightCapture,
     probe_atlas: radiance_cache::FProbeAtlas,
     pub(super) depth: ID3D12Resource,
+    pub(super) custom_depth: ID3D12Resource,
+    custom_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     translucent_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
     pub(super) near_clip: f32,
     selection_dsv: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -925,6 +927,9 @@ impl FSceneTextures {
         let depth =
             hit_proxy::FSelectionTargets::depth_texture(device, size, DXGI_FORMAT_R32_TYPELESS)
                 .map_err(|e| format!("GBuffer depth: {e}"))?;
+        let custom_depth =
+            hit_proxy::FSelectionTargets::depth_texture(device, size, DXGI_FORMAT_R24G8_TYPELESS)
+                .map_err(|e| format!("Custom depth: {e}"))?;
         let heap = |kind, count, flags| -> Result<ID3D12DescriptorHeap, String> {
             let desc = D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: kind,
@@ -945,7 +950,7 @@ impl FSceneTextures {
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
         let dsv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-            3,
+            4,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer DSV: {e}"))?;
@@ -981,30 +986,39 @@ impl FSceneTextures {
         ];
         #[allow(unsafe_code)]
         // SAFETY: All resources and their typed descriptor slots belong to this device.
-        let (rtv_stride, srv_stride, selection_dsv, translucent_dsv) = unsafe {
+        let (rtv_stride, srv_stride, selection_dsv, translucent_dsv, custom_dsv) = unsafe {
             let mut slot = dsv.GetCPUDescriptorHandleForHeapStart();
+            let dsv_stride =
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
             let depth_view = D3D12_DEPTH_STENCIL_VIEW_DESC {
                 Format: DXGI_FORMAT_D32_FLOAT,
                 ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
                 ..Default::default()
             };
             device.CreateDepthStencilView(&depth, Some(&depth_view), slot);
-            slot.ptr +=
-                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
+            slot.ptr += dsv_stride;
             device.CreateDepthStencilView(&selection_depth, None, slot);
             let selection = slot;
-            slot.ptr +=
-                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV) as usize;
+            slot.ptr += dsv_stride;
             let read_only = D3D12_DEPTH_STENCIL_VIEW_DESC {
                 Flags: D3D12_DSV_FLAG_READ_ONLY_DEPTH,
                 ..depth_view
             };
             device.CreateDepthStencilView(&depth, Some(&read_only), slot);
+            let translucent = slot;
+            slot.ptr += dsv_stride;
+            let custom_view = D3D12_DEPTH_STENCIL_VIEW_DESC {
+                Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
+                ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            device.CreateDepthStencilView(&custom_depth, Some(&custom_view), slot);
             (
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize,
                 device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
                     as u64,
                 selection,
+                translucent,
                 slot,
             )
         };
@@ -1045,6 +1059,8 @@ impl FSceneTextures {
             color,
             images,
             depth,
+            custom_depth,
+            custom_dsv,
             near_clip: 0.,
             selection_dsv,
             translucent_dsv,
@@ -1079,6 +1095,21 @@ impl FSceneTextures {
     }
 
     /// Expose reversed-Z samples without changing the depth allocation.
+    /// Expose R24 CustomDepth samples without altering the D24S8 resource storage.
+    pub(super) fn custom_depth_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        let mut desc = Self::depth_view();
+        desc.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+        desc
+    }
+
+    /// Expose G8 CustomStencil samples on plane 1 as unsigned integer green channel.
+    pub(super) fn custom_stencil_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+        let mut desc = Self::depth_view();
+        desc.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+        desc.Anonymous.Texture2D.PlaneSlice = 1;
+        desc
+    }
+
     pub(super) fn depth_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
         D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R32_FLOAT,
@@ -1611,13 +1642,61 @@ impl FSceneTextures {
         }
     }
 
-    /// Preserve opaque depth and accumulate radiance with remaining light transmission in alpha.
-    pub(super) fn bind_translucency(&self, list: &ID3D12GraphicsCommandList) {
-        let target = self.target(Self::TRANSLUCENCY);
+    /// Switch primary scene depth into read-only sampling state for editor primitives.
+    pub(super) fn begin_editor_depth(&self, list: &ID3D12GraphicsCommandList) {
         FD3D12DynamicRHI::transition(
             list,
             &self.depth,
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
+            Self::TRANSLUCENT_DEPTH,
+        );
+    }
+
+    /// Restore writable primary scene depth after editor primitives.
+    pub(super) fn end_editor_depth(&self, list: &ID3D12GraphicsCommandList) {
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            Self::TRANSLUCENT_DEPTH,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE,
+        );
+    }
+
+    /// Bind and clear CustomDepth/CustomStencil DSV before rendering marked primitives.
+    pub(super) fn bind_custom_depth(&self, list: &ID3D12GraphicsCommandList) {
+        self.bind(list, 1);
+        #[allow(unsafe_code)]
+        // SAFETY: The D24S8 custom depth view belongs to this scene heap and remains live.
+        unsafe {
+            list.OMSetRenderTargets(0, None, false, Some(&self.custom_dsv));
+            list.ClearDepthStencilView(
+                self.custom_dsv,
+                D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
+                0.,
+                0,
+                &[],
+            );
+        }
+    }
+
+    /// Transition CustomDepth between writable and pixel-shader readable depth/stencil states.
+    pub(super) fn finish_custom_depth(&self, list: &ID3D12GraphicsCommandList, read: bool) {
+        let (from, to) = if read {
+            (D3D12_RESOURCE_STATE_DEPTH_WRITE, Self::TRANSLUCENT_DEPTH)
+        } else {
+            (Self::TRANSLUCENT_DEPTH, D3D12_RESOURCE_STATE_DEPTH_WRITE)
+        };
+        FD3D12DynamicRHI::transition(list, &self.custom_depth, from, to);
+    }
+
+    /// Preserve opaque depth and accumulate radiance with remaining light transmission in alpha.
+    pub(super) fn bind_translucency(&self, list: &ID3D12GraphicsCommandList) {
+        let target = self.target(Self::TRANSLUCENCY);
+        self.bind(list, 1);
+        FD3D12DynamicRHI::transition(
+            list,
+            &self.depth,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
             Self::TRANSLUCENT_DEPTH,
         );
         #[allow(unsafe_code)]
@@ -1645,12 +1724,16 @@ impl FSceneTextures {
 
     /// Restore the depth state expected by deferred resolve and the next frame.
     pub(super) fn finish_translucency(&self, list: &ID3D12GraphicsCommandList) {
-        FD3D12DynamicRHI::transition(
-            list,
-            &self.depth,
-            Self::TRANSLUCENT_DEPTH,
-            D3D12_RESOURCE_STATE_DEPTH_WRITE,
-        );
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        FD3D12DynamicRHI::transition(list, &self.depth, Self::TRANSLUCENT_DEPTH, read);
+        for index in [Self::TRANSLUCENCY, Self::MODULATION] {
+            FD3D12DynamicRHI::transition(
+                list,
+                &self.images[index],
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                read,
+            );
+        }
     }
 
     /// Make the attachments shader-readable for one deferred dispatch and restore them afterwards.
@@ -1680,13 +1763,20 @@ impl FSceneTextures {
             }
         }
         FD3D12DynamicRHI::transition(list, &self.depth, from, to);
-        for index in Self::DEFERRED.into_iter().chain([
-            Self::TRANSLUCENCY,
-            Self::MODULATION,
-            Self::SELECTION,
-            3,
-        ]) {
-            FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
+        if read {
+            for index in Self::DEFERRED.into_iter().chain([Self::SELECTION, 3]) {
+                FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
+            }
+        } else {
+            self.finish_custom_depth(list, false);
+            for index in Self::DEFERRED.into_iter().chain([
+                Self::TRANSLUCENCY,
+                Self::MODULATION,
+                Self::SELECTION,
+                3,
+            ]) {
+                FD3D12DynamicRHI::transition(list, &self.images[index], before, after);
+            }
         }
     }
 

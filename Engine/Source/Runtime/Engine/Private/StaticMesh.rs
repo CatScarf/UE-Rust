@@ -383,6 +383,7 @@ impl FPositionVertexBuffer {
 
 pub struct FStaticMeshInstance {
     pub(crate) card_build: Vec<crate::mesh_card_build::FMeshCardBuild>,
+    pub(crate) custom_depth_stencil: Option<u8>,
     pub landscape: Option<Box<landscape::ALandscapeProxy>>,
     original: Option<Box<Self>>,
     procedural_source: Option<Box<FMeshDescription>>,
@@ -771,6 +772,7 @@ impl FStaticMeshInstance {
             center,
             size,
             card_build: Vec::new(),
+            custom_depth_stencil: None,
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -851,6 +853,7 @@ impl FStaticMeshInstance {
             center,
             size,
             card_build: Vec::new(),
+            custom_depth_stencil: None,
             packed: Default::default(),
             original: None,
             procedural_source: None,
@@ -1026,6 +1029,8 @@ impl FStaticMeshScene {
                 .as_ref()
                 .and_then(|level| level.dynamic_materials.get(&i));
             let mut dynamic_slots = Vec::new();
+            let mut section_custom_depth = Vec::new();
+            let mut section_transforms = Vec::new();
             let mut text_materials = BTreeMap::new();
             let mut text_sections = Vec::new();
             let landscape = matches!(a.class.as_str(), "Landscape" | "LandscapeStreamingProxy")
@@ -1082,6 +1087,7 @@ impl FStaticMeshScene {
                             card_count += 1;
                             base
                         });
+                        let root_group = merged.slots.len();
                         merged
                             .append_part(
                                 (component.export, &component.root.name),
@@ -1094,6 +1100,11 @@ impl FStaticMeshScene {
                                 card_base,
                             )
                             .map_err(|e| format!("Root {}: {e}", a.label))?;
+                        merged.tag_sections(
+                            root_group,
+                            component.primitive.custom_depth_stencil(),
+                            *transform,
+                        );
                         if card_active {
                             card_sources.push(FCardSource::new(
                                 component.primitive,
@@ -1252,6 +1263,7 @@ impl FStaticMeshScene {
                             card_count += active_poses;
                             base
                         });
+                        let child_group = merged.slots.len();
                         merged
                             .append_part(
                                 (child.export, &child.name),
@@ -1266,6 +1278,16 @@ impl FStaticMeshScene {
                                 card_base,
                             )
                             .map_err(|e| format!("{}.{}: {e}", a.label, child.name))?;
+                        let child_world = if poses.len() == 1 {
+                            transform.child(poses[0], [false; 3])
+                        } else {
+                            *transform
+                        };
+                        merged.tag_sections(
+                            child_group,
+                            primitive.custom_depth_stencil(),
+                            child_world,
+                        );
                         if card_active {
                             card_sources.push(FCardSource::new(
                                 primitive,
@@ -1325,6 +1347,8 @@ impl FStaticMeshScene {
                 component_slots = merged.component_slots;
                 dynamic_slots = merged.dynamic_slots;
                 custom_rows = merged.custom_rows;
+                section_custom_depth = merged.section_custom_depth;
+                section_transforms = merged.section_transforms;
                 fallback_cards = merged.fallback_cards;
                 let render_data = FStaticMeshRenderData {
                     fallback: merged.fallback.map(Box::new),
@@ -1491,6 +1515,9 @@ impl FStaticMeshScene {
                                 })?;
                         }
                     } else {
+                        instance.custom_depth_stencil = root
+                            .as_ref()
+                            .and_then(|c| c.primitive.custom_depth_stencil());
                         let source = FCardSource::new(
                             root.as_ref()
                                 .map(|component| component.primitive)
@@ -1520,6 +1547,15 @@ impl FStaticMeshScene {
                         section.dynamic_material = section
                             .material_index
                             .and_then(|i| dynamic_slots.get(i).copied().flatten());
+                        section.custom_depth_stencil = section_custom_depth
+                            .get(section.polygon_group)
+                            .copied()
+                            .flatten()
+                            .or(instance.custom_depth_stencil);
+                        section.world_transform = section_transforms
+                            .get(section.polygon_group)
+                            .copied()
+                            .flatten();
                     }
                     Ok(Some(instance))
                 }

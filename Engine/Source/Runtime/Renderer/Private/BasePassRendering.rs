@@ -238,6 +238,80 @@ fn triangle_basis(
     })
 }
 
+/// Extract affine matrix rows in forward (local-to-world) or inverse (world-to-local) form.
+fn affine_rows(t: ue_core::transform::FTransform, inverse: bool) -> [[f32; 4]; 3] {
+    let origin = if inverse {
+        t.inverse_position([0.; 3])
+    } else {
+        t.position([0.; 3])
+    };
+    let cols = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|a| {
+        if inverse {
+            t.inverse_position(a)
+        } else {
+            t.position(a)
+        }
+    });
+    std::array::from_fn(|row| {
+        [
+            (cols[0][row] - origin[row]) as f32,
+            (cols[1][row] - origin[row]) as f32,
+            (cols[2][row] - origin[row]) as f32,
+            origin[row] as f32,
+        ]
+    })
+}
+
+/// Populate tail MaterialUniforms slots in exact FHLSLMaterialTranslator allocation order.
+fn push_tail_uniforms(
+    shader: &mut Option<std::sync::Arc<rhi::FRHIMaterialShader>>,
+    batch: ue_engine::mesh::FStaticMeshBatch<'_>,
+    world_to_clip: [[f32; 4]; 4],
+    view_size_inv: [f32; 4],
+) {
+    let Some(shader) = shader.as_mut() else {
+        return;
+    };
+    if !(shader.object_bounds
+        || shader.world_to_clip
+        || shader.view_size
+        || shader.world_to_local
+        || shader.local_to_world)
+    {
+        return;
+    }
+    let shader = std::sync::Arc::make_mut(shader);
+    if shader.object_bounds {
+        let (center, _) = batch.mesh.render_bounds();
+        let [x, y, z] = center;
+        let radius = batch
+            .mesh
+            .render_faces()
+            .iter()
+            .flatten()
+            .map(|p| (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2))
+            .fold(0f32, f32::max)
+            .sqrt();
+        shader.uniforms.push([x, y, z, radius]);
+    }
+    if shader.world_to_clip {
+        shader.uniforms.extend(world_to_clip);
+    }
+    if shader.view_size {
+        shader.uniforms.push(view_size_inv);
+    }
+    if shader.world_to_local {
+        shader
+            .uniforms
+            .extend(affine_rows(batch.world_transform(), true));
+    }
+    if shader.local_to_world {
+        shader
+            .uniforms
+            .extend(affine_rows(batch.world_transform(), false));
+    }
+}
+
 /// Bind opaque sections only when every visible material can run in the hardware pass.
 pub(super) fn opaque(
     view: &FSceneView,
@@ -290,6 +364,17 @@ pub(super) fn opaque(
     };
     let mut draw_index = 0u32;
     let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
+    let mut world_to_clip = transform;
+    let [wa, wb, wc, wd] = world_to_clip;
+    world_to_clip[3] = std::array::from_fn(|k| {
+        wd[k] - view.origin[0] * wa[k] - view.origin[1] * wb[k] - view.origin[2] * wc[k]
+    });
+    let view_size_inv = [
+        r.width() as f32,
+        r.height() as f32,
+        (r.width() as f32).recip(),
+        (r.height() as f32).recip(),
+    ];
     let volume = FConvexVolume::from_projection(transform, view.origin);
     let mut resident = mesh_draw_commands::FMeshDrawCommandBuilder::default();
     let mut transient = mesh_draw_commands::FMeshDrawCommandBuilder::default();
@@ -475,13 +560,18 @@ pub(super) fn opaque(
         draws.into_iter().enumerate()
     {
         let selected = deferred && visible && view.is_selected(i);
+        let custom_depth_stencil = if deferred && visible {
+            batch.custom_depth_stencil()
+        } else {
+            None
+        };
         let caster = cast_shadow
             && !shadows.projections.is_empty()
             && material
                 .pixel_shader
                 .as_ref()
                 .is_some_and(|shader| shader.attachment == 3);
-        let mut depth = if selected || caster {
+        let mut depth = if selected || caster || custom_depth_stencil.is_some() {
             let source = if view.surface_override.is_some() {
                 None
             } else {
@@ -515,25 +605,10 @@ pub(super) fn opaque(
         } else {
             None
         };
-        for shader in [&mut material.pixel_shader, &mut depth, &mut card_shader]
-            .into_iter()
-            .flatten()
-        {
-            if shader.object_bounds {
-                let shader = std::sync::Arc::make_mut(shader);
-                let (center, _) = batch.mesh.render_bounds();
-                let [x, y, z] = center;
-                let radius = batch
-                    .mesh
-                    .render_faces()
-                    .iter()
-                    .flatten()
-                    .map(|p| (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2))
-                    .fold(0f32, f32::max)
-                    .sqrt();
-                shader.uniforms.push([x, y, z, radius]);
-            }
+        for shader in [&mut material.pixel_shader, &mut depth, &mut card_shader] {
+            push_tail_uniforms(shader, batch, world_to_clip, view_size_inv);
         }
+        let custom_depth = custom_depth_stencil.and_then(|s| depth.clone().map(|c| (s, c)));
         let selection_depth = depth.clone().filter(|_| selected);
         let shadow_depth = depth.filter(|_| caster);
         let translucent_distance = if material
@@ -590,6 +665,7 @@ pub(super) fn opaque(
                     nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                     shadow_depth,
                     selection_depth,
+                    custom_depth,
                     translucent_distance,
                     spans: command.main_spans(&volume, stream.origin, visible),
                     first,
@@ -651,18 +727,16 @@ pub(super) fn opaque(
                 return Ok(Some(u32::MAX));
             };
             let resolved_coords = [c0, c1, c2];
-            let interpolants = if extra.is_some() {
-                extra
-            } else if let Some(rgba) = colors {
-                Some(rgba.map(|v| v.map(|c| f32::from(c) / 255.)))
-            } else if tangent_space {
+            let interpolants = if tangent_space {
                 match frame {
                     Some(f) => Some(f),
                     None if deferred => Some(triangle_basis(face, uv0, normals)),
                     None => return Err("Missing tangent basis".into()),
                 }
+            } else if extra.is_some() {
+                extra
             } else {
-                None
+                colors.map(|rgba| rgba.map(|v| v.map(|c| f32::from(c) / 255.)))
             };
             // Varying normals need the material shader's per-pixel normalization after interpolation.
             if material.pixel_shader.is_none()
@@ -684,9 +758,11 @@ pub(super) fn opaque(
                     coordinates: resolved_coords[corner],
                     position: std::array::from_fn(|axis| position[axis] - origin[axis]),
                     normal,
-                    // Translated material passes reuse the property slot for per-corner attributes.
+                    // Translated material passes reuse the property slot for the primary attribute.
                     properties: interpolants.map_or(properties, |basis| basis[corner]),
                     base_color: inputs.base_color,
+                    vertex_color: colors.map_or([255; 4], |rgba| rgba[corner]),
+                    extra_uv: extra.map_or([0.; 4], |uvs| uvs[corner]),
                 });
             }
             Ok(Some(first))
@@ -858,6 +934,7 @@ pub(super) fn opaque(
                 nanite: deferred && translucent_distance.is_none() && batch.uses_nanite(),
                 shadow_depth,
                 selection_depth,
+                custom_depth,
                 translucent_distance,
                 first,
                 count,

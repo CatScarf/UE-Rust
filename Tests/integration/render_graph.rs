@@ -42,6 +42,7 @@ pub fn run() -> Result<(), String> {
                 view.screen_probes
             );
             assert_eq!(recorded.contains(&Pass::Reflections), view.reflections);
+            assert_eq!(recorded.contains(&Pass::Translucency), view.deferred);
             assert_eq!(recorded.contains(&Pass::DumpGpu), view.dump);
             assert_eq!(
                 recorded.last(),

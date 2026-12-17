@@ -272,6 +272,60 @@ pub fn film() {
     let bright = settings.film_curve(0.36);
     settings.auto_exposure_bias = 1.;
     assert!((settings.film_curve(0.18) - bright).abs() < 0.0001);
+    check_manual_physical_camera_exposure();
+}
+
+/// Verify UE6 physical camera calibration for AEM_Manual and active post-processing.
+fn check_manual_physical_camera_exposure() {
+    use ue_engine::post_process_volume::{APostProcessVolume, FPostProcessOverrides};
+    use ue_engine::{EAutoExposureMethod, EViewModeIndex, FPostProcessSettings, FSceneView};
+    assert_eq!(
+        EAutoExposureMethod::parse("0"),
+        Ok(EAutoExposureMethod::Histogram)
+    );
+    assert_eq!(
+        EAutoExposureMethod::parse("AEM_Basic"),
+        Ok(EAutoExposureMethod::Basic)
+    );
+    assert_eq!(
+        EAutoExposureMethod::parse("AEM_Manual"),
+        Ok(EAutoExposureMethod::Manual)
+    );
+    assert!(EAutoExposureMethod::parse("AEM_Invalid").is_err());
+    let mut defaults = FPostProcessSettings::default();
+    assert!((defaults.manual_exposure_luminance(1.) - 960.).abs() < 1e-3);
+    defaults.auto_exposure_apply_physical_camera_exposure = false;
+    assert_eq!(defaults.manual_exposure_luminance(1.), 1.);
+    let volume = APostProcessVolume {
+        unbound: true,
+        priority: 1.,
+        blend_weight: 1.,
+        bounds: None,
+        overrides: FPostProcessOverrides {
+            auto_exposure_method: Some(EAutoExposureMethod::Manual),
+            auto_exposure_bias: Some(12.),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut settings = FPostProcessSettings::default();
+    volume.apply([0.; 3], &mut settings);
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 1280, 720), 0., 0., 1.);
+    view.mode = EViewModeIndex::Lit;
+    view.post_process = settings;
+    let q = ue_engine::scalability::FQualityLevels::default();
+    let Some(manual) = renderer::eye_adaptation::parameters(&view, true, q) else {
+        panic!("Missing");
+    };
+    assert!(manual.force_target && (manual.luminance[0] - 960. * 0.18).abs() < 1e-2);
+    assert_eq!(manual.luminance[0], manual.luminance[1]);
+    assert!(
+        ((manual.compensation_settings / (manual.luminance[0] / 0.18)) - 4096. / 960.).abs() < 1e-3
+    );
+    view.post_process.auto_exposure_method = EAutoExposureMethod::Basic;
+    assert!(renderer::eye_adaptation::parameters(&view, true, q).is_some());
+    view.mode = EViewModeIndex::Unlit;
+    assert!(renderer::eye_adaptation::parameters(&view, true, q).is_none());
 }
 
 /// Exercise weighted asset sampling and the half-precision exposure curve texture.

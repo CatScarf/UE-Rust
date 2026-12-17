@@ -236,21 +236,30 @@ impl FMeshMaterialShader {
             specular: program.specular,
             roughness: program.roughness,
         });
-        let vertex_code = if attachment == 6 {
-            None
-        } else if let Some(vs) = &program.vertex_shader
+        let vertex_source = if attachment != 6
+            && let Some(vs) = &program.vertex_shader
             && let Some(source) = vs
-                .hlsl()
+                .hlsl_with_interpolants(graph.separate_color, graph.separate_extra_uv)
                 .map_err(|e| format!("Translate view vertex shader: {e}"))?
         {
+            Some(source)
+        } else if graph.separate_color || graph.separate_extra_uv {
             Some(
-                cache
-                    .vertex_bytecode(source)
-                    .map_err(|e| format!("Compile vertex material: {e}"))?,
+                ue_engine::material_compiler::FMaterialVertexShader::passthrough_hlsl(
+                    graph.separate_color,
+                    graph.separate_extra_uv,
+                ),
             )
         } else {
             None
         };
+        let vertex_code = vertex_source
+            .map(|source| {
+                cache
+                    .vertex_bytecode(source)
+                    .map_err(|e| format!("Compile vertex material: {e}"))
+            })
+            .transpose()?;
         if graph.uses_uv
             || (vertex_code.is_some()
                 && program.vertex_shader.as_ref().is_some_and(|v| v.uses_uv()))
@@ -293,9 +302,19 @@ impl FMeshMaterialShader {
                 .map_err(|e| format!("Material uniform buffer: {e}"))?,
             attachment,
             vertex_color: graph.vertex_color,
+            separate_color: graph.separate_color,
+            separate_extra_uv: graph.separate_extra_uv,
             extra_uv: graph.extra_uv,
             object_bounds: graph.object_bounds,
+            scene_depth: graph.scene_depth,
             sky_light: graph.sky_light,
+            scene_color: graph.scene_color,
+            custom_depth: graph.custom_depth,
+            custom_stencil: graph.custom_stencil,
+            world_to_clip: graph.world_to_clip,
+            view_size: graph.view_size,
+            world_to_local: graph.world_to_local,
+            local_to_world: graph.local_to_world,
             tangent_space: graph.tangent_space,
         }));
         Ok(Some(shader))
@@ -529,11 +548,7 @@ impl FMeshPassProcessor {
                     resources: Vec::new(),
                     uniforms: Vec::new(),
                     attachment: Channel::WorldNormal.attachment(),
-                    vertex_color: false,
-                    extra_uv: [0; 2],
-                    object_bounds: false,
-                    sky_light: false,
-                    tangent_space: false,
+                    ..Default::default()
                 }));
             }
             Ok(self.smooth.clone())

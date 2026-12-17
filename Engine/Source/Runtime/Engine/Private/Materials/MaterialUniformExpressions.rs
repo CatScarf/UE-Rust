@@ -191,6 +191,8 @@ pub(super) enum FExpression {
     Distance(usize, usize),
     Sign(usize),
     Length(usize),
+    AlphaW(usize),
+    Pack4(usize, usize, u8),
     Sample {
         texture: usize,
         uv: usize,
@@ -234,6 +236,8 @@ impl FExpression {
             45 if a < cursor && b < cursor => Self::Distance(a, b),
             61 if a < cursor => Self::Sign(a),
             62 if a < cursor => Self::Length(a),
+            70 if a < cursor => Self::AlphaW(a),
+            71 if a < cursor && b < cursor && c <= 2 => Self::Pack4(a, b, c as u8),
             11 | 14 if a < cursor && b <= 4 && c < images => Self::Sample {
                 texture: c,
                 uv: a,
@@ -245,6 +249,71 @@ impl FExpression {
             _ => return Err(format!("Invalid register reference in expression {cursor}")),
         };
         Ok(value)
+    }
+
+    /// Evaluate a scalar arithmetic operator on one lane with safe division clamping.
+    fn eval_arith(op: u8, x: f32, y: f32) -> f32 {
+        match op {
+            4 => x + y,
+            5 => x - y,
+            6 => x * y,
+            _ => x / if y < 0. { y.min(-1e-8) } else { y.max(1e-8) },
+        }
+    }
+
+    /// Evaluate one validated row in dependency order while retaining a fourth vector channel.
+    pub(super) fn evaluate_w(
+        &self,
+        r: &[Color],
+        w: &[f32],
+        images: &[FSourceTexture],
+        uv: [f32; 2],
+    ) -> [f32; 4] {
+        let [x, y, z] = self.evaluate(r, images, uv);
+        let alpha = match *self {
+            Self::AlphaW(a) => return [w[a]; 4],
+            Self::Pack4(a, b, mode) => {
+                return match mode {
+                    0 => [r[a][0], r[a][1], r[a][2], r[b][0]],
+                    1 => [r[a][0], r[a][1], r[b][0], r[b][1]],
+                    _ => [r[a][0], r[b][0], r[b][1], r[b][2]],
+                };
+            }
+            Self::Arithmetic(op, a, b) => Self::eval_arith(op, w[a], w[b]),
+            Self::Absolute(a) => w[a].abs(),
+            Self::Saturate(a) => w[a].clamp(0., 1.),
+            Self::Power(a, b) => w[a].max(0.).powf(w[b]),
+            Self::Clamp(a, b, t) => w[a].max(w[b]).min(w[t]),
+            Self::Lerp(a, b, t) => w[a] + w[t] * (w[b] - w[a]),
+            Self::Fmod(a, b) => w[a] % w[b],
+            Self::Min(a, b) => w[a].min(w[b]),
+            Self::Max(a, b) => w[a].max(w[b]),
+            Self::Quantize(op, a) => quantize(op, [w[a]; 3])[0],
+            Self::SelectPositive(c, a, b) => {
+                if r[c][0] > 0. {
+                    w[a]
+                } else {
+                    w[b]
+                }
+            }
+            Self::Sign(a) => {
+                if w[a] > 0. {
+                    1.
+                } else if w[a] < 0. {
+                    -1.
+                } else {
+                    0.
+                }
+            }
+            Self::Sample {
+                texture,
+                uv: reg,
+                normal,
+                ..
+            } => images[texture].sample(r[reg], 4, normal)[0],
+            _ => 0.,
+        };
+        [x, y, z, alpha]
     }
 
     /// Evaluate one validated row in dependency order.
@@ -313,6 +382,12 @@ impl FExpression {
                     u[0] * v[1] - u[1] * v[0],
                 ]
             }
+            Self::AlphaW(_) => [0.; 3],
+            Self::Pack4(a, b, mode) => match mode {
+                0 => r[a],
+                1 => [r[a][0], r[a][1], r[b][0]],
+                _ => [r[a][0], r[b][0], r[b][1]],
+            },
             Self::Sample {
                 texture,
                 uv,
@@ -322,9 +397,65 @@ impl FExpression {
         }
     }
 
+    /// Promote element-wise vertex ops to float4 when either operand carries a fourth channel.
+    pub(super) fn hlsl_vec4(&self, vec4: &[bool]) -> Option<String> {
+        let is4 = |i: usize| vec4.get(i).copied().unwrap_or(false);
+        let arg = |i: usize| {
+            if is4(i) {
+                format!("r4_{i}")
+            } else {
+                format!("float4(r{i},0)")
+            }
+        };
+        match *self {
+            Self::Pack4(a, b, 0) => Some(format!("float4(r{a},r{b}.x)")),
+            Self::Pack4(a, b, 1) => Some(format!("float4(r{a}.xy,r{b}.xy)")),
+            Self::Pack4(a, b, _) => Some(format!("float4(r{a}.x,r{b})")),
+            Self::Arithmetic(op, a, b) if is4(a) || is4(b) => {
+                let (x, y) = (arg(a), arg(b));
+                Some(match op {
+                    4 => format!("{x}+{y}"),
+                    5 => format!("{x}-{y}"),
+                    6 => format!("{x}*{y}"),
+                    _ => format!("{x}/(max(abs({y}),1e-8)*(2*step(0,{y})-1))"),
+                })
+            }
+            Self::Quantize(op, a) if is4(a) => {
+                let f = ["ceil", "floor", "frac", "round", "trunc"][usize::from(op - 21)];
+                Some(format!("{f}(r4_{a})"))
+            }
+            Self::Absolute(a) if is4(a) => Some(format!("abs(r4_{a})")),
+            Self::Saturate(a) if is4(a) => Some(format!("saturate(r4_{a})")),
+            Self::Power(a, b) if is4(a) || is4(b) => {
+                Some(format!("pow(max({},0.0),{})", arg(a), arg(b)))
+            }
+            Self::Clamp(a, b, t) if is4(a) || is4(b) || is4(t) => {
+                Some(format!("min(max({},{}),{})", arg(a), arg(b), arg(t)))
+            }
+            Self::Lerp(a, b, t) if is4(a) || is4(b) || is4(t) => {
+                Some(format!("lerp({},{},{})", arg(a), arg(b), arg(t)))
+            }
+            Self::Fmod(a, b) if is4(a) || is4(b) => Some(format!("fmod({},{})", arg(a), arg(b))),
+            Self::SelectPositive(c, a, b) if is4(a) || is4(b) => {
+                Some(format!("(r{c}.x>0?{}:{})", arg(a), arg(b)))
+            }
+            Self::Min(a, b) if is4(a) || is4(b) => Some(format!("min({},{})", arg(a), arg(b))),
+            Self::Max(a, b) if is4(a) || is4(b) => Some(format!("max({},{})", arg(a), arg(b))),
+            Self::Sign(a) if is4(a) => Some(format!("sign(r4_{a})")),
+            _ => None,
+        }
+    }
+
     /// Lower one pose-independent expression node into HLSL vertex-shader code.
-    pub(super) fn hlsl(&self) -> Result<String, String> {
+    pub(super) fn hlsl(&self, vec4: &[bool]) -> Result<String, String> {
         Ok(match *self {
+            Self::AlphaW(a) => {
+                if vec4.get(a).copied().unwrap_or(false) {
+                    format!("r4_{a}.www")
+                } else {
+                    "float3(0,0,0)".to_owned()
+                }
+            }
             Self::Constant([x, y, z]) => format!("float3({x:?},{y:?},{z:?})"),
             Self::TexCoord([u, v]) => format!("float3(UV*float2({u:?},{v:?}),0)"),
             Self::Mask(a, [c0, c1, c2]) => format!("float3(r{a}[{c0}],r{a}[{c1}],r{a}[{c2}])"),
@@ -356,7 +487,7 @@ impl FExpression {
             Self::Sign(a) => format!("sign(r{a})"),
             Self::Length(a) => format!("length(r{a}).xxx"),
             Self::Cross(a, b) => format!("cross(r{a},r{b})"),
-            Self::Sample { .. } => {
+            Self::Pack4(..) | Self::Sample { .. } => {
                 return Err("Texture sample in view-dependent vertex shader".into());
             }
         })

@@ -19,6 +19,8 @@ pub struct FMaterialBinding {
 pub struct FStaticMeshSection {
     pub polygon_group: usize,
     pub dynamic_material: Option<i32>,
+    pub(crate) custom_depth_stencil: Option<u8>,
+    pub(crate) world_transform: Option<ue_core::transform::FTransform>,
     pub material_index: Option<usize>,
     pub material: Option<String>,
     pub surface: Option<Result<FMaterialResource, String>>,
@@ -126,6 +128,20 @@ impl<'a> FStaticMeshBatch<'a> {
         let first = triangles.next()?;
         let last = triangles.next_back().unwrap_or(first);
         self.mesh.component_trace_bounds(first, last)
+    }
+
+    /// Return the stencil write value when this section participates in CustomDepth.
+    pub fn custom_depth_stencil(self) -> Option<u8> {
+        self.section
+            .and_then(|s| s.custom_depth_stencil)
+            .or(self.mesh.custom_depth_stencil)
+    }
+
+    /// Return this section's world transform even inside a merged multi-component actor.
+    pub fn world_transform(self) -> ue_core::transform::FTransform {
+        self.section
+            .and_then(|s| s.world_transform)
+            .unwrap_or(self.mesh.transform)
     }
 
     /// Report whether this section's displacement changes dynamically per frame or camera view.
@@ -394,6 +410,8 @@ impl FStaticMeshInstance {
             });
             sections.push(FStaticMeshSection {
                 dynamic_material: None,
+                custom_depth_stencil: None,
+                world_transform: None,
                 polygon_group,
                 material_index,
                 material: material.map(str::to_owned),

@@ -11,8 +11,13 @@ struct FMaterialInterface {
     card_capture: bool,
     scene_depth: bool,
     sky_light: bool,
+    scene_color: bool,
+    custom_depth: bool,
+    custom_stencil: bool,
     translated_position: bool,
     tangent_space: bool,
+    separate_color: bool,
+    separate_extra_uv: bool,
     textures: usize,
 }
 
@@ -56,8 +61,13 @@ impl FCompilerSession {
             card_capture: expressions.contains("LumenCardBasePass("),
             scene_depth: expressions.contains("OpaqueDepth.Load("),
             sky_light: expressions.contains("SkyLightCubemap.SampleLevel("),
+            scene_color: expressions.contains("SceneColorBuffer.Load2("),
+            custom_depth: expressions.contains("CustomDepthTex.Load("),
+            custom_stencil: expressions.contains("CustomStencilTex.Load("),
             translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
             tangent_space: expressions.contains("AssembleTangentToWorld("),
+            separate_color: expressions.contains("Parameters.Color"),
+            separate_extra_uv: expressions.contains("Parameters.ExtraUV"),
             textures,
         };
         let module = match self.signatures.entry(interface) {
@@ -67,10 +77,17 @@ impl FCompilerSession {
                     .map_err(|e| format!("Link material interface: {e}"))?,
             ),
         };
-        let mut source =
-            Vec::with_capacity(module.prefix.len() + expressions.len() + module.suffix.len());
+        let (helpers, body) = expressions
+            .split_once("// --- MAIN ---\n")
+            .unwrap_or(("", expressions));
+        let header = "\nvoid FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout FPixelShaderIn In, inout FPixelShaderOut Out) {\n    FPixelMaterialInputs PixelMaterialInputs=(FPixelMaterialInputs)0;\n    ResolvedView=ResolveView();\n";
+        let mut source = Vec::with_capacity(
+            module.prefix.len() + helpers.len() + header.len() + body.len() + module.suffix.len(),
+        );
         source.extend_from_slice(&module.prefix);
-        source.extend_from_slice(expressions.as_bytes());
+        source.extend_from_slice(helpers.as_bytes());
+        source.extend_from_slice(header.as_bytes());
+        source.extend_from_slice(body.as_bytes());
         source.extend_from_slice(&module.suffix);
         Ok(source)
     }
@@ -222,21 +239,27 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
     }
     if interface.card_capture {
         source.extend_from_slice(br#"
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; };
+#define LWCToFloat(X) (X)
+struct FViewBuffer { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
 struct FCardPassParameters {float CachedLightingPreExposure; float PrimitiveDeterminantSign;};
-cbuffer ViewParameters:register(b0){FMaterialView View; FCardPassParameters LumenCardPass;};
+cbuffer ViewParameters:register(b0){FViewBuffer View; FCardPassParameters LumenCardPass;};
+static FMaterialView ResolvedView;
+FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.TranslatedWorldToView=View.TranslatedWorldToView; return r; }
 "#);
     } else {
         source.extend_from_slice(br#"
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; };
-cbuffer ViewParameters : register(b0) { FMaterialView View; };
+#define LWCToFloat(X) (X)
+struct FViewBuffer { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; };
+cbuffer ViewParameters : register(b0) { FViewBuffer View; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
+static FMaterialView ResolvedView;
+FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.PrimitiveDeterminantSign=View.PrimitiveDeterminantSign; return r; }
 "#);
     }
     source.extend_from_slice(
         br#"
 cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
-static FMaterialView ResolvedView;
-FMaterialView ResolveView(){return View;}
 "#,
     );
     source.extend_from_slice(
@@ -351,13 +374,28 @@ FMaterialView ResolveView(){return View;}
             .as_bytes(),
         );
     }
+    let mut extra_slot = interface.textures + usize::from(interface.scene_depth);
     if interface.sky_light {
         source.extend_from_slice(
-            format!(
-                "\nTextureCube SkyLightCubemap : register(t{});",
-                interface.textures + usize::from(interface.scene_depth)
-            )
-            .as_bytes(),
+            format!("\nTextureCube SkyLightCubemap : register(t{extra_slot});").as_bytes(),
+        );
+        extra_slot += 1;
+    }
+    if interface.scene_color {
+        source.extend_from_slice(
+            format!("\nByteAddressBuffer SceneColorBuffer : register(t{extra_slot});").as_bytes(),
+        );
+        extra_slot += 1;
+    }
+    if interface.custom_depth {
+        source.extend_from_slice(
+            format!("\nTexture2D<float> CustomDepthTex : register(t{extra_slot});").as_bytes(),
+        );
+        extra_slot += 1;
+    }
+    if interface.custom_stencil {
+        source.extend_from_slice(
+            format!("\nTexture2D<uint2> CustomStencilTex : register(t{extra_slot});").as_bytes(),
         );
     }
     for index in 0..interface.textures {
@@ -365,17 +403,21 @@ FMaterialView ResolveView(){return View;}
             format!("\nTexture2D MaterialTexture{index} : register(t{index});").as_bytes(),
         );
     }
-    source.extend_from_slice(br#"
-struct FVertexFactoryInterpolantsVSToPS {
-    float2 UV : TEXCOORD0;
-    float4 Position : TEXCOORD1;
-    float4 Normal : TEXCOORD2;
-};
-SamplerState MaterialSampler : register(s0);
-
-void FPixelShaderInOut_MainPS(FVertexFactoryInterpolantsVSToPS Parameters, inout FPixelShaderIn In, inout FPixelShaderOut Out) {
-    FPixelMaterialInputs PixelMaterialInputs=(FPixelMaterialInputs)0;
-"#);
+    let mut extras = String::new();
+    let mut texcoord = 3usize;
+    if interface.separate_color {
+        extras.push_str(&format!("    float4 Color : TEXCOORD{texcoord};\n"));
+        texcoord += 1;
+    }
+    if interface.separate_extra_uv {
+        extras.push_str(&format!("    float4 ExtraUV : TEXCOORD{texcoord};\n"));
+    }
+    source.extend_from_slice(
+        format!(
+            "\nstruct FVertexFactoryInterpolantsVSToPS {{\n    float2 UV : TEXCOORD0;\n    float4 Position : TEXCOORD1;\n    float4 Normal : TEXCOORD2;\n{extras}}};\nSamplerState MaterialSampler : register(s0);\n\n"
+        )
+        .as_bytes(),
+    );
     let prefix = source;
     let mut source = Vec::new();
     source.extend_from_slice(b"\n}\n");
@@ -424,8 +466,11 @@ impl FMaterialShaderCompiler {
             "-WX",
             "-DPIXELSHADER=1",
             "-DMaterialFloat4=float4",
+            "-DMaterialFloat3=float3",
             "-DMaterialFloat2=float2",
             "-DMaterialFloat=float",
+            "-DMaterialFloat3x3=float3x3",
+            "-DMaterialFloat4x4=float4x4",
             "-DPIXELSHADEROUTPUT_MRT0=1",
             "-DPIXELSHADEROUTPUT_INTERPOLANTS=1",
             "-DSUBSTRATE_TOP_LAYER_TYPE=uint",

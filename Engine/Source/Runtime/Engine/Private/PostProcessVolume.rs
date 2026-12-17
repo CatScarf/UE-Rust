@@ -330,7 +330,11 @@ pub struct FPostProcessOverrides {
     pub film_white_clip: Option<f32>,
     pub auto_exposure_bias: Option<f32>,
     pub auto_exposure_bias_curve: Option<EExposureCurveOverride>,
-    pub histogram_exposure: Option<bool>,
+    pub auto_exposure_method: Option<crate::EAutoExposureMethod>,
+    pub auto_exposure_apply_physical_camera_exposure: Option<bool>,
+    pub camera_shutter_speed: Option<f32>,
+    pub camera_iso: Option<f32>,
+    pub depth_of_field_fstop: Option<f32>,
     pub auto_exposure_low_percent: Option<f32>,
     pub auto_exposure_high_percent: Option<f32>,
     pub auto_exposure_min_brightness: Option<f32>,
@@ -473,19 +477,25 @@ impl FPostProcessOverrides {
                 }
             }
             if key == "AutoExposureMethod" {
-                values.histogram_exposure = Some(if let Some(method) = value {
+                values.auto_exposure_method = Some(if let Some(method) = value {
                     let name = package
                         .names
                         .resolve(&mut FArchive::new(method.data))
                         .map_err(|e| format!("Exposure method: {e}"))?;
-                    match name.rsplit("::").next() {
-                        Some("AEM_Histogram") => true,
-                        Some("AEM_Basic" | "AEM_Manual") => false,
-                        _ => return Err(format!("Unknown exposure method {name}")),
-                    }
+                    crate::EAutoExposureMethod::parse(&name)?
                 } else {
-                    defaults.histogram_exposure
+                    defaults.auto_exposure_method
                 });
+                continue;
+            }
+            if key == "AutoExposureApplyPhysicalCameraExposure" {
+                values.auto_exposure_apply_physical_camera_exposure = Some(
+                    value
+                        .map(flag)
+                        .transpose()
+                        .map_err(|e| format!("Read physical camera exposure flag: {e}"))?
+                        .unwrap_or(defaults.auto_exposure_apply_physical_camera_exposure),
+                );
                 continue;
             }
             if key == "ReflectionMethod" {
@@ -628,6 +638,15 @@ impl FPostProcessOverrides {
                 "HistogramLogMin" => (&mut values.histogram_log_min, defaults.histogram_log_min),
                 "HistogramLogMax" => (&mut values.histogram_log_max, defaults.histogram_log_max),
                 "AutoExposureBias" => (&mut values.auto_exposure_bias, defaults.auto_exposure_bias),
+                "CameraShutterSpeed" => (
+                    &mut values.camera_shutter_speed,
+                    defaults.camera_shutter_speed,
+                ),
+                "CameraISO" => (&mut values.camera_iso, defaults.camera_iso),
+                "DepthOfFieldFstop" => (
+                    &mut values.depth_of_field_fstop,
+                    defaults.depth_of_field_fstop,
+                ),
                 "BloomIntensity" => (&mut values.bloom_intensity, defaults.bloom_intensity),
                 "BloomGaussianIntensity" => (
                     &mut values.bloom_gaussian_intensity,
@@ -686,8 +705,11 @@ impl FPostProcessOverrides {
             }
             _ => {}
         }
-        if let Some(histogram) = self.histogram_exposure {
-            settings.histogram_exposure = histogram
+        if let Some(method) = self.auto_exposure_method {
+            settings.auto_exposure_method = method
+        }
+        if let Some(apply) = self.auto_exposure_apply_physical_camera_exposure {
+            settings.auto_exposure_apply_physical_camera_exposure = apply
         }
         if let Some(lumen) = self.lumen_gi {
             settings.lumen_gi = lumen;
@@ -795,6 +817,15 @@ impl FPostProcessOverrides {
             (&mut settings.histogram_log_min, self.histogram_log_min),
             (&mut settings.histogram_log_max, self.histogram_log_max),
             (&mut settings.auto_exposure_bias, self.auto_exposure_bias),
+            (
+                &mut settings.camera_shutter_speed,
+                self.camera_shutter_speed,
+            ),
+            (&mut settings.camera_iso, self.camera_iso),
+            (
+                &mut settings.depth_of_field_fstop,
+                self.depth_of_field_fstop,
+            ),
             (&mut settings.bloom_intensity, self.bloom_intensity),
             (
                 &mut settings.bloom_gaussian_intensity,

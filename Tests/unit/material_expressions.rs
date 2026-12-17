@@ -1,7 +1,8 @@
 use core_uobject::package::{FPackage, FPackageFileSummary, Table};
 use core_uobject::resource::{FNameMap, FObjectExport, FObjectImport};
+use ue_engine::material_compiler::FMaterialVertexShader;
 use ue_engine::material_compiler::{
-    EBlendMode, FHLSLMaterialTranslator, FMaterialCompiler, FMaterialProgram,
+    EBlendMode, FCustomExpression, FHLSLMaterialTranslator, FMaterialCompiler, FMaterialProgram,
 };
 
 /// Emit one modern UAsset property tag for synthetic material compilation tests.
@@ -220,8 +221,131 @@ fn vertex_shader_hlsl() -> Result<(), String> {
     assert_ne!(anim.time_key([0., 0.]), anim.time_key([0.25, 0.]));
     Ok(())
 }
+/// Verify simultaneous vertex color and extra UV interpolants plus Custom View HLSL.
+fn interpolants_and_custom_hlsl() -> Result<(), String> {
+    let mut program = FMaterialProgram {
+        blend: EBlendMode::Opaque,
+        world_space_normal: false,
+        view_size: true,
+        custom_expressions: vec![FCustomExpression {
+            output_type: 4,
+            inputs: vec![
+                ("Tint".into(), 1, 4),
+                ("UV1".into(), 2, 2),
+                ("SD".into(), 4, 1),
+                ("SC".into(), 5, 4),
+                ("CD".into(), 6, 1),
+                ("CS".into(), 7, 1),
+            ],
+            code: "return View.BufferSizeAndInvSize * float4(Tint.rgb + SC.rgb + SD + CD + CS, UV1.x);"
+                .into(),
+        }],
+        instructions: vec![
+            [2., 0., 0., 0.],
+            [51., 0., 0., 0.],
+            [12., 1., 1., 1.],
+            [64., 0., 0., 0.],
+            [66., 3., 0., 0.],
+            [67., 3., 0., 0.],
+            [68., 3., 2., 0.],
+            [68., 3., 3., 0.],
+            [63., 0., 0., 0.],
+            [70., 8., 0., 0.],
+            [71., 5., 9., 0.],
+        ],
+        dims: vec![3, 4, 2, 2, 1, 4, 1, 1, 4, 1, 4],
+        color: 10,
+        normal_output: Some(0),
+        opacity_output: Some(9),
+        emissive_output: Some(6),
+        specular_output: Some(7),
+        subsurface_output: Some(4),
+        roughness: 0.5,
+        metallic: 0.,
+        specular: 0.5,
+        ..Default::default()
+    };
+    let deferred = FHLSLMaterialTranslator::gbuffer(&program, 3)?.ok_or("Missing deferred HLSL")?;
+    assert!(deferred.separate_color && deferred.separate_extra_uv);
+    for token in [
+        "Parameters.Color",
+        "Parameters.ExtraUV",
+        "MaterialFloat4 CustomExpression0(FMaterialView View, MaterialFloat4 Tint, MaterialFloat2 UV1",
+        "ResolvedView.BufferSizeAndInvSize=MaterialUniforms[",
+    ] {
+        assert!(deferred.expressions.contains(token), "Missing {token}");
+    }
+    program.blend = EBlendMode::Translucent;
+    let trans = FHLSLMaterialTranslator::gbuffer(&program, 4)?.ok_or("Missing trans HLSL")?;
+    for token in [
+        "MaterialFloat4 CustomExpression0(FMaterialView View",
+        "OpaqueDepth",
+        "f16tof32(uint3(bits",
+        "CustomDepthTex",
+        "CustomStencilTex",
+    ] {
+        assert!(trans.expressions.contains(token), "Missing {token}");
+    }
+    let card = FHLSLMaterialTranslator::gbuffer(&program, 6)?.ok_or("Missing card HLSL")?;
+    assert!(card.expressions.contains("CustomExpression0("));
+    let both = FMaterialVertexShader::passthrough_hlsl(true, true);
+    assert!(both.contains("ATTRIBUTE1") && both.contains("TEXCOORD3"));
+    assert!(both.contains("ATTRIBUTE5") && both.contains("TEXCOORD4"));
+    let uv_only = FMaterialVertexShader::passthrough_hlsl(false, true);
+    assert!(
+        !uv_only.contains("OutColor2")
+            && uv_only.contains("ATTRIBUTE5")
+            && uv_only.contains("OutExtraUV:TEXCOORD3")
+    );
+    Ok(())
+}
+
+/// Verify dead instruction compaction and 4-vector ops in compiled vertex WPO shaders.
+fn wpo_pack4_and_dce() -> Result<(), String> {
+    let mut pkg = wpo_package();
+    pkg.imports.push(FObjectImport {
+        class_package: "/Script/CoreUObject".into(),
+        class_name: "Class".into(),
+        name: "MaterialExpressionConstant4Vector".into(),
+        outer: 0,
+        package: "/Script/Engine".into(),
+        optional: false,
+    });
+    let mat = prop_tag(1, &[(2, 0)], &2i32.to_le_bytes());
+    let ed = pin_input(3, 4, 5, 4);
+    let dead = prop_tag(15, &[(4, 1), (16, 0)], &1f32.to_le_bytes().repeat(4));
+    let mut xform = pin_input(7, 4, 6, 5);
+    xform.extend(prop_tag(8, &[(9, 1), (10, 0)], &11u64.to_le_bytes()));
+    xform.extend(prop_tag(12, &[(9, 1), (13, 0)], &14u64.to_le_bytes()));
+    let rgba = [1f32, 2., 3., 4.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let c4 = prop_tag(15, &[(4, 1), (16, 0)], &rgba);
+    let nodes = vec![
+        (-1, true, mat),
+        (-2, false, ed),
+        (-4, false, dead),
+        (-3, false, xform),
+        (-7, false, c4),
+    ];
+    let prog = compile_legacy_nodes(&mut pkg, nodes)?;
+    let vs = prog
+        .vertex_shader
+        .as_ref()
+        .ok_or("Expected WPO vertex shader")?;
+    let hlsl = vs
+        .hlsl_with_interpolants(true, true)?
+        .ok_or("Expected view-dependent WPO HLSL")?;
+    assert!(hlsl.contains("TEXCOORD3") && hlsl.contains("TEXCOORD4"));
+    assert!(hlsl.contains("Transform[1][0].xyz"));
+    Ok(())
+}
+
 /// Run M1.4 material expression and view-dependent vertex shader compiler checks.
 pub fn run() -> Result<(), String> {
     translator_expressions()?;
-    vertex_shader_hlsl()
+    vertex_shader_hlsl()?;
+    interpolants_and_custom_hlsl()?;
+    wpo_pack4_and_dce()
 }

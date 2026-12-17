@@ -66,6 +66,8 @@ pub struct UPrimitiveComponent {
     pub affect_distance_field_lighting: bool,
     pub ray_tracing_far_field: bool,
     pub reverse_culling: bool,
+    pub render_custom_depth: bool,
+    pub custom_depth_stencil_value: u8,
     pub first_person_primitive_type: EFirstPersonPrimitiveType,
     pub lighting_channels: FLightingChannels,
 }
@@ -106,6 +108,8 @@ impl Default for UPrimitiveComponent {
             affect_distance_field_lighting: true,
             ray_tracing_far_field: false,
             reverse_culling: false,
+            render_custom_depth: false,
+            custom_depth_stencil_value: 0,
             first_person_primitive_type: Default::default(),
             lighting_channels: Default::default(),
         }
@@ -131,6 +135,8 @@ enum EPrimitiveField {
     AffectDistanceFieldLighting,
     RayTracingFarField,
     ReverseCulling,
+    RenderCustomDepth,
+    CustomDepthStencilValue,
     CastShadow,
     CastDynamicShadow,
     RenderInMainPass,
@@ -223,6 +229,8 @@ impl UPrimitiveComponent {
         inherit!(AffectDistanceFieldLighting, affect_distance_field_lighting);
         inherit!(RayTracingFarField, ray_tracing_far_field);
         inherit!(ReverseCulling, reverse_culling);
+        inherit!(RenderCustomDepth, render_custom_depth);
+        inherit!(CustomDepthStencilValue, custom_depth_stencil_value);
         inherit!(CastShadow, cast_shadow);
         inherit!(CastDynamicShadow, cast_dynamic_shadow);
         inherit!(RenderInMainPass, render_in_main_pass);
@@ -305,6 +313,7 @@ impl UPrimitiveComponent {
             ),
             "bRayTracingFarField" => (Field::RayTracingFarField, &mut self.ray_tracing_far_field),
             "bReverseCulling" => (Field::ReverseCulling, &mut self.reverse_culling),
+            "bRenderCustomDepth" => (Field::RenderCustomDepth, &mut self.render_custom_depth),
             "CastShadow" => (Field::CastShadow, &mut self.cast_shadow),
             "bCastDynamicShadow" => (Field::CastDynamicShadow, &mut self.cast_dynamic_shadow),
             "bRenderInMainPass" => (Field::RenderInMainPass, &mut self.render_in_main_pass),
@@ -401,6 +410,18 @@ impl UPrimitiveComponent {
                 "LightmassSettings" => self
                     .read_lightmass(package, tag)
                     .map_err(|e| format!("Apply mesh lighting settings: {e}"))?,
+                "CustomDepthStencilValue" => {
+                    let value = if tag.data.len() == 1 {
+                        i32::from(tag.data[0])
+                    } else {
+                        ue_core::archive::FArchive::new(tag.data)
+                            .i32("CustomDepthStencilValue")
+                            .map_err(|e| format!("Read primitive custom stencil: {e}"))?
+                    };
+                    self.custom_depth_stencil_value = value.clamp(0, 255) as u8;
+                    self.overrides
+                        .insert(EPrimitiveField::CustomDepthStencilValue);
+                }
                 "FirstPersonPrimitiveType" => {
                     self.first_person_primitive_type =
                         EFirstPersonPrimitiveType::read(tag, package)
@@ -420,5 +441,13 @@ impl UPrimitiveComponent {
             }
         }
         Ok(())
+    }
+}
+
+impl UPrimitiveComponent {
+    /// Return the stencil write value when CustomDepth rendering is enabled.
+    pub fn custom_depth_stencil(&self) -> Option<u8> {
+        self.render_custom_depth
+            .then_some(self.custom_depth_stencil_value)
     }
 }

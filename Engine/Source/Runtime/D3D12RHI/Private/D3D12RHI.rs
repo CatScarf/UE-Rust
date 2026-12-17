@@ -482,7 +482,47 @@ impl FD3D12DynamicRHI {
         // SAFETY: Both bytecode slices and the cloned root remain alive until synchronous PSO creation returns.
         let result = unsafe { device.CreateGraphicsPipelineState(&desc) };
         drop(ManuallyDrop::into_inner(desc.pRootSignature));
-        result.map_err(|e| format!("Graphics pipeline creation failed: {e}"))
+        result.map_err(|e| {
+            #[allow(unsafe_code)]
+            // SAFETY: Valid live device queried immediately after PSO failure.
+            let reason = unsafe { device.GetDeviceRemovedReason() };
+            let notes = Self::recent_debug_messages(device);
+            format!("Graphics pipeline creation failed: {e} (removed={reason:?}){notes}")
+        })
+    }
+
+    /// Collect recent D3D12 debug info-queue messages when available for PSO or device failures.
+    fn recent_debug_messages(device: &ID3D12Device) -> String {
+        let Ok(queue) = device.cast::<ID3D12InfoQueue>() else {
+            return String::new();
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Valid info-queue interface owned by the live device.
+        unsafe {
+            let total = queue.GetNumStoredMessagesAllowedByRetrievalFilter();
+            let first = total.saturating_sub(8);
+            let mut out = String::new();
+            for index in first..total {
+                let mut len = 0usize;
+                if queue.GetMessage(index, None, &mut len).is_err() || len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u8; len];
+                let msg = buf.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                if queue.GetMessage(index, Some(msg), &mut len).is_ok() {
+                    let bytes = std::slice::from_raw_parts(
+                        (*msg).pDescription,
+                        (*msg).DescriptionByteLength,
+                    );
+                    let text = String::from_utf8_lossy(bytes)
+                        .trim_end_matches('\0')
+                        .to_owned();
+                    out.push_str(" | ");
+                    out.push_str(&text);
+                }
+            }
+            out
+        }
     }
 
     /// Allocate a buffer in the initial state appropriate to its heap.

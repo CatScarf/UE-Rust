@@ -25,7 +25,7 @@ impl FBufferLayout {
         {
             return Err("Empty or incomplete indexed geometry".into());
         }
-        let stride = if deferred { 56 } else { 80 };
+        let stride = if deferred { 76 } else { 100 };
         let short = source.vertices.len() <= 65536;
         let vertex_bytes = u32::try_from(source.vertices.len())
             .ok()
@@ -126,18 +126,19 @@ impl FGeometryUpload {
 impl FVertexStream {
     /// Reject a stream prepared for a different input layout even if its source vertices match.
     pub(super) fn matches(&self, geometry: &Arc<FRHIIndexedGeometry>, deferred: bool) -> bool {
-        (self.layout.stride == 56) == deferred
+        (self.layout.stride == 76) == deferred
             && (Arc::ptr_eq(&self.geometry, geometry) || self.geometry == *geometry)
     }
 
-    /// Pack the five vertex attributes into the input layout consumed by the material vertex shader.
-    fn pack(vertex: &FGBufferVertex) -> [f32; 20] {
+    /// Pack the vertex attributes into the input layout consumed by the material vertex shader.
+    fn pack(vertex: &FGBufferVertex) -> Option<[u32; 25]> {
         let [x, y, z] = vertex.position;
         let [nx, ny, nz] = vertex.normal.map(|v| v * 0.5 + 0.5);
         let [a, b, c, d] = vertex.properties;
         let [r, g, blue] = vertex.base_color;
         let [[u, v], [s, t]] = vertex.coordinates;
-        [
+        let [eu0, ev0, eu1, ev1] = vertex.extra_uv;
+        let floats = [
             x,
             y,
             z,
@@ -158,7 +159,38 @@ impl FVertexStream {
             v,
             s,
             t,
-        ]
+        ];
+        if !floats.iter().all(|v| v.is_finite()) || !vertex.extra_uv.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let color = u32::from_le_bytes(vertex.vertex_color);
+        Some([
+            x.to_bits(),
+            y.to_bits(),
+            z.to_bits(),
+            1.0f32.to_bits(),
+            nx.to_bits(),
+            ny.to_bits(),
+            nz.to_bits(),
+            (vertex.primitive as f32).to_bits(),
+            a.to_bits(),
+            b.to_bits(),
+            c.to_bits(),
+            d.to_bits(),
+            r.to_bits(),
+            g.to_bits(),
+            blue.to_bits(),
+            1.0f32.to_bits(),
+            u.to_bits(),
+            v.to_bits(),
+            s.to_bits(),
+            t.to_bits(),
+            color,
+            eu0.to_bits(),
+            ev0.to_bits(),
+            eu1.to_bits(),
+            ev1.to_bits(),
+        ])
     }
 
     /// Write packed attributes and indices to the mapped staging buffer.
@@ -171,12 +203,10 @@ impl FVertexStream {
             .zip(vertices.chunks_exact_mut(self.layout.stride as usize))
             .enumerate()
         {
-            let mut packed = Self::pack(vertex);
-            if !packed.iter().all(|v| v.is_finite()) {
-                return Err(format!("Non-finite attribute at vertex {i}"));
-            }
-            if self.layout.stride == 56 {
-                packed.copy_within(18..20, 12);
+            let mut packed =
+                Self::pack(vertex).ok_or_else(|| format!("Non-finite attribute at vertex {i}"))?;
+            if self.layout.stride == 76 {
+                packed.copy_within(18..25, 12);
             }
             for (chunk, value) in dst.as_chunks_mut::<4>().0.iter_mut().zip(packed) {
                 chunk.copy_from_slice(&value.to_le_bytes());

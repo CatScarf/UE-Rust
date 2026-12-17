@@ -208,6 +208,20 @@ impl FD3D12AdapterDesc {
 
     /// Verify shader model support before accepting a graphics device.
     fn open(adapter: &IDXGIAdapter1) -> Result<ID3D12Device, String> {
+        if std::env::var_os("UE_D3D12_DEBUG").is_some() {
+            let mut debug: Option<ID3D12Debug> = None;
+            #[allow(unsafe_code)]
+            // SAFETY: Output pointer receives the optional D3D12 debug interface before device creation.
+            if unsafe { D3D12GetDebugInterface(&mut debug) }.is_ok()
+                && let Some(layer) = debug
+            {
+                #[allow(unsafe_code)]
+                // SAFETY: Valid debug controller interface returned by D3D12GetDebugInterface.
+                unsafe {
+                    layer.EnableDebugLayer()
+                };
+            }
+        }
         let mut device: Option<ID3D12Device> = None;
         #[allow(unsafe_code)]
         // SAFETY: The adapter and initialized output slot remain valid through device creation.

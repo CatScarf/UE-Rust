@@ -47,6 +47,13 @@ pub(crate) use shared::FMaterialTextureData;
 mod dynamic;
 pub use dynamic::{EMaterialParameterSource, FMaterialParameterBinding};
 
+#[derive(Clone, PartialEq)]
+pub struct FCustomExpression {
+    pub output_type: u8,
+    pub inputs: Vec<(String, Register, u8)>,
+    pub code: String,
+}
+
 #[derive(Clone, Default)]
 pub struct FMaterialProgram {
     pub uses_instance_card_data: bool,
@@ -74,6 +81,10 @@ pub struct FMaterialProgram {
     pub ambient_occlusion: Option<Register>,
     pub vertex_shader: Option<std::sync::Arc<FMaterialVertexShader>>,
     pub world_space_normal: bool,
+    pub custom_expressions: Vec<FCustomExpression>,
+    pub dims: Vec<u8>,
+    pub view_size: bool,
+    pub world_to_clip: bool,
 }
 
 /// A material texture decoded into RGBA8 mip subresources for hardware sampling.
@@ -234,7 +245,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=36|41|43|45|47..=62) || f32::from(op) != row[0] {
+            if !matches!(op,0..=14|21..=36|41|43|45|47..=71) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -254,6 +265,16 @@ impl FMaterialShader {
                         return Err(format!("Invalid channel at expression {index}"));
                     }
                     inputs[slot] = channel;
+                }
+            }
+            if op == 63 {
+                let id = row[1] as usize;
+                let custom = program
+                    .custom_expressions
+                    .get(id)
+                    .ok_or_else(|| format!("Invalid custom expression {id} at {index}"))?;
+                if row[1] != id as f32 || custom.inputs.iter().any(|(_, r, _)| *r >= index) {
+                    return Err(format!("Invalid custom inputs at expression {index}"));
                 }
             }
             if op == 51 {
@@ -473,6 +494,9 @@ pub struct FMaterialCompiler<'a> {
     resolve: &'a Resolve<'a>,
     textures: BTreeMap<String, usize>,
     reg_memo: BTreeMap<PinKey, Register>,
+    reg_widths: BTreeMap<PinKey, u8>,
+    custom_memo: BTreeMap<(usize, i32), usize>,
+    last_width: u8,
     attr_memo: BTreeMap<PinKey, attributes::FMaterialAttributes>,
     next_scope: usize,
     remaining: usize,
@@ -499,6 +523,9 @@ impl<'a> FMaterialCompiler<'a> {
             resolve,
             textures: BTreeMap::new(),
             reg_memo: BTreeMap::new(),
+            reg_widths: BTreeMap::new(),
+            custom_memo: BTreeMap::new(),
+            last_width: 3,
             attr_memo: BTreeMap::new(),
             next_scope: 1,
             remaining: 16384,
@@ -961,6 +988,8 @@ impl<'a> FMaterialCompiler<'a> {
         match op as u8 {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
             4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
+            66..=70 => 1,
+            71 => 2,
             10 | 26 | 27 | 34 | 55 => 3,
             _ => 0,
         }
@@ -1029,10 +1058,19 @@ impl<'a> FMaterialCompiler<'a> {
         {
             live[r] = true;
         }
+        let mut live_custom = vec![false; self.program.custom_expressions.len()];
         for (index, row) in code.iter().enumerate().rev() {
             if live[index] {
                 for &operand in &row[1..1 + Self::arity(row[0])] {
                     live[operand as usize] = true;
+                }
+                if row[0] == 63.
+                    && let Some(custom) = self.program.custom_expressions.get(row[1] as usize)
+                {
+                    live_custom[row[1] as usize] = true;
+                    for &(_, r, _) in &custom.inputs {
+                        live[r] = true;
+                    }
                 }
             }
         }
@@ -1076,6 +1114,15 @@ impl<'a> FMaterialCompiler<'a> {
                 } as f32;
             }
             self.program.instructions.push(row);
+        }
+        for (custom, active) in self.program.custom_expressions.iter_mut().zip(live_custom) {
+            if active {
+                for (_, r, _) in &mut custom.inputs {
+                    *r = registers[*r];
+                }
+            } else {
+                custom.inputs.clear();
+            }
         }
         self.program.parameters.retain_mut(|parameter| {
             if !live[parameter.register] {
@@ -1175,6 +1222,9 @@ impl<'a> FMaterialCompiler<'a> {
             return Ok(i);
         }
         let index = self.program.instructions.len();
+        if self.program.dims.len() < index {
+            self.program.dims.resize(index, 3);
+        }
         if !values.iter().all(|v| v.is_finite()) {
             return Err("Non-finite material operand".into());
         }
@@ -1378,22 +1428,38 @@ impl<'a> FMaterialCompiler<'a> {
         if pin.output != 0 {
             return Err(format!("Unsupported four-channel swizzle {mask:?}"));
         }
-        let alpha_src = self
-            .alpha_pin(scope, pin.clone())?
-            .ok_or("Missing alpha output")?;
-        let alpha = self
-            .emit(scope, alpha_src, depth)
-            .map_err(|e| format!("Emit alpha: {e}"))?;
+        let (alpha, rgb_pre) = if let Some(alpha_src) = self.alpha_pin(scope, pin.clone())? {
+            let a = self
+                .emit(scope, alpha_src, depth)
+                .map_err(|e| format!("Emit alpha: {e}"))?;
+            (a, None)
+        } else {
+            let full = self
+                .emit(scope, pin.clone(), depth)
+                .map_err(|e| format!("Emit vec4 mask input: {e}"))?;
+            if self.last_width != 4 {
+                return Err(format!(
+                    "Missing alpha output at expr {} out {}",
+                    pin.expression, pin.output
+                ));
+            }
+            let a = self.push(70, [full as f32, 0., 0.])?;
+            (a, Some(full))
+        };
+        self.last_width = mask.into_iter().filter(|b| *b).count().clamp(1, 4) as u8;
         let rgb: Vec<usize> = (0..3).filter(|&i| mask[i]).collect();
         if rgb.is_empty() {
             return Ok(alpha);
         }
-        if rgb.len() > 2 {
-            return Err(format!("Unsupported four-channel swizzle {mask:?}"));
+        let color = match rgb_pre {
+            Some(full) => full,
+            None => self
+                .emit(scope, pin, depth)
+                .map_err(|e| format!("Emit mask input: {e}"))?,
+        };
+        if rgb.len() == 3 {
+            return self.push(71, [color as f32, alpha as f32, 0.]);
         }
-        let color = self
-            .emit(scope, pin, depth)
-            .map_err(|e| format!("Emit mask input: {e}"))?;
         let mut channels = Vec::with_capacity(rgb.len() + 1);
         for channel in rgb {
             channels.push(self.push(3, [color as f32, channel as f32, channel as f32])?);
@@ -1502,7 +1568,7 @@ impl<'a> FMaterialCompiler<'a> {
         let mut pin = pin
             .routed(scope.bytes, scope.package, self.instances)
             .map_err(|e| format!("Route alpha source: {e}"))?;
-        if pin.expression <= 0 || pin.output != 0 {
+        if pin.expression <= 0 {
             return Ok(None);
         }
         let source = scope
@@ -1514,18 +1580,34 @@ impl<'a> FMaterialCompiler<'a> {
             .package
             .object(source.class)
             .map_err(|e| format!("Read mask source class: {e}"))?;
+        if pin.output != 0 && class != "MaterialExpressionMaterialFunctionCall" {
+            return Ok(None);
+        }
         match class {
             "MaterialExpressionConstant4Vector"
             | "MaterialExpressionFunctionInput"
             | "MaterialExpressionAppendVector" => {
                 pin.mask = [1, 0, 0, 0, 1];
             }
-            "MaterialExpressionTextureSample"
+            "MaterialExpressionCustom"
+            | "MaterialExpressionSceneColor"
+            | "MaterialExpressionSceneTexture"
+            | "MaterialExpressionTextureSample"
             | "MaterialExpressionTextureSampleParameter2D"
             | "MaterialExpressionVectorParameter"
             | "MaterialExpressionVertexColor"
             | "MaterialExpressionParticleColor" => {
                 pin.output = 4;
+                pin.mask = [1, 0, 0, 0, 1];
+            }
+            "MaterialExpressionFunctionOutput" => {
+                let tags = Tag::read(scope.bytes, scope.package, source)
+                    .map_err(|e| format!("Read FunctionOutput alpha tags: {e}"))?;
+                let a = Self::pin(scope.package, &tags, "A")
+                    .map_err(|e| format!("FunctionOutput alpha pin: {e}"))?;
+                return self.alpha_pin(scope, a);
+            }
+            "MaterialExpressionMaterialFunctionCall" => {
                 pin.mask = [1, 0, 0, 0, 1];
             }
             _ => return Ok(None),
@@ -1609,22 +1691,49 @@ impl<'a> FMaterialCompiler<'a> {
     fn emit(&mut self, scope: &Scope<'_>, pin: Pin, depth: usize) -> Result<Register, String> {
         let key = (scope.id, pin.expression, pin.output, pin.mask);
         if let Some(&reg) = self.reg_memo.get(&key) {
+            self.last_width = self.reg_widths.get(&key).copied().unwrap_or(3);
             return Ok(reg);
         }
         if depth >= 96 || self.remaining == 0 {
             return Err("Material expansion limit reached".into());
         }
         self.remaining -= 1;
+        self.last_width = 3;
         let reg = self.emit_uncached(scope, pin, depth + 1)?;
         self.reg_memo.insert(key, reg);
+        self.reg_widths.insert(key, self.last_width);
+        if reg >= self.program.dims.len() {
+            self.program.dims.resize(reg + 1, 3);
+        }
+        if self.last_width == 1 || self.last_width == 4 {
+            self.program.dims[reg] = self.last_width;
+        }
+        Ok(reg)
+    }
+
+    /// Forward an alpha request through a nested MaterialFunctionCall output pin.
+    fn emit_alpha(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        depth: usize,
+    ) -> Result<Register, String> {
+        let target = self
+            .alpha_pin(scope, pin)?
+            .ok_or("Missing function alpha output")?;
+        let reg = self.emit(scope, target, depth)?;
+        self.last_width = 1;
         Ok(reg)
     }
 
     /// Lower recognized HLSL custom nodes after compiling their bound named inputs.
+    /// Lower HLSL custom nodes, retaining spatial CPU fast paths when available.
     fn emit_custom(
         &mut self,
         scope: &Scope<'_>,
+        export_index: i32,
         tags: &[Tag<'_>],
+        pin_output: i32,
         depth: usize,
     ) -> Result<Register, String> {
         let p = scope.package;
@@ -1642,7 +1751,7 @@ impl<'a> FMaterialCompiler<'a> {
         } else {
             Vec::new()
         };
-        let mut args = BTreeMap::new();
+        let mut inputs = Vec::new();
         for row in rows {
             let name = Self::field(&row, "InputName")
                 .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)))
@@ -1650,28 +1759,252 @@ impl<'a> FMaterialCompiler<'a> {
             if name != "None" {
                 let pin =
                     Self::pin(p, &row, "Input").map_err(|e| format!("Custom input {name}: {e}"))?;
-                let reg = self
-                    .emit(scope, pin, depth)
-                    .map_err(|e| format!("Custom {name}: {e}"))?;
-                args.insert(name, reg);
+                let (reg, width) = if pin.expression == 0 {
+                    (self.push(0, [0.; 3])?, 1)
+                } else {
+                    let r = self
+                        .emit(scope, pin, depth)
+                        .map_err(|e| format!("Custom {name}: {e}"))?;
+                    (r, self.last_width)
+                };
+                inputs.push((name, reg, width));
             }
         }
-        match compact.as_str() {
-            "length(x)" | "return length(x);" if args.contains_key("x") => {
-                let x = args["x"];
-                self.push(if self.spatial { 15 } else { 62 }, [x as f32, 0., 0.])
+        match (compact.as_str(), inputs.as_slice()) {
+            ("length(x)" | "return length(x);", [(n, x, _)]) if n == "x" => {
+                self.last_width = 1;
+                return self.push(if self.spatial { 15 } else { 62 }, [*x as f32, 0., 0.]);
             }
-            "sign(x)" | "return sign(x);" if args.contains_key("x") => {
-                let x = args["x"];
-                self.push(if self.spatial { 16 } else { 61 }, [x as f32, 0., 0.])
+            ("sign(x)" | "return sign(x);", [(n, x, w)]) if n == "x" => {
+                self.last_width = *w;
+                return self.push(if self.spatial { 16 } else { 61 }, [*x as f32, 0., 0.]);
             }
-            _ => Err(format!(
+            _ => {}
+        }
+        if self.spatial || self.sprite_pixel {
+            return Err(format!(
                 "Unsupported Custom ({}): {code}",
                 text("Description")
-            )),
+            ));
+        }
+        let output_type = Self::custom_output_type(p, tags)?;
+        let normalized = Self::normalize_custom_code(&code);
+        let id = if let Some(&existing) = self.custom_memo.get(&(scope.id, export_index)) {
+            existing
+        } else {
+            self.program.world_to_clip |= normalized.contains("WorldToClip");
+            self.program.view_size |= normalized.contains("ViewSizeAndInvSize")
+                || normalized.contains("BufferSizeAndInvSize");
+            let index = self.program.custom_expressions.len();
+            self.program.custom_expressions.push(FCustomExpression {
+                output_type,
+                inputs,
+                code: normalized,
+            });
+            self.custom_memo.insert((scope.id, export_index), index);
+            index
+        };
+        self.last_width = if pin_output == 4 { 1 } else { output_type };
+        self.push(63, [id as f32, pin_output as f32, f32::from(output_type)])
+    }
+
+    /// Parse ECustomMaterialOutputType to vector channel count 1..=4.
+    fn custom_output_type(package: &FPackage, tags: &[Tag<'_>]) -> Result<u8, String> {
+        let Some(tag) = tags.iter().find(|t| t.name == "OutputType") else {
+            return Ok(1);
+        };
+        if let [byte] = tag.data {
+            return Ok(byte.saturating_add(1).min(4));
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Read Custom OutputType: {e}"))?;
+        match name.rsplit("::").next() {
+            Some("CMOT_Float1") => Ok(1),
+            Some("CMOT_Float2") => Ok(2),
+            Some("CMOT_Float3") => Ok(3),
+            Some("CMOT_Float4") => Ok(4),
+            _ => Err(format!("Unsupported Custom OutputType {name}")),
         }
     }
 
+    /// Ensure expression-only custom snippets return their value cleanly in HLSL functions.
+    fn normalize_custom_code(code: &str) -> String {
+        let trimmed = code.trim();
+        let has_return = trimmed
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word == "return");
+        if has_return || trimmed.ends_with(';') {
+            code.to_owned()
+        } else {
+            format!("return ({trimmed});")
+        }
+    }
+
+    /// Compile SceneColor or SceneDepth using Coordinates or OffsetFraction input modes.
+    fn emit_scene_sample(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        color: bool,
+        output: usize,
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let offset_mode = match tags.iter().find(|t| t.name == "InputMode") {
+            None => false,
+            Some(t) if t.data.len() == 1 => t.data[0] == 1,
+            Some(t) => {
+                p.names
+                    .resolve(&mut FArchive::new(t.data))
+                    .map_err(|e| format!("Read InputMode: {e}"))?
+                    .rsplit("::")
+                    .next()
+                    == Some("OffsetFraction")
+            }
+        };
+        let linked = tags
+            .iter()
+            .find(|t| t.name == "Input")
+            .map(|t| Pin::from_package(p, t.data, None))
+            .transpose()
+            .map_err(|e| format!("Read scene sample input: {e}"))?
+            .filter(|pin| pin.expression != 0);
+        let coords = if let Some(pin) = linked {
+            self.emit(scope, pin, depth)
+                .map_err(|e| format!("Compile scene sample coords: {e}"))?
+        } else if offset_mode {
+            let [x, y] = Self::read_vec2_tag(tags, "ConstInput")?;
+            self.push(0, [x, y, 0.])?
+        } else {
+            self.push(64, [0.; 3])?
+        };
+        self.program.view_size = true;
+        let op = if color { 67 } else { 66 };
+        self.last_width = if color && output != 4 { 4 } else { 1 };
+        self.push(op, [coords as f32, f32::from(offset_mode), output as f32])
+    }
+
+    /// Parse a 2D vector property serialized as floats or LWC doubles.
+    fn read_vec2_tag(tags: &[Tag<'_>], name: &str) -> Result<[f32; 2], String> {
+        let Some(tag) = tags.iter().find(|t| t.name == name) else {
+            return Ok([0.; 2]);
+        };
+        let [x, y] = match tag.data.len() {
+            8 => Value::components::<2>(tag.data)?,
+            16 => [
+                f64::from_le_bytes(tag.data[0..8].try_into().map_err(|_| "vec2 X")?) as f32,
+                f64::from_le_bytes(tag.data[8..16].try_into().map_err(|_| "vec2 Y")?) as f32,
+            ],
+            n => return Err(format!("Invalid 2D vector size {n} for {name}")),
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return Err(format!("Non-finite 2D constant {name}"));
+        }
+        Ok([x, y])
+    }
+
+    /// Compile SceneTexture (SceneColor, SceneDepth, CustomDepth, CustomStencil, Size, InvSize).
+    fn emit_scene_texture(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        output: usize,
+        depth: usize,
+    ) -> Result<Register, String> {
+        self.program.view_size = true;
+        if matches!(output, 1 | 2) {
+            self.last_width = 2;
+            return self.push(65, [f32::from(output == 2), 0., 0.]);
+        }
+        let id = Self::scene_texture_id(scope.package, tags)?;
+        let linked = tags
+            .iter()
+            .find(|t| t.name == "Coordinates")
+            .map(|t| Pin::from_package(scope.package, t.data, None))
+            .transpose()
+            .map_err(|e| format!("Read SceneTexture coords: {e}"))?
+            .filter(|pin| pin.expression != 0);
+        let coords = if let Some(pin) = linked {
+            self.emit(scope, pin, depth)
+                .map_err(|e| format!("Compile SceneTexture coords: {e}"))?
+        } else {
+            self.push(64, [0.; 3])?
+        };
+        self.last_width = if output == 4 || id != 0 { 1 } else { 4 };
+        self.push(68, [coords as f32, f32::from(id), output as f32])
+    }
+
+    /// Resolve ESceneTextureId to canonical shader lookup slots 0..=3.
+    fn scene_texture_id(package: &FPackage, tags: &[Tag<'_>]) -> Result<u8, String> {
+        let Some(tag) = tags.iter().find(|t| t.name == "SceneTextureId") else {
+            return Ok(0);
+        };
+        if let [byte] = tag.data {
+            return match byte {
+                0 => Ok(0),
+                1 => Ok(1),
+                13 => Ok(2),
+                25 => Ok(3),
+                _ => Err(format!("Unsupported SceneTextureId ordinal {byte}")),
+            };
+        }
+        let name = package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Read SceneTextureId: {e}"))?;
+        match name.rsplit("::").next() {
+            Some("PPI_SceneColor") => Ok(0),
+            Some("PPI_SceneDepth") => Ok(1),
+            Some("PPI_CustomDepth") => Ok(2),
+            Some("PPI_CustomStencil") => Ok(3),
+            _ => Err(format!("Unsupported SceneTextureId {name}")),
+        }
+    }
+
+    /// Compile TransformPosition across Local, World, and TranslatedWorld spaces.
+    fn emit_transform_position(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let space = |key: &str| -> Result<u8, String> {
+            let Some(tag) = tags.iter().find(|t| t.name == key) else {
+                return Ok(0);
+            };
+            if let [byte] = tag.data {
+                return (*byte <= 2)
+                    .then_some(*byte)
+                    .ok_or_else(|| format!("Unsupported position space ordinal {byte}"));
+            }
+            let name = p
+                .names
+                .resolve(&mut FArchive::new(tag.data))
+                .map_err(|e| format!("Read {key}: {e}"))?;
+            match name.rsplit("::").next() {
+                Some("TRANSFORMPOSSOURCE_Local") => Ok(0),
+                Some("TRANSFORMPOSSOURCE_World") => Ok(1),
+                Some("TRANSFORMPOSSOURCE_TranslatedWorld") => Ok(2),
+                _ => Err(format!("Unsupported position space {name}")),
+            }
+        };
+        let src = space("TransformSourceType")?;
+        let dst = space("TransformType")?;
+        let pin =
+            Self::pin(p, tags, "Input").map_err(|e| format!("TransformPosition.Input: {e}"))?;
+        let reg = self
+            .emit(scope, pin, depth)
+            .map_err(|e| format!("TransformPosition input: {e}"))?;
+        let width = self.last_width.min(3);
+        self.last_width = width;
+        if src == dst {
+            return Ok(reg);
+        }
+        self.push(69, [reg as f32, f32::from(src), f32::from(dst)])
+    }
     /// Evaluate a single node in a local DAG without inspecting the scope register memo.
     fn emit_uncached(
         &mut self,
@@ -1744,6 +2077,10 @@ impl<'a> FMaterialCompiler<'a> {
                     | "FontSampleParameter"
                     | "FontSample"
                     | "ParticleColor"
+                    | "Custom"
+                    | "SceneColor"
+                    | "SceneTexture"
+                    | "ScreenPosition"
                     | "DynamicParameter"
                     | "VertexColor"
                     | "VectorParameter"
@@ -1752,8 +2089,27 @@ impl<'a> FMaterialCompiler<'a> {
             return Err(format!("Unsupported {kind} output {output}"));
         }
         match kind {
+            "FunctionOutput" => {
+                let a = Self::pin(p, &tags, "A")
+                    .map_err(|e| format!("FunctionOutput.A failed: {e}"))?;
+                if pin.mask == [1, 0, 0, 0, 1] {
+                    self.emit_alpha(scope, a, depth)
+                } else {
+                    self.emit(scope, a, depth)
+                }
+            }
             "MaterialFunctionCall" => self
-                .call(scope, &tags, output, depth, Self::emit)
+                .call(
+                    scope,
+                    &tags,
+                    output,
+                    depth,
+                    if pin.mask == [1, 0, 0, 0, 1] {
+                        Self::emit_alpha
+                    } else {
+                        Self::emit
+                    },
+                )
                 .map_err(|e| format!("{} failed: {e}", export.name)),
             "FunctionInput" => {
                 let alpha = pin.mask == [1, 0, 0, 0, 1];
@@ -1761,6 +2117,7 @@ impl<'a> FMaterialCompiler<'a> {
                 if let Some(arg) = scope.args.get(&key) {
                     return match arg {
                         FMaterialArgument::Value { alpha: a, .. } if alpha => {
+                            self.last_width = 1;
                             a.ok_or_else(|| "Missing function alpha argument".into())
                         }
                         FMaterialArgument::Value { rgb, .. } => Ok(*rgb),
@@ -1807,6 +2164,20 @@ impl<'a> FMaterialCompiler<'a> {
                     }
                     let [r, g, b, w] = Self::preview_constant(p, &tags)
                         .map_err(|e| format!("Function preview: {e}"))?;
+                    let kind_tag = tags
+                        .iter()
+                        .find(|t| t.name == "InputType")
+                        .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)).ok());
+                    self.last_width = if alpha {
+                        1
+                    } else {
+                        match kind_tag.as_deref().and_then(|s| s.rsplit("::").next()) {
+                            Some("FunctionInput_Scalar") => 1,
+                            Some("FunctionInput_Vector2") => 2,
+                            Some("FunctionInput_Vector4") => 4,
+                            _ => 3,
+                        }
+                    };
                     return self
                         .push(0, if alpha { [w; 3] } else { [r, g, b] })
                         .map_err(|e| format!("Preview literal: {e}"));
@@ -1826,22 +2197,36 @@ impl<'a> FMaterialCompiler<'a> {
             "ScalarParameter" | "VectorParameter"
                 if self.dynamic && tags.iter().any(|f| f.name == "ParameterName") =>
             {
-                self.dynamic_input(scope, &pin, &tags, kind == "VectorParameter")
-                    .map_err(|e| format!("Uniform input: {e}"))
+                let reg = self
+                    .dynamic_input(scope, &pin, &tags, kind == "VectorParameter")
+                    .map_err(|e| format!("Uniform input: {e}"))?;
+                self.last_width = if kind == "ScalarParameter" || output != 0 {
+                    1
+                } else {
+                    3
+                };
+                Ok(reg)
             }
             "ScalarParameter" | "VectorParameter" => {
                 let value = pin
                     .evaluate(scope.bytes, p, self.instances)
                     .map_err(|e| format!("Parameter failed: {e}"))?;
                 match value {
-                    Some(Value::Scalar(x)) => self.push(0, [x; 3]),
-                    Some(Value::Vector([x, y, z, _])) => self.push(0, [x, y, z]),
+                    Some(Value::Scalar(x)) => {
+                        self.last_width = 1;
+                        self.push(0, [x; 3])
+                    }
+                    Some(Value::Vector([x, y, z, _])) => {
+                        self.last_width = if output == 0 { 3 } else { 1 };
+                        self.push(0, [x, y, z])
+                    }
                     _ => Err("Unsupported input parameter".into()),
                 }
             }
             "Constant2Vector" => {
                 let x = scalar("R", 0.).map_err(|e| format!("Vector X: {e}"))?;
                 let y = scalar("G", 0.).map_err(|e| format!("Vector Y: {e}"))?;
+                self.last_width = 2;
                 self.push(0, [x, y, 0.])
             }
             "Constant3Vector" | "Constant4Vector" => {
@@ -1853,8 +2238,16 @@ impl<'a> FMaterialCompiler<'a> {
                     [0.; 4]
                 };
                 if pin.mask[0] != 0 && pin.mask[4] != 0 && pin.mask[1..4] == [0; 3] {
+                    self.last_width = 1;
                     return self.push(0, [alpha; 3]);
                 }
+                if kind == "Constant4Vector" {
+                    let rgb = self.push(0, [r, g, b])?;
+                    let a_reg = self.push(0, [alpha; 3])?;
+                    self.last_width = 4;
+                    return self.push(71, [rgb as f32, a_reg as f32, 0.]);
+                }
+                self.last_width = 3;
                 self.push(0, [r, g, b])
             }
             "BlackBody" => {
@@ -2032,10 +2425,13 @@ impl<'a> FMaterialCompiler<'a> {
                     input(self, "Fraction").map_err(|e| format!("Luminance mix: {e}"))?;
                 self.push(10, [rgb as f32, grey as f32, fraction as f32])
             }
-            "Constant" => self.push(
-                0,
-                [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
-            ),
+            "Constant" => {
+                self.last_width = 1;
+                self.push(
+                    0,
+                    [scalar("R", 0.).map_err(|e| format!("Constant failed: {e}"))?; 3],
+                )
+            }
             "TextureCoordinate" => {
                 let index = if let Some(channel) = tags.iter().find(|t| t.name == "CoordinateIndex")
                 {
@@ -2053,10 +2449,14 @@ impl<'a> FMaterialCompiler<'a> {
                 }
                 let u = scalar("UTiling", 1.).map_err(|e| format!("Read U tiling: {e}"))?;
                 let v = scalar("VTiling", 1.).map_err(|e| format!("Read V tiling: {e}"))?;
+                self.last_width = 2;
                 self.push(12, [u, v, index as f32])
             }
             "Length" | "Sign" => {
                 let a = input(self, "Input").map_err(|e| format!("{kind} vector: {e}"))?;
+                if kind == "Length" {
+                    self.last_width = 1;
+                }
                 let op = match (self.spatial, kind) {
                     (true, "Length") => 15,
                     (true, _) => 16,
@@ -2232,6 +2632,7 @@ impl<'a> FMaterialCompiler<'a> {
             "DotProduct" => {
                 let a = input(self, "A").map_err(|e| format!("Dot A: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Dot B: {e}"))?;
+                self.last_width = 1;
                 self.push(28, [a as f32, b as f32, 0.])
             }
             "QualitySwitch" => {
@@ -2276,8 +2677,23 @@ impl<'a> FMaterialCompiler<'a> {
                         .map_err(|e| format!("Append alpha: {e}"));
                 }
                 let x = input(self, "A").map_err(|e| format!("Append first component: {e}"))?;
+                let wa = self.last_width;
                 let y = input(self, "B").map_err(|e| format!("Append second component: {e}"))?;
-                if Self::is_pair(scope, &tags, "A").map_err(|e| format!("Append width: {e}"))? {
+                let wb = self.last_width;
+                let total = (wa + wb).clamp(1, 4);
+                if total == 4 && matches!((wa, wb), (3, 1) | (2, 2) | (1, 3)) {
+                    let mode = match (wa, wb) {
+                        (3, 1) => 0.,
+                        (2, 2) => 1.,
+                        _ => 2.,
+                    };
+                    self.last_width = 4;
+                    return self.push(71, [x as f32, y as f32, mode]);
+                }
+                self.last_width = total;
+                if wa == 2
+                    || Self::is_pair(scope, &tags, "A").map_err(|e| format!("Append width: {e}"))?
+                {
                     let xy = self
                         .push(0, [1., 1., 0.])
                         .map_err(|e| format!("XY mask: {e}"))?;
@@ -2327,11 +2743,15 @@ impl<'a> FMaterialCompiler<'a> {
                 } else {
                     ["R", "G", "B", "A"].map(flag)
                 };
-                self.component_mask(scope, &tags, mask, depth)
-                    .map_err(|e| format!("Compile {kind}: {e}"))
+                let reg = self
+                    .component_mask(scope, &tags, mask, depth)
+                    .map_err(|e| format!("Compile {kind}: {e}"))?;
+                self.last_width = mask.into_iter().filter(|b| *b).count().clamp(1, 4) as u8;
+                Ok(reg)
             }
             "Add" | "Subtract" | "Multiply" | "Divide" => {
                 let mut operands = [0.; 3];
+                let mut width = 1u8;
                 for (i, key) in ["A", "B"].into_iter().enumerate() {
                     operands[i] = if connected(key).map_err(|e| format!("Check operand: {e}"))? {
                         input(self, key).map_err(|e| format!("Arithmetic operand failed: {e}"))?
@@ -2346,7 +2766,13 @@ impl<'a> FMaterialCompiler<'a> {
                         self.push(0, [value; 3])
                             .map_err(|e| format!("Literal failed: {e}"))?
                     } as f32;
+                    width = width.max(if connected(key).unwrap_or(false) {
+                        self.last_width
+                    } else {
+                        1
+                    });
                 }
+                self.last_width = width;
                 self.push(
                     match kind {
                         "Add" => 4,
@@ -2450,13 +2876,24 @@ impl<'a> FMaterialCompiler<'a> {
                     "Max" => 57,
                     _ => 58,
                 };
+                self.last_width = if kind == "CrossProduct" {
+                    3
+                } else {
+                    self.last_width.max(1)
+                };
                 self.push(op, [a as f32, b as f32, 0.])
             }
             "LinearInterpolate" => {
                 let mut operands = [0.; 3];
+                let mut width = 1u8;
                 for (i, key) in ["A", "B", "Alpha"].into_iter().enumerate() {
                     operands[i] = if connected(key).map_err(|e| format!("Check operand: {e}"))? {
-                        input(self, key).map_err(|e| format!("Interpolation failed: {e}"))?
+                        let r =
+                            input(self, key).map_err(|e| format!("Interpolation failed: {e}"))?;
+                        if i < 2 {
+                            width = width.max(self.last_width);
+                        }
+                        r
                     } else {
                         let n = scalar(&format!("Const{key}"), [0., 1., 0.5][i])
                             .map_err(|e| format!("Interpolation default failed: {e}"))?;
@@ -2464,6 +2901,7 @@ impl<'a> FMaterialCompiler<'a> {
                             .map_err(|e| format!("Interpolation literal failed: {e}"))?
                     } as f32;
                 }
+                self.last_width = width;
                 self.push(10, operands)
             }
             "CameraPositionWS" => self.push(47, [0.; 3]),
@@ -2495,6 +2933,7 @@ impl<'a> FMaterialCompiler<'a> {
             "Distance" => {
                 let a = input(self, "A").map_err(|e| format!("Distance A: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Distance B: {e}"))?;
+                self.last_width = 1;
                 self.push(45, [a as f32, b as f32, 0.])
             }
             "SkyLightEnvMapSample" if !self.spatial && !self.sprite_pixel => {
@@ -2513,7 +2952,35 @@ impl<'a> FMaterialCompiler<'a> {
                     };
                 self.push(60, [dir as f32, rough as f32, 0.])
             }
-            "Custom" => self.emit_custom(scope, &tags, depth),
+            "Custom" => self.emit_custom(scope, pin.expression, &tags, pin.output, depth),
+            "ScreenPosition" if output <= 1 => {
+                self.program.view_size |= output == 0;
+                self.last_width = 2;
+                self.push(64, [output as f32, 0., 0.])
+            }
+            "ViewSize" | "SceneTexelSize" => {
+                self.program.view_size = true;
+                self.last_width = 2;
+                let inv = kind == "SceneTexelSize";
+                self.push(65, [f32::from(inv), 0., 0.])
+            }
+            "SceneDepth" if !self.sprite_pixel && !self.spatial => {
+                self.emit_scene_sample(scope, &tags, false, output, depth)
+            }
+            "SceneColor" if !self.sprite_pixel && !self.spatial => {
+                self.emit_scene_sample(scope, &tags, true, output, depth)
+            }
+            "SceneTexture" if !self.sprite_pixel && !self.spatial => {
+                self.emit_scene_texture(scope, &tags, output, depth)
+            }
+            "TransformPosition" if !self.sprite_pixel && !self.spatial => {
+                self.emit_transform_position(scope, &tags, depth)
+            }
+            "LocalPosition" if !self.sprite_pixel && !self.spatial => {
+                let world = self.push(1, [0.; 3])?;
+                self.last_width = 3;
+                self.push(69, [world as f32, 1., 0.])
+            }
             "ParticleColor" if self.sprite_pixel && output <= 4 => {
                 self.push(37, [output as f32, 0., 0.])
             }

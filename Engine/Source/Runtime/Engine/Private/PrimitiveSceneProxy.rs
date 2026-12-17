@@ -25,6 +25,8 @@ pub struct FPrimitiveSceneProxy {
     pub visible_in_reflections: bool,
     pub cast_hidden_shadow: bool,
     pub reverse_culling: bool,
+    pub render_custom_depth: bool,
+    pub custom_depth_stencil_value: u8,
     pub first_person_world_space_representation: bool,
     pub emissive_light_source: bool,
     pub affect_dynamic_indirect_lighting: bool,
@@ -93,6 +95,8 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
             visible_in_reflections: source.visible_in_reflections,
             cast_hidden_shadow: source.cast_shadow && source.cast_hidden_shadow && !world_space,
             reverse_culling: source.reverse_culling,
+            render_custom_depth: source.render_custom_depth,
+            custom_depth_stencil_value: source.custom_depth_stencil_value,
             first_person_world_space_representation: world_space,
             emissive_light_source: source.emissive_light_source,
             affect_dynamic_indirect_lighting: source.affect_dynamic_indirect_lighting,
@@ -106,6 +110,12 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
 }
 
 impl FPrimitiveSceneProxy {
+    /// Return the stencil write value when CustomDepth rendering is enabled.
+    pub fn custom_depth_stencil(&self) -> Option<u8> {
+        self.render_custom_depth
+            .then_some(self.custom_depth_stencil_value)
+    }
+
     /// Share scene registration criteria across static and instanced mesh proxies.
     pub fn needs_distance_field_scene_data(&self, track_all: bool) -> bool {
         (track_all || self.casts_dynamic_indirect_shadow)

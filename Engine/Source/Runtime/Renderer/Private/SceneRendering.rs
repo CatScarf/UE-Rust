@@ -38,7 +38,7 @@ pub use skeletal_mesh::FSkeletalMeshSceneProxy;
 #[path = "PostProcess/PostProcessCombineLUTs.rs"]
 pub mod combine_luts;
 #[path = "PostProcess/PostProcessEyeAdaptation.rs"]
-mod eye_adaptation;
+pub mod eye_adaptation;
 #[path = "HitProxyRendering.rs"]
 mod hit_proxy_rendering;
 #[path = "Lumen/LumenHardwareRayTracingMaterials.rs"]
@@ -143,8 +143,8 @@ pub fn build_scene_graph(
         graph.create_texture("GBufferD", surface("PF_R8G8B8A8"))?,
         graph.create_texture("PrimitiveId", surface("PF_R32_FLOAT"))?,
     ];
+    let translucency = graph.create_texture("Translucency", surface("PF_FloatRGBA"))?;
     let overlays = [
-        graph.create_texture("Translucency", surface("PF_FloatRGBA"))?,
         graph.create_texture("EditorPrimitiveColor", surface("PF_R8G8B8A8"))?,
         graph.create_texture("SelectionDepth", surface("PF_R32_FLOAT"))?,
     ];
@@ -241,8 +241,15 @@ pub fn build_scene_graph(
         p.buffer_uav(linear, true)?;
         Ok(Pass::Fog)
     })?;
+    graph.add_pass("Translucency", F::RASTER, |p| {
+        p.rtv(translucency, false)?;
+        p.depth(depth, false, false)?;
+        p.buffer_srv(linear)?;
+        Ok(Pass::Translucency)
+    })?;
     graph.add_pass("PostProcessing", F::COMPUTE, |p| {
         p.buffer_srv(linear)?;
+        p.srv(translucency)?;
         for input in overlays {
             p.srv(input)?;
         }

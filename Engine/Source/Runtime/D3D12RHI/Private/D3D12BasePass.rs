@@ -7,15 +7,56 @@ use rhi::{EGBufferChannel, FRHIBasePass};
 
 use std::sync::{Arc, Weak};
 
+#[derive(Clone, Copy, Default)]
+struct FMaterialBindings<'a> {
+    scene_depth: Option<&'a ID3D12Resource>,
+    sky_light: Option<&'a ID3D12Resource>,
+    scene_color: Option<&'a ID3D12Resource>,
+    custom_depth: Option<&'a ID3D12Resource>,
+    custom_stencil: Option<&'a ID3D12Resource>,
+    custom_target: bool,
+}
+
+impl<'a> FMaterialBindings<'a> {
+    /// Convert optional resources into descriptor table entries matching MaterialShader slots.
+    fn srvs(self) -> shader_resource_view::FMaterialSceneSRVs<'a> {
+        shader_resource_view::FMaterialSceneSRVs {
+            depth: self.scene_depth,
+            sky_light: self.sky_light,
+            scene_color: self.scene_color,
+            custom_depth: self.custom_depth,
+            custom_stencil: self.custom_stencil,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct FMaterialPipeline {
     scene_depth: Option<ID3D12Resource>,
     sky_light: Option<ID3D12Resource>,
+    scene_color: Option<ID3D12Resource>,
+    custom_depth: Option<ID3D12Resource>,
+    custom_stencil: Option<ID3D12Resource>,
+    custom_target: bool,
     uniforms: Option<FD3D12UniformBuffer>,
     raster_mode: Option<rhi::ERasterizerCullMode>,
     state: ID3D12PipelineState,
     root: ID3D12RootSignature,
     heap: Option<ID3D12DescriptorHeap>,
+}
+
+impl FMaterialPipeline {
+    /// Borrow the bound scene resources when creating raster variants.
+    fn bindings(&self) -> FMaterialBindings<'_> {
+        FMaterialBindings {
+            scene_depth: self.scene_depth.as_ref(),
+            sky_light: self.sky_light.as_ref(),
+            scene_color: self.scene_color.as_ref(),
+            custom_depth: self.custom_depth.as_ref(),
+            custom_stencil: self.custom_stencil.as_ref(),
+            custom_target: self.custom_target,
+        }
+    }
 }
 
 pub(super) struct FBasePass {
@@ -38,11 +79,18 @@ pub(super) struct FBasePass {
 struct FDynamicPipeline {
     vertex_code: Option<Weak<Vec<u8>>>,
     code: Weak<Vec<u8>>,
+    scene_depth: bool,
     sky_light: bool,
+    scene_color: bool,
+    custom_depth: bool,
+    custom_stencil: bool,
+    custom_target: bool,
     attachment: usize,
     textures: usize,
     extra_uv: bool,
     vertex_color: bool,
+    separate_color: bool,
+    separate_extra_uv: bool,
     tangent_space: bool,
     raster_mode: Option<rhi::ERasterizerCullMode>,
     root: ID3D12RootSignature,
@@ -55,13 +103,21 @@ impl FDynamicPipeline {
         &self,
         shader: &rhi::FRHIMaterialShader,
         raster_mode: Option<rhi::ERasterizerCullMode>,
+        custom_target: bool,
     ) -> bool {
         self.raster_mode == raster_mode
+            && self.custom_target == custom_target
             && self.attachment == shader.attachment
             && self.extra_uv == (shader.extra_uv[0] != 0)
             && self.vertex_color == shader.vertex_color
+            && self.separate_color == shader.separate_color
+            && self.separate_extra_uv == shader.separate_extra_uv
             && self.tangent_space == shader.tangent_space
+            && self.scene_depth == shader.scene_depth
             && self.sky_light == shader.sky_light
+            && self.scene_color == shader.scene_color
+            && self.custom_depth == shader.custom_depth
+            && self.custom_stencil == shader.custom_stencil
             && self.textures == shader.resources.len()
             && self.code.ptr_eq(&Arc::downgrade(&shader.code))
             && match (&self.vertex_code, &shader.vertex_code) {
@@ -81,6 +137,7 @@ struct FSharedResources {
 /// An indexed draw carries a state change only at a winding boundary.
 struct FIndexedDraw {
     indices: std::ops::Range<u32>,
+    cull_mode: rhi::ERasterizerCullMode,
     transition: Option<ID3D12PipelineState>,
     facing: rhi::ECardMaterialFacing,
 }
@@ -94,6 +151,7 @@ struct FSection {
     first_mode: rhi::ERasterizerCullMode,
     pipeline: Option<FMaterialPipeline>,
     selection: Option<FMaterialPipeline>,
+    custom_depth: Option<(u8, [Option<Box<FMaterialPipeline>>; 3])>,
     shadow: [Option<Box<FMaterialPipeline>>; 3],
     first: u32,
     count: u32,
@@ -592,6 +650,7 @@ impl FBasePass {
         additional: &[rhi::FRHIView],
         output_size: Option<[u32; 2]>,
         editor_samples: u32,
+        scene_color: Option<ID3D12Resource>,
     ) -> Result<(), String> {
         let editor_extent = primary
             .filter(|p| {
@@ -630,6 +689,11 @@ impl FBasePass {
                         previous,
                         pass,
                         if index == 0 { output_size } else { None },
+                        if index == 0 {
+                            scene_color.as_ref()
+                        } else {
+                            None
+                        },
                     )
                     .map_err(|e| format!("Prepare pane {index}: {e}"))?;
                 self.views[index] = Some(prepared);
@@ -647,7 +711,20 @@ impl FBasePass {
                     .iter()
                     .flatten()
                     .any(|view| view.textures.sky_cubemap() == sky)
-            })
+            }) && pipeline.custom_depth.as_ref().is_none_or(|cd| {
+                self.views
+                    .iter()
+                    .flatten()
+                    .any(|view| &view.textures.custom_depth == cd)
+            }) && pipeline.custom_stencil.as_ref().is_none_or(|cs| {
+                self.views
+                    .iter()
+                    .flatten()
+                    .any(|view| &view.textures.custom_depth == cs)
+            }) && pipeline
+                .scene_color
+                .as_ref()
+                .is_none_or(|sc| scene_color.as_ref().is_some_and(|live| live == sc))
         });
         Ok(())
     }
@@ -660,6 +737,7 @@ impl FBasePass {
         mut previous: Option<FPassView>,
         pass: &FRHIBasePass,
         output_size: Option<[u32; 2]>,
+        scene_color: Option<&ID3D12Resource>,
     ) -> Result<FPassView, String> {
         let [l, t, w, h] = pass.rect;
         let offscreen = index == 0 && matches!(pass.channel, EGBufferChannel::Deferred);
@@ -788,7 +866,7 @@ impl FBasePass {
             .prepare_shadow(&rhi.device, pass.shadows.extent)
             .map_err(|e| format!("Prepare hardware shadows: {e}"))?;
         let sections = self
-            .prepare_sections(rhi, pass, &textures.depth, textures.sky_cubemap())
+            .prepare_sections(rhi, pass, &textures, scene_color)
             .map_err(|e| format!("Bind GBuffer sections: {e}"))?;
         let [x, y, z] = pass.origin;
         let [a, b, c] = pass.forward;
@@ -860,24 +938,33 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         code: &Arc<rhi::FRHIMaterialShader>,
-        scene_depth: Option<&ID3D12Resource>,
-        sky_light: Option<&ID3D12Resource>,
+        bindings: FMaterialBindings<'_>,
         raster_mode: Option<rhi::ERasterizerCullMode>,
     ) -> Result<FMaterialPipeline, String> {
         let key = std::sync::Arc::downgrade(code);
         if let Some((_, pipeline)) = self.permutations.iter().find(|(owner, pipeline)| {
             owner.ptr_eq(&key)
                 && pipeline.raster_mode == raster_mode
-                && pipeline.scene_depth.as_ref() == scene_depth
-                && pipeline.sky_light.as_ref() == sky_light
+                && pipeline.custom_target == bindings.custom_target
+                && pipeline.scene_depth.as_ref() == bindings.scene_depth
+                && pipeline.sky_light.as_ref() == bindings.sky_light
+                && pipeline.scene_color.as_ref() == bindings.scene_color
+                && pipeline.custom_depth.as_ref() == bindings.custom_depth
+                && pipeline.custom_stencil.as_ref() == bindings.custom_stencil
         }) {
             return Ok(pipeline.clone());
         }
         let uniforms = FD3D12UniformBuffer::material(rhi, &code.uniforms)
             .map_err(|e| format!("Material CBV: {e}"))?;
-        let mut layout = FSimpleElementBuffers::layout();
-        layout[1].AlignedByteOffset = 0;
-        layout[2].AlignedByteOffset = if code.attachment >= 3 { 48 } else { 72 };
+        let mut layout = FSimpleElementBuffers::layout().to_vec();
+        let deferred_stream = code.attachment >= 3;
+        if code.separate_color {
+            layout[1].Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            layout[1].AlignedByteOffset = if deferred_stream { 56 } else { 80 };
+        } else {
+            layout[1].AlignedByteOffset = 0;
+        }
+        layout[2].AlignedByteOffset = if deferred_stream { 48 } else { 72 };
         layout[3].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[3].AlignedByteOffset =
             if code.tangent_space || code.vertex_color || code.extra_uv[0] != 0 {
@@ -887,24 +974,42 @@ impl FBasePass {
             };
         layout[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[4].AlignedByteOffset = 16;
+        if code.separate_extra_uv {
+            layout.push(D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: windows::core::s!("ATTRIBUTE"),
+                SemanticIndex: 5,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                AlignedByteOffset: if deferred_stream { 60 } else { 84 },
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                ..Default::default()
+            });
+        }
+        let srvs = bindings.srvs();
         let heap = self
             .materials
-            .table(rhi, &code.resources, scene_depth, sky_light)
+            .table(rhi, &code.resources, srvs)
             .map_err(|e| format!("Prepare material textures: {e}"))?;
         let shared = self
             .dynamic_pipelines
             .iter()
-            .find(|entry| entry.matches(code, raster_mode))
+            .find(|entry| entry.matches(code, raster_mode, bindings.custom_target))
             .map(|p| (p.root.clone(), p.state.clone()))
             .or_else(|| {
                 self.permutations.iter().find_map(|(owner, existing)| {
                     let shader = owner.upgrade()?;
                     (existing.raster_mode == raster_mode
+                        && existing.custom_target == bindings.custom_target
                         && shader.attachment == code.attachment
                         && (shader.extra_uv[0] != 0) == (code.extra_uv[0] != 0)
                         && shader.vertex_color == code.vertex_color
+                        && shader.separate_color == code.separate_color
+                        && shader.separate_extra_uv == code.separate_extra_uv
                         && shader.tangent_space == code.tangent_space
+                        && shader.scene_depth == code.scene_depth
                         && shader.sky_light == code.sky_light
+                        && shader.scene_color == code.scene_color
+                        && shader.custom_depth == code.custom_depth
+                        && shader.custom_stencil == code.custom_stencil
                         && shader.resources.len() == code.resources.len()
                         && shader.code == code.code
                         && shader.vertex_code == code.vertex_code)
@@ -913,8 +1018,12 @@ impl FBasePass {
             });
         if let Some((root, state)) = shared {
             let pipeline = FMaterialPipeline {
-                scene_depth: scene_depth.cloned(),
-                sky_light: sky_light.cloned(),
+                scene_depth: bindings.scene_depth.cloned(),
+                sky_light: bindings.sky_light.cloned(),
+                scene_color: bindings.scene_color.cloned(),
+                custom_depth: bindings.custom_depth.cloned(),
+                custom_stencil: bindings.custom_stencil.cloned(),
+                custom_target: bindings.custom_target,
                 uniforms,
                 heap,
                 root,
@@ -924,12 +1033,8 @@ impl FBasePass {
             self.permutations.push((key, pipeline.clone()));
             return Ok(pipeline);
         }
-        let count = u32::try_from(
-            code.resources.len()
-                + usize::from(scene_depth.is_some())
-                + usize::from(sky_light.is_some()),
-        )
-        .map_err(|e| format!("Texture count: {e}"))?;
+        let count = u32::try_from(code.resources.len() + srvs.count())
+            .map_err(|e| format!("Texture count: {e}"))?;
         let root = if code.attachment == 6 {
             FSimpleElementBuffers::material_signature(&rhi.device, true, true, count.max(1), true)
                 .map_err(|e| format!("Card root signature: {e}"))?
@@ -989,21 +1094,50 @@ impl FBasePass {
                 } else {
                     desc.RTVFormats[0] = FSceneTextures::FORMATS[code.attachment];
                 }
-                desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
-                desc.DepthStencilState.DepthEnable = TRUE;
-                desc.DepthStencilState.DepthWriteMask = if matches!(code.attachment, 4 | 7) {
-                    D3D12_DEPTH_WRITE_MASK_ZERO
+                if bindings.custom_target {
+                    desc.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                    desc.DepthStencilState.DepthEnable = TRUE;
+                    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+                    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+                    desc.DepthStencilState.StencilEnable = TRUE;
+                    desc.DepthStencilState.StencilReadMask = 0xff;
+                    desc.DepthStencilState.StencilWriteMask = 0xff;
+                    let op = D3D12_DEPTH_STENCILOP_DESC {
+                        StencilFailOp: D3D12_STENCIL_OP_KEEP,
+                        StencilDepthFailOp: D3D12_STENCIL_OP_KEEP,
+                        StencilPassOp: D3D12_STENCIL_OP_REPLACE,
+                        StencilFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+                    };
+                    desc.DepthStencilState.FrontFace = op;
+                    desc.DepthStencilState.BackFace = op;
                 } else {
-                    D3D12_DEPTH_WRITE_MASK_ALL
-                };
-                desc.DepthStencilState.DepthFunc = if code.attachment == 6 {
-                    D3D12_COMPARISON_FUNC_GREATER
-                } else {
-                    D3D12_COMPARISON_FUNC_GREATER_EQUAL
-                };
+                    desc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+                    desc.DepthStencilState.DepthEnable = TRUE;
+                    desc.DepthStencilState.DepthWriteMask = if matches!(code.attachment, 4 | 7) {
+                        D3D12_DEPTH_WRITE_MASK_ZERO
+                    } else {
+                        D3D12_DEPTH_WRITE_MASK_ALL
+                    };
+                    desc.DepthStencilState.DepthFunc = if code.attachment == 6 {
+                        D3D12_COMPARISON_FUNC_GREATER
+                    } else {
+                        D3D12_COMPARISON_FUNC_GREATER_EQUAL
+                    };
+                }
             },
         )
-        .map_err(|e| format!("Create material PSO: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Create material PSO (attach={} res={} srvs={} vs={} sepC={} sepUV={} custom={}): {e}",
+                code.attachment,
+                code.resources.len(),
+                srvs.count(),
+                code.vertex_code.is_some(),
+                code.separate_color,
+                code.separate_extra_uv,
+                bindings.custom_target
+            )
+        })?;
         if uniforms.is_some() || code.vertex_code.is_some() {
             self.dynamic_pipelines.push(FDynamicPipeline {
                 vertex_code: code.vertex_code.as_ref().map(Arc::downgrade),
@@ -1012,16 +1146,27 @@ impl FBasePass {
                 textures: code.resources.len(),
                 extra_uv: code.extra_uv[0] != 0,
                 vertex_color: code.vertex_color,
+                separate_color: code.separate_color,
+                separate_extra_uv: code.separate_extra_uv,
                 tangent_space: code.tangent_space,
+                scene_depth: code.scene_depth,
                 sky_light: code.sky_light,
+                scene_color: code.scene_color,
+                custom_depth: code.custom_depth,
+                custom_stencil: code.custom_stencil,
+                custom_target: bindings.custom_target,
                 raster_mode,
                 root: root.clone(),
                 state: state.clone(),
             });
         }
         let pipeline = FMaterialPipeline {
-            scene_depth: scene_depth.cloned(),
-            sky_light: sky_light.cloned(),
+            scene_depth: bindings.scene_depth.cloned(),
+            sky_light: bindings.sky_light.cloned(),
+            scene_color: bindings.scene_color.cloned(),
+            custom_depth: bindings.custom_depth.cloned(),
+            custom_stencil: bindings.custom_stencil.cloned(),
+            custom_target: bindings.custom_target,
             uniforms,
             heap,
             root,
@@ -1055,15 +1200,9 @@ impl FBasePass {
                             if primary.raster_mode == Some(mode) {
                                 primary.state.clone()
                             } else {
-                                self.material_pipeline(
-                                    rhi,
-                                    code,
-                                    primary.scene_depth.as_ref(),
-                                    primary.sky_light.as_ref(),
-                                    Some(mode),
-                                )
-                                .map_err(|e| format!("Resolve {mode:?} material: {e}"))?
-                                .state
+                                self.material_pipeline(rhi, code, primary.bindings(), Some(mode))
+                                    .map_err(|e| format!("Resolve {mode:?} material: {e}"))?
+                                    .state
                             }
                         } else {
                             self.geometry.get(attachment).ok_or_else(|| {
@@ -1078,6 +1217,7 @@ impl FBasePass {
             };
             result.push(FIndexedDraw {
                 indices: span.indices.clone(),
+                cull_mode: mode,
                 transition,
                 facing: span.facing,
             });
@@ -1090,8 +1230,8 @@ impl FBasePass {
         &mut self,
         rhi: &mut FD3D12DynamicRHI,
         pass: &FRHIBasePass,
-        depth: &ID3D12Resource,
-        sky_cubemap: &ID3D12Resource,
+        scene_textures: &FSceneTextures,
+        scene_color: Option<&ID3D12Resource>,
     ) -> Result<Vec<FSection>, String> {
         let mut sections = Vec::with_capacity(pass.sections.len());
         let mut card_modes = vec![[false; 3]; pass.sections.len()];
@@ -1193,15 +1333,24 @@ impl FBasePass {
                 if code.attachment != expected {
                     return Err("Material permutation requested on another attachment".into());
                 }
+                if code.scene_color && scene_color.is_none() {
+                    return Err(format!(
+                        "Section {} requires HDR SceneColor buffer",
+                        section.first
+                    ));
+                }
+                let bindings = FMaterialBindings {
+                    scene_depth: (code.scene_depth && matches!(expected, 4 | 7))
+                        .then_some(&scene_textures.depth),
+                    sky_light: code.sky_light.then_some(scene_textures.sky_cubemap()),
+                    scene_color: code.scene_color.then_some(scene_color).flatten(),
+                    custom_depth: code.custom_depth.then_some(&scene_textures.custom_depth),
+                    custom_stencil: code.custom_stencil.then_some(&scene_textures.custom_depth),
+                    custom_target: false,
+                };
                 Some(
-                    self.material_pipeline(
-                        rhi,
-                        code,
-                        matches!(expected, 4 | 7).then_some(depth),
-                        code.sky_light.then_some(sky_cubemap),
-                        Some(first_mode),
-                    )
-                    .map_err(|e| format!("Section {}: {e}", section.first))?,
+                    self.material_pipeline(rhi, code, bindings, Some(first_mode))
+                        .map_err(|e| format!("Section {}: {e}", section.first))?,
                 )
             } else {
                 None
@@ -1217,7 +1366,7 @@ impl FBasePass {
                     ));
                 }
                 Some(
-                    self.material_pipeline(rhi, code, None, None, None)
+                    self.material_pipeline(rhi, code, FMaterialBindings::default(), None)
                         .map_err(|e| format!("Selection section {}: {e}", section.first))?,
                 )
             } else {
@@ -1237,7 +1386,7 @@ impl FBasePass {
                 for mode in rhi::ERasterizerCullMode::ALL {
                     if requested[index][mode as usize] {
                         let pipeline = self
-                            .material_pipeline(rhi, code, None, None, Some(mode))
+                            .material_pipeline(rhi, code, FMaterialBindings::default(), Some(mode))
                             .map_err(|e| {
                                 format!("Shadow section {} ({mode:?}): {e}", section.first)
                             })?;
@@ -1255,7 +1404,7 @@ impl FBasePass {
                 for mode in rhi::ERasterizerCullMode::ALL {
                     if card_modes[index][mode as usize] {
                         let pipeline = self
-                            .material_pipeline(rhi, code, None, None, Some(mode))
+                            .material_pipeline(rhi, code, FMaterialBindings::default(), Some(mode))
                             .map_err(|e| {
                                 format!("Card section {} ({mode:?}): {e}", section.first)
                             })?;
@@ -1265,12 +1414,42 @@ impl FBasePass {
             } else if card_modes[index].iter().any(|enabled| *enabled) {
                 return Err(format!("Missing card shader for section {index}"));
             }
+            let custom_depth = if let Some((stencil, code)) = &section.custom_depth {
+                if code.attachment != 5 || !matches!(pass.channel, EGBufferChannel::Deferred) {
+                    return Err(format!(
+                        "Invalid custom depth permutation at {}",
+                        section.first
+                    ));
+                }
+                let mut modes = std::array::from_fn(|_| None);
+                for span in &section.spans {
+                    let m = span.cull_mode as usize;
+                    if modes[m].is_none() {
+                        let pso = self
+                            .material_pipeline(
+                                rhi,
+                                code,
+                                FMaterialBindings {
+                                    custom_target: true,
+                                    ..Default::default()
+                                },
+                                Some(span.cull_mode),
+                            )
+                            .map_err(|e| format!("CustomDepth section {}: {e}", section.first))?;
+                        modes[m] = Some(Box::new(pso));
+                    }
+                }
+                Some((*stencil, modes))
+            } else {
+                None
+            };
             sections.push(FSection {
                 vertex_bounds: section.vertex_bounds,
                 card,
                 nanite: section.nanite,
                 shadow,
                 selection,
+                custom_depth,
                 opaque: section.translucent_distance.is_none(),
                 spans,
                 first_mode,
@@ -1687,6 +1866,106 @@ impl FBasePass {
             D3D12_RESOURCE_STATE_DEPTH_WRITE,
         )
         .map_err(|e| format!("Dump depth: {e}"))?;
+        view.textures.begin_editor_depth(list);
+        self.editor
+            .record(list, textures, &shared.srv, &view.transform, dump)
+            .map_err(|e| format!("Render editor primitives: {e}"))?;
+        view.textures.end_editor_depth(list);
+        dump.texture("EditorPrimitiveColor", &textures.images[3], rt)
+            .map_err(|e| format!("Dump editor primitives: {e}"))?;
+        dump.begin("Scene/SelectionDepth", &[]);
+        view.textures.bind_selection(list);
+        for (index, section) in view.sections.iter().enumerate() {
+            if let Some(pso) = &section.selection {
+                view.bind_section(list, index);
+                Self::draw_material(list, view, section, pso, &shared.srv);
+            }
+        }
+        dump.end();
+        dump.begin("Scene/CustomDepth", &[]);
+        view.textures.bind_custom_depth(list);
+        for (index, section) in view.sections.iter().enumerate() {
+            if let Some((stencil, modes)) = &section.custom_depth {
+                view.bind_section(list, index);
+                Self::draw_custom_depth_section(list, view, section, *stencil, modes, &shared.srv)?;
+            }
+        }
+        view.textures.finish_custom_depth(list, true);
+        dump.end();
+        dump.texture(
+            "EditorPrimitivesDepth",
+            &textures.editor_depth,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )
+        .map_err(|e| format!("Dump selection: {e}"))?;
+        Ok(())
+    }
+
+    /// Submit all stencil-tagged spans of one primitive section into D24S8 CustomDepth.
+    fn draw_custom_depth_section(
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        section: &FSection,
+        stencil: u8,
+        modes: &[Option<Box<FMaterialPipeline>>; 3],
+        white: &ID3D12DescriptorHeap,
+    ) -> Result<(), String> {
+        for span in &section.spans {
+            let pso = modes[span.cull_mode as usize]
+                .as_deref()
+                .ok_or("Missing CustomDepth cull mode PSO")?;
+            let binding = pso.heap.as_ref().unwrap_or(white);
+            #[allow(unsafe_code)]
+            // SAFETY: Pipeline, stencil reference, constant buffers, and index range remain live.
+            unsafe {
+                list.SetGraphicsRootSignature(&pso.root);
+                if let Some(buffer) = &pso.uniforms {
+                    buffer.bind(list);
+                }
+                Self::constants(list, &view.transform, section.wpo_constants(view), None);
+                list.SetPipelineState(&pso.state);
+                list.OMSetStencilRef(u32::from(stencil));
+                list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
+                list.SetGraphicsRoot32BitConstant(2, span.facing.determinant().to_bits(), 25);
+                list.SetDescriptorHeaps(&[Some(binding.clone())]);
+                list.SetGraphicsRootDescriptorTable(
+                    1,
+                    binding.GetGPUDescriptorHandleForHeapStart(),
+                );
+                list.DrawIndexedInstanced(
+                    span.indices.end - span.indices.start,
+                    1,
+                    span.indices.start,
+                    0,
+                    0,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Rasterize deferred translucency and modulation after fog resolves SceneColor.
+    pub(super) fn record_translucency(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        scene_color: Option<&ID3D12Resource>,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let view = self
+            .views
+            .first()
+            .and_then(Option::as_ref)
+            .ok_or("Missing primary GBuffer")?;
+        let shared = self.shared.as_ref().ok_or("Missing BasePass resources")?;
+        if let Some(scene) = scene_color {
+            FD3D12DynamicRHI::transition(
+                list,
+                scene,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        view.stream.bind(list);
         dump.begin("Scene/Translucency", &["SceneDepth"]);
         view.textures.bind_translucency(list);
         for &(index, _) in &view.translucent {
@@ -1699,7 +1978,8 @@ impl FBasePass {
             Self::draw_material(list, view, section, pso, &shared.srv);
         }
         dump.end();
-        dump.texture("Translucency", &textures.images[6], rt)
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        dump.texture("Translucency", &view.textures.images[6], rt)
             .map_err(|e| format!("Dump translucency: {e}"))?;
         dump.begin("Scene/TranslucencyModulate", &["SceneDepth"]);
         view.textures.bind_modulation(list);
@@ -1715,31 +1995,19 @@ impl FBasePass {
         dump.end();
         dump.texture(
             "TranslucencyModulate",
-            &textures.images[FSceneTextures::MODULATION],
+            &view.textures.images[FSceneTextures::MODULATION],
             rt,
         )
         .map_err(|e| format!("Dump modulation: {e}"))?;
-        self.editor
-            .record(list, textures, &shared.srv, &view.transform, dump)
-            .map_err(|e| format!("Render editor primitives: {e}"))?;
-        dump.texture("EditorPrimitiveColor", &textures.images[3], rt)
-            .map_err(|e| format!("Dump editor primitives: {e}"))?;
-        dump.begin("Scene/SelectionDepth", &[]);
-        view.textures.bind_selection(list);
         view.textures.finish_translucency(list);
-        for (index, section) in view.sections.iter().enumerate() {
-            if let Some(pso) = &section.selection {
-                view.bind_section(list, index);
-                Self::draw_material(list, view, section, pso, &shared.srv);
-            }
+        if let Some(scene) = scene_color {
+            FD3D12DynamicRHI::transition(
+                list,
+                scene,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
         }
-        dump.end();
-        dump.texture(
-            "EditorPrimitivesDepth",
-            &textures.editor_depth,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        )
-        .map_err(|e| format!("Dump selection: {e}"))?;
         Ok(())
     }
 

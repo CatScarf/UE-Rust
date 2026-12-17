@@ -140,8 +140,13 @@ impl FMaterialVertexShader {
     }
 
     /// Emit a single vertex displacement operation as HLSL.
-    fn hlsl_op(op: &Operation) -> Result<String, String> {
-        Ok(match op {
+    fn hlsl_op(op: &Operation, vec4: &[bool]) -> Result<(bool, String), String> {
+        if let Operation::Expression(e) = op
+            && let Some(rhs) = e.hlsl_vec4(vec4)
+        {
+            return Ok((true, rhs));
+        }
+        let expr = match op {
             Operation::Position => "InPositionHigh.xyz".to_owned(),
             Operation::Normal => "Normal".to_owned(),
             Operation::Center => "ObjectCenter".to_owned(),
@@ -152,26 +157,66 @@ impl FMaterialVertexShader {
             }
             Operation::Sine(s) => format!("sin(r{s})"),
             Operation::Cosine(s) => format!("cos(r{s})"),
-            Operation::Expression(e) => e.hlsl()?,
+            Operation::Expression(e) => e.hlsl(vec4)?,
             Operation::VertexColor(_)
             | Operation::LocalToWorldVector(_)
             | Operation::Time { .. } => {
                 return Err("Unsupported node in view-dependent GPU vertex shader".into());
             }
-        })
+        };
+        Ok((false, expr))
+    }
+
+    /// Emit the SimpleElement-compatible Main vertex entry header and output forwarding.
+    fn vertex_shell(separate_color: bool, separate_extra_uv: bool, body: &str) -> String {
+        let mut extra_in = String::new();
+        let mut extra_out = String::new();
+        let mut extra_assign = String::new();
+        let mut texcoord = 3usize;
+        if separate_color {
+            extra_out.push_str(&format!(",out float4 OutColor2:TEXCOORD{texcoord}"));
+            extra_assign.push_str("OutColor2=InPositionLow;\n");
+            texcoord += 1;
+        }
+        if separate_extra_uv {
+            extra_in.push_str(",in float4 InExtraUV:ATTRIBUTE5");
+            extra_out.push_str(&format!(",out float4 OutExtraUV:TEXCOORD{texcoord}"));
+            extra_assign.push_str("OutExtraUV=InExtraUV;\n");
+        }
+        format!(
+            "float4x4 Transform[2];\nvoid Main(in float4 InPositionHigh:ATTRIBUTE0,in float4 InPositionLow:ATTRIBUTE1,\n\
+            in float2 InTextureCoordinate:ATTRIBUTE2,in float4 InColor:ATTRIBUTE3,in float4 InHitProxyId:ATTRIBUTE4{extra_in},\n\
+            out float2 OutTextureCoordinate:TEXCOORD0,out float4 OutColor:TEXCOORD1,\n\
+            out float4 OutHitProxyId:TEXCOORD2{extra_out},out float4 OutPosition:SV_POSITION){{\n\
+            {body}OutTextureCoordinate=InTextureCoordinate;\nOutColor=InColor;\nOutHitProxyId=InHitProxyId;\n{extra_assign}}}\n"
+        )
+    }
+
+    /// Generate a static pass-through vertex shader exposing extra per-vertex interpolants.
+    pub fn passthrough_hlsl(separate_color: bool, separate_extra_uv: bool) -> String {
+        Self::vertex_shell(
+            separate_color,
+            separate_extra_uv,
+            "OutPosition=mul(InPositionHigh,Transform[0]);\n",
+        )
     }
 
     /// Generate the HLSL SimpleElement-compatible vertex shader when displacement depends on the view.
     pub fn hlsl(&self) -> Result<Option<String>, String> {
+        self.hlsl_with_interpolants(false, false)
+    }
+
+    /// Generate the HLSL SimpleElement-compatible vertex shader with optional extra interpolants.
+    pub fn hlsl_with_interpolants(
+        &self,
+        separate_color: bool,
+        separate_extra_uv: bool,
+    ) -> Result<Option<String>, String> {
         if !self.view_dependent() || self.is_dynamic() {
             return Ok(None);
         }
         let mut body = String::from(
-            "float4x4 Transform[2];\nvoid Main(in float4 InPositionHigh:ATTRIBUTE0,in float4 InPositionLow:ATTRIBUTE1,\n\
-            in float2 InTextureCoordinate:ATTRIBUTE2,in float4 InColor:ATTRIBUTE3,in float4 InHitProxyId:ATTRIBUTE4,\n\
-            out float2 OutTextureCoordinate:TEXCOORD0,out float4 OutColor:TEXCOORD1,\n\
-            out float4 OutHitProxyId:TEXCOORD2,out float4 OutPosition:SV_POSITION){\n\
-            float3 CameraPosition=Transform[1][0].xyz;\nfloat ObjectRadius=Transform[1][0].w;\n\
+            "float3 CameraPosition=Transform[1][0].xyz;\nfloat ObjectRadius=Transform[1][0].w;\n\
             float3 ViewRight=Transform[1][1].xyz;\nfloat3 ViewUp=Transform[1][2].xyz;\n\
             float3 ViewForward=Transform[1][3].xyz;\n\
             float3 ObjectCenter=float3(Transform[1][1].w,Transform[1][2].w,Transform[1][3].w);\n\
@@ -179,15 +224,25 @@ impl FMaterialVertexShader {
             float3 Normal=dot(NormalRaw,NormalRaw)>0.0?normalize(NormalRaw):float3(0,0,1);\n\
             float2 UV=InTextureCoordinate;\n",
         );
+        let mut vec4 = vec![false; self.code.len()];
         for (i, op) in self.code.iter().enumerate() {
-            body.push_str(&format!("float3 r{i}={};\n", Self::hlsl_op(op)?));
+            let (is4, rhs) = Self::hlsl_op(op, &vec4)?;
+            vec4[i] = is4;
+            if is4 {
+                body.push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+            } else {
+                body.push_str(&format!("float3 r{i}={rhs};\n"));
+            }
         }
         body.push_str(&format!(
-            "float3 Displaced=InPositionHigh.xyz+r{};\nOutPosition=mul(float4(Displaced,1.0),Transform[0]);\n\
-            OutTextureCoordinate=InTextureCoordinate;\nOutColor=InColor;\nOutHitProxyId=InHitProxyId;\n}}\n",
+            "float3 Displaced=InPositionHigh.xyz+r{};\nOutPosition=mul(float4(Displaced,1.0),Transform[0]);\n",
             self.result
         ));
-        Ok(Some(body))
+        Ok(Some(Self::vertex_shell(
+            separate_color,
+            separate_extra_uv,
+            &body,
+        )))
     }
 
     /// Mask unused clocks and include view basis hashes when displacement depends on camera pose.
@@ -236,7 +291,9 @@ impl FMaterialVertexShader {
         if values.len() != self.code.len() {
             return Err("Invalid vertex register file".into());
         }
+        let mut w_values = vec![0.0f32; self.code.len()];
         for (i, op) in self.code.iter().enumerate() {
+            let mut w = 0.;
             values[i] = match op {
                 Operation::Position => input.position,
                 Operation::Normal => input.normal,
@@ -244,9 +301,11 @@ impl FMaterialVertexShader {
                 Operation::Radius => [input.radius; 3],
                 Operation::VertexColor(ch) => {
                     if *ch == 0 {
+                        w = input.color[3];
                         [input.color[0], input.color[1], input.color[2]]
                     } else {
-                        [input.color[*ch - 1]; 3]
+                        w = input.color[*ch - 1];
+                        [w; 3]
                     }
                 }
                 Operation::CameraPosition => input.camera_origin,
@@ -271,12 +330,22 @@ impl FMaterialVertexShader {
                         value % *period
                     }; 3]
                 }
-                Operation::Sine(source) => values[*source].map(f32::sin),
-                Operation::Cosine(source) => values[*source].map(f32::cos),
+                Operation::Sine(source) => {
+                    w = w_values[*source].sin();
+                    values[*source].map(f32::sin)
+                }
+                Operation::Cosine(source) => {
+                    w = w_values[*source].cos();
+                    values[*source].map(f32::cos)
+                }
                 Operation::Expression(expression) => {
-                    expression.evaluate(values, &self.images, input.uv)
+                    let [x, y, z, alpha] =
+                        expression.evaluate_w(&values[..i], &w_values[..i], &self.images, input.uv);
+                    w = alpha;
+                    [x, y, z]
                 }
             };
+            w_values[i] = w;
         }
         let result: Vector =
             std::array::from_fn(|axis| input.position[axis] + values[self.result][axis]);

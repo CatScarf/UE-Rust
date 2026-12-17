@@ -18,6 +18,27 @@ impl EReflectionMethod {
     }
 }
 
+/// Select how auto exposure determines target scene luminance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EAutoExposureMethod {
+    #[default]
+    Histogram,
+    Basic,
+    Manual,
+}
+
+impl EAutoExposureMethod {
+    /// Resolve either the project integer or the enum name stored in a package.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.rsplit("::").next() {
+            Some("0" | "AEM_Histogram") => Ok(Self::Histogram),
+            Some("1" | "AEM_Basic") => Ok(Self::Basic),
+            Some("2" | "AEM_Manual") => Ok(Self::Manual),
+            _ => Err(format!("Unknown exposure method {value}")),
+        }
+    }
+}
+
 /// Read Lumen console variables with the engine's section priority and typed defaults.
 struct FReflectionConfig<'a>(&'a ue_core::config::FConfigFile);
 
@@ -380,7 +401,11 @@ pub struct FPostProcessSettings {
     pub film_white_clip: f32,
     pub auto_exposure_bias: f32,
     pub auto_exposure_bias_curve: Option<crate::post_process_volume::FExposureCompensationCurve>,
-    pub histogram_exposure: bool,
+    pub auto_exposure_method: EAutoExposureMethod,
+    pub auto_exposure_apply_physical_camera_exposure: bool,
+    pub camera_shutter_speed: f32,
+    pub camera_iso: f32,
+    pub depth_of_field_fstop: f32,
     pub extended_luminance_range: bool,
     pub auto_exposure_low_percent: f32,
     pub auto_exposure_high_percent: f32,
@@ -440,7 +465,11 @@ impl Default for FPostProcessSettings {
             film_white_clip: 0.04,
             auto_exposure_bias: 1.,
             auto_exposure_bias_curve: None,
-            histogram_exposure: true,
+            auto_exposure_method: EAutoExposureMethod::Histogram,
+            auto_exposure_apply_physical_camera_exposure: true,
+            camera_shutter_speed: 60.,
+            camera_iso: 100.,
+            depth_of_field_fstop: 4.,
             extended_luminance_range: false,
             auto_exposure_low_percent: 10.,
             auto_exposure_high_percent: 90.,
@@ -487,15 +516,13 @@ impl FPostProcessSettings {
             settings.histogram_log_min = -10.;
             settings.histogram_log_max = 20.;
         }
-        settings.histogram_exposure = match config
+        if let Some(value) = config
             .values(renderer, "r.DefaultFeature.AutoExposure.Method")
             .last()
             .copied()
         {
-            Some("0" | "AEM_Histogram") | None => true,
-            Some("1" | "AEM_Basic" | "2" | "AEM_Manual") => false,
-            Some(other) => return Err(format!("Unknown exposure method {other}")),
-        };
+            settings.auto_exposure_method = EAutoExposureMethod::parse(value)?;
+        }
         if !flag("r.DefaultFeature.AutoExposure", true)
             .map_err(|e| format!("Default exposure: {e}"))?
         {
@@ -597,6 +624,21 @@ impl FPostProcessSettings {
         }
         let blend = (3. - 2. * blend) * blend * blend;
         (toe_segment + (shoulder_segment - toe_segment) * blend).max(0.)
+    }
+
+    /// Compute manual white-point luminance from physical camera settings.
+    pub fn manual_exposure_luminance(&self, luminance_max: f32) -> f32 {
+        if !self.auto_exposure_apply_physical_camera_exposure {
+            return luminance_max;
+        }
+        let ev100 = (self.depth_of_field_fstop
+            * self.depth_of_field_fstop
+            * self.camera_shutter_speed
+            * 100.
+            / self.camera_iso.max(1.))
+        .max(1e-6)
+        .log2();
+        luminance_max * ev100.exp2()
     }
 
     /// Pack a quarter-stop response table covering black through the highlight shoulder.

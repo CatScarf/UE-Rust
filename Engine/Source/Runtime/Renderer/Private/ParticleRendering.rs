@@ -53,12 +53,11 @@ impl FMeshParticleCollector<'_> {
             vertex_color: template.vertex_color,
             extra_uv: template.extra_uv,
             object_bounds: template.object_bounds,
-            sky_light: false,
             tangent_space: template.tangent_space,
             resources: template.resources.clone(),
-            vertex_code: None,
             code: template.code.clone(),
             uniforms,
+            ..Default::default()
         });
         let mesh = &p.render_data.mesh;
         self.vertices
@@ -90,6 +89,8 @@ impl FMeshParticleCollector<'_> {
                         1. / 255.,
                     ],
                     base_color: shader.inputs.base_color,
+                    vertex_color: [255; 4],
+                    extra_uv: [0.; 4],
                 });
             }
         }
@@ -114,6 +115,7 @@ impl FMeshParticleCollector<'_> {
             nanite: false,
             shadow_depth: None,
             selection_depth: None,
+            custom_depth: None,
             translucent_distance: Some(distance),
             first,
             count,

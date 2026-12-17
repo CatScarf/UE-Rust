@@ -6,12 +6,281 @@ pub struct FHLSLMaterialTranslator {
     pub uses_uv: bool,
     pub tangent_space: bool,
     pub vertex_color: bool,
+    pub separate_color: bool,
+    pub separate_extra_uv: bool,
     pub extra_uv: [u8; 2],
     pub object_bounds: bool,
     pub sky_light: bool,
+    pub scene_depth: bool,
+    pub scene_color: bool,
+    pub custom_depth: bool,
+    pub custom_stencil: bool,
+    pub view_size: bool,
+    pub world_to_clip: bool,
+    pub world_to_local: bool,
+    pub local_to_world: bool,
+}
+struct FMaterialSlots {
+    bounds: Option<usize>,
+    world_to_clip: Option<usize>,
+    view_size: Option<usize>,
+    world_to_local: Option<usize>,
+    local_to_world: Option<usize>,
 }
 
 impl FHLSLMaterialTranslator {
+    /// Detect standalone `View.` references without matching `ResolvedView.`.
+    fn custom_uses_view(code: &str) -> bool {
+        code.match_indices("View.").any(|(idx, _)| {
+            idx == 0
+                || !code.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                    && code.as_bytes()[idx - 1] != b'_'
+        })
+    }
+
+    /// Emit a standalone CustomExpression helper function once and return its call snippet.
+    fn emit_custom_hlsl(
+        program: &FMaterialProgram,
+        helpers: &mut String,
+        emitted: &mut std::collections::BTreeSet<usize>,
+        vec4_expr: &[bool],
+        first_vec4: &mut std::collections::BTreeMap<usize, usize>,
+        target: [usize; 3],
+    ) -> Result<(String, Option<String>), String> {
+        let [reg, id, out_pin] = target;
+        let custom = program
+            .custom_expressions
+            .get(id)
+            .ok_or_else(|| format!("Missing custom expression {id}"))?;
+        let types = [
+            "MaterialFloat",
+            "MaterialFloat2",
+            "MaterialFloat3",
+            "MaterialFloat4",
+        ];
+        let uses_params = custom.code.contains("Parameters");
+        let uses_view = Self::custom_uses_view(&custom.code);
+        if emitted.insert(id) {
+            let ret = types[(custom.output_type as usize).saturating_sub(1).min(3)];
+            let mut params = Vec::new();
+            if uses_params {
+                params.push("FMaterialPixelParameters Parameters".to_owned());
+            }
+            if uses_view {
+                params.push("FMaterialView View".to_owned());
+            }
+            for (name, _, w) in &custom.inputs {
+                let ty = types[(*w as usize).saturating_sub(1).min(3)];
+                params.push(format!("{ty} {name}"));
+            }
+            helpers.push_str(&format!(
+                "{ret} CustomExpression{id}({}) {{\n{}\n}}\n",
+                params.join(", "),
+                custom.code
+            ));
+        }
+        let mut args = Vec::new();
+        if uses_params {
+            args.push("(FMaterialPixelParameters)0".to_owned());
+        }
+        if uses_view {
+            args.push("ResolvedView".to_owned());
+        }
+        for (_, r, w) in &custom.inputs {
+            args.push(match w {
+                1 => format!("r{r}.x"),
+                2 => format!("r{r}.xy"),
+                4 if vec4_expr.get(*r).copied().unwrap_or(false) => format!("r4_{r}"),
+                4 => format!("float4(r{r},0)"),
+                _ => format!("r{r}"),
+            });
+        }
+        let call = format!("CustomExpression{id}({})", args.join(","));
+        if out_pin == 4 {
+            let val = if custom.output_type != 4 {
+                "float3(0,0,0)".to_owned()
+            } else if let Some(&prev) = first_vec4.get(&id) {
+                format!("r4_{prev}.www")
+            } else {
+                format!("{call}.www")
+            };
+            return Ok((val, None));
+        }
+        match custom.output_type {
+            1 => Ok((format!("{call}.xxx"), None)),
+            2 => Ok((format!("float3({call},0)"), None)),
+            4 => {
+                first_vec4.entry(id).or_insert(reg);
+                Ok((String::new(), Some(call)))
+            }
+            _ => Ok((call, None)),
+        }
+    }
+
+    /// Translate SceneColor, SceneDepth, or SceneTexture reads using view pixel dimensions.
+    fn emit_scene_hlsl(
+        expressions: &mut String,
+        reg: usize,
+        op: u8,
+        [a, b, t]: [usize; 3],
+        offset_flag: bool,
+        attachment: usize,
+        view_size_slot: Option<usize>,
+    ) -> Result<(String, Option<String>), String> {
+        if attachment != 4 {
+            let fallback = match (op, b, t) {
+                (67, _, 4) => "float3(1,1,1)",
+                (67, _, _) => return Ok((String::new(), Some("float4(0,0,0,1)".to_owned()))),
+                (68, 0, 4) => "float3(1,1,1)",
+                (68, 0, _) => return Ok((String::new(), Some("float4(0,0,0,1)".to_owned()))),
+                (68, 3, _) => "float3(0,0,0)",
+                _ => "float3(1000000,1000000,1000000)",
+            };
+            return Ok((fallback.to_owned(), None));
+        }
+        let vs = view_size_slot.ok_or("Missing view size uniform slot")?;
+        let uv = if op != 68 && offset_flag {
+            format!("(In.SvPosition.xy*MaterialUniforms[{vs}].zw+r{a}.xy)")
+        } else {
+            format!("r{a}.xy")
+        };
+        expressions.push_str(&format!(
+            "int2 px{reg}=clamp(int2(floor({uv}*MaterialUniforms[{vs}].xy)),int2(0,0),int2(MaterialUniforms[{vs}].xy)-1);\n"
+        ));
+        let depth_load = |tex: &str, exprs: &mut String| {
+            exprs.push_str(&format!("float devZ{reg}={tex}.Load(int3(px{reg},0));\n"));
+            format!(
+                "(devZ{reg}>0?dot(SvPositionToResolvedTranslatedWorld(float4(float2(px{reg})+0.5,devZ{reg},1)),ResolvedView.Forward):1000000.0).xxx"
+            )
+        };
+        let color_load = |alpha: bool, exprs: &mut String| -> (String, Option<String>) {
+            exprs.push_str(&format!(
+                "uint2 bits{reg}=SceneColorBuffer.Load2((uint(px{reg}.y)*uint(MaterialUniforms[{vs}].x)+uint(px{reg}.x))*8u);\n"
+            ));
+            if alpha {
+                (format!("f16tof32(bits{reg}.y>>16).xxx"), None)
+            } else {
+                (
+                    String::new(),
+                    Some(format!(
+                        "float4(f16tof32(uint3(bits{reg}.x&65535u,bits{reg}.x>>16,bits{reg}.y&65535u)),f16tof32(bits{reg}.y>>16))"
+                    )),
+                )
+            }
+        };
+        Ok(match (op, b, t) {
+            (66, _, _) | (68, 1, 0 | 3) => (depth_load("OpaqueDepth", expressions), None),
+            (67, _, _) => color_load(t == 4, expressions),
+            (68, 0, _) => color_load(t == 4, expressions),
+            (68, 2, 0 | 3) => (depth_load("CustomDepthTex", expressions), None),
+            (68, 3, 0 | 3) => (
+                format!("float(CustomStencilTex.Load(int3(px{reg},0)).y).xxx"),
+                None,
+            ),
+            (68, _, 4) => ("float3(0,0,0)".to_owned(), None),
+            _ => ("float3(0,0,0)".to_owned(), None),
+        })
+    }
+
+    /// Promote compatible element-wise expressions to float4 whenever an operand carries alpha.
+    fn emit_vec4_op(
+        program: &FMaterialProgram,
+        vec4_expr: &[bool],
+        op: u8,
+        [a, b, t]: [usize; 3],
+    ) -> Option<String> {
+        let is4 = |r: usize| vec4_expr.get(r).copied().unwrap_or(false);
+        let active = match op {
+            8 | 9 | 21..=25 | 30 | 31 | 50 | 61 => is4(a),
+            4..=7 | 33 | 54 | 56 | 57 => is4(a) || is4(b),
+            10 | 27 => is4(a) || is4(b) || is4(t),
+            55 => is4(b) || is4(t),
+            _ => false,
+        };
+        if !active {
+            return None;
+        }
+        let as4 = |r: usize| {
+            if is4(r) {
+                format!("r4_{r}")
+            } else if program.dims.get(r) == Some(&1)
+                || matches!(
+                    program.instructions[r][0] as u8,
+                    13 | 28 | 29 | 34 | 45 | 62 | 66 | 70
+                )
+                || (program.instructions[r][0] == 0.
+                    && program.instructions[r][1] == program.instructions[r][2]
+                    && program.instructions[r][2] == program.instructions[r][3])
+            {
+                format!("r{r}.xxxx")
+            } else {
+                format!("float4(r{r},0)")
+            }
+        };
+        let (x, y, z) = (as4(a), as4(b), as4(t));
+        Some(match op {
+            4 => format!("{x}+{y}"),
+            5 => format!("{x}-{y}"),
+            6 => format!("{x}*{y}"),
+            7 => format!("{x}/(max(abs({y}),1e-8)*(2*step(0,{y})-1))"),
+            8 => format!("abs({x})"),
+            9 => format!("saturate({x})"),
+            10 => format!("lerp({x},{y},{z})"),
+            21..=25 => format!(
+                "{}({x})",
+                ["ceil", "floor", "frac", "round", "trunc"][usize::from(op - 21)]
+            ),
+            27 => format!("min(max({x},{y}),{z})"),
+            30 => format!("sin({x})"),
+            31 => format!("cos({x})"),
+            33 => format!("pow(max({x},0.0),{y})"),
+            50 => format!("sqrt({x})"),
+            54 => format!("fmod({x},{y})"),
+            55 => format!("(r{a}.x>0?{y}:{z})"),
+            56 => format!("min({x},{y})"),
+            57 => format!("max({x},{y})"),
+            61 => format!("sign({x})"),
+            _ => return None,
+        })
+    }
+
+    /// Transform a position across Local, World, and TranslatedWorld spaces.
+    fn emit_transform_hlsl(
+        expressions: &mut String,
+        reg: usize,
+        input: usize,
+        src: u8,
+        dst: u8,
+        slots: &FMaterialSlots,
+    ) -> Result<String, String> {
+        let dot_rows = |slot: usize, vec: &str| {
+            format!(
+                "float3(dot(MaterialUniforms[{slot}],float4({vec},1)),dot(MaterialUniforms[{s1}],float4({vec},1)),dot(MaterialUniforms[{s2}],float4({vec},1)))",
+                s1 = slot + 1,
+                s2 = slot + 2
+            )
+        };
+        let world = match src {
+            0 => dot_rows(
+                slots.local_to_world.ok_or("Missing LocalToWorld slot")?,
+                &format!("r{input}"),
+            ),
+            1 => format!("r{input}"),
+            _ => format!("(r{input}+ResolvedView.Origin)"),
+        };
+        Ok(match dst {
+            0 => {
+                expressions.push_str(&format!("float3 w{reg}={world};\n"));
+                dot_rows(
+                    slots.world_to_local.ok_or("Missing WorldToLocal slot")?,
+                    &format!("w{reg}"),
+                )
+            }
+            1 => world,
+            _ => format!("({world}-ResolvedView.Origin)"),
+        })
+    }
+
     /// Encode the normalized interpolated result in the deferred normal attachment.
     pub fn encode_normal(normal: &str) -> String {
         format!("Out.MRT[0]=float4(EncodeNormal(normalize({normal})),0);\n")
@@ -120,13 +389,54 @@ Out.MRT[2]=Capture.Target2;
                 for &r in &inputs[..FMaterialCompiler::arity(op as f32)] {
                     live[r] = true;
                 }
+                if op == 63 {
+                    let id = program.instructions[i][1] as usize;
+                    for &(_, r, _) in &program.custom_expressions[id].inputs {
+                        live[r] = true;
+                    }
+                }
             }
         }
+        let any_live = |pred: &dyn Fn(u8, [f32; 4]) -> bool| {
+            shader
+                .expressions
+                .iter()
+                .enumerate()
+                .zip(&live)
+                .any(|((idx, &(op, _)), used)| *used && pred(op, program.instructions[idx]))
+        };
         let mut result = Self {
             expressions: String::new(),
             textures: Vec::new(),
             uses_uv: false,
+            separate_color: false,
+            separate_extra_uv: false,
             extra_uv: [0; 2],
+            scene_depth: matches!(attachment, 4)
+                && any_live(&|op, row| op == 49 || op == 66 || (op == 68 && row[2] == 1.)),
+            scene_color: attachment == 4
+                && any_live(&|op, row| op == 67 || (op == 68 && row[2] == 0.)),
+            custom_depth: attachment == 4 && any_live(&|op, row| op == 68 && row[2] == 2.),
+            custom_stencil: attachment == 4 && any_live(&|op, row| op == 68 && row[2] == 3.),
+            view_size: any_live(&|op, row| {
+                (op == 64 && row[1] == 0.)
+                    || matches!(op, 65..=68)
+                    || (op == 63
+                        && (program.custom_expressions[row[1] as usize]
+                            .code
+                            .contains("ViewSizeAndInvSize")
+                            || program.custom_expressions[row[1] as usize]
+                                .code
+                                .contains("BufferSizeAndInvSize")))
+            }),
+            world_to_clip: any_live(&|op, row| {
+                op == 63
+                    && program.custom_expressions[row[1] as usize]
+                        .code
+                        .contains("WorldToClip")
+            }),
+            world_to_local: any_live(&|op, row| op == 69 && row[3] == 0.),
+            local_to_world: any_live(&|op, row| op == 69 && row[2] == 0.),
             sky_light: !matches!(attachment, 5 | 6)
                 && shader
                     .expressions
@@ -170,12 +480,50 @@ Out.MRT[2]=Capture.Target2;
                 .ok_or("Too many UV interpolants")?;
             *slot = channel;
         }
-        if result.extra_uv[0] != 0 && (result.tangent_space || result.vertex_color) {
-            return Err("Secondary UVs overlap the tangent or color interpolant".into());
+        result.separate_color =
+            result.vertex_color && (result.tangent_space || result.extra_uv[0] != 0);
+        result.separate_extra_uv = result.extra_uv[0] != 0 && result.tangent_space;
+        let mut slot = program.parameters.len();
+        let slots = FMaterialSlots {
+            bounds: result.object_bounds.then(|| {
+                let s = slot;
+                slot += 1;
+                s
+            }),
+            world_to_clip: result.world_to_clip.then(|| {
+                let s = slot;
+                slot += 4;
+                s
+            }),
+            view_size: result.view_size.then(|| {
+                let s = slot;
+                slot += 1;
+                s
+            }),
+            world_to_local: result.world_to_local.then(|| {
+                let s = slot;
+                slot += 3;
+                s
+            }),
+            local_to_world: result.local_to_world.then(|| {
+                let s = slot;
+                slot += 3;
+                s
+            }),
+        };
+        let _ = slot;
+        if let Some(c) = slots.world_to_clip {
+            result.expressions.push_str(&format!("ResolvedView.WorldToClip=float4x4(MaterialUniforms[{c}],MaterialUniforms[{c1}],MaterialUniforms[{c2}],MaterialUniforms[{c3}]);\n", c1 = c + 1, c2 = c + 2, c3 = c + 3));
         }
-        if result.tangent_space && result.vertex_color {
-            return Err("Vertex color and tangent frame require separate interpolants".into());
+        if let Some(vs) = slots.view_size {
+            result.expressions.push_str(&format!(
+                "ResolvedView.ViewSizeAndInvSize=MaterialUniforms[{vs}];\nResolvedView.BufferSizeAndInvSize=MaterialUniforms[{vs}];\n"
+            ));
         }
+        let mut helpers = String::new();
+        let mut emitted_helpers = std::collections::BTreeSet::new();
+        let mut vec4_expr = vec![false; program.instructions.len()];
+        let mut first_vec4 = std::collections::BTreeMap::new();
         for (i, &(op, [a, b, t])) in shader.expressions.iter().enumerate() {
             if !live[i] {
                 continue;
@@ -193,16 +541,34 @@ Out.MRT[2]=Capture.Target2;
             } else {
                 "Parameters.Position.xyz"
             };
+            if let Some(rhs) = Self::emit_vec4_op(program, &vec4_expr, op, [a, b, t]) {
+                vec4_expr[i] = true;
+                result
+                    .expressions
+                    .push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+                continue;
+            }
             let expression = match op {
                 0 => match program.parameter_slot(i) {
                     Some(slot) => format!("MaterialUniforms[{slot}].xyz"),
                     None => format!("float3({x:?},{y:?},{z:?})"),
                 },
                 41 => format!("normalize(-({position}))"),
-                52 => format!("MaterialUniforms[{}].xyz", program.parameters.len()),
-                53 => format!("MaterialUniforms[{}].www", program.parameters.len()),
+                52 => format!(
+                    "MaterialUniforms[{}].xyz",
+                    slots.bounds.ok_or("Missing bounds slot")?
+                ),
+                53 => format!(
+                    "MaterialUniforms[{}].www",
+                    slots.bounds.ok_or("Missing bounds slot")?
+                ),
                 51 => format!(
-                    "Parameters.Position.{}",
+                    "Parameters.{}.{}",
+                    if result.separate_color {
+                        "Color"
+                    } else {
+                        "Position"
+                    },
                     ["rgb", "rrr", "ggg", "bbb", "aaa"][a]
                 ),
                 1 => format!("{position} + ResolvedView.Origin"),
@@ -244,13 +610,18 @@ Out.MRT[2]=Capture.Target2;
                     }
                 }
                 12 => {
+                    let src = if result.separate_extra_uv {
+                        "Parameters.ExtraUV"
+                    } else {
+                        "Parameters.Position"
+                    };
                     let uv = if z == 0. {
                         result.uses_uv = true;
-                        "Parameters.UV"
+                        "Parameters.UV".to_owned()
                     } else if z as u8 == result.extra_uv[0] {
-                        "Parameters.Position.xy"
+                        format!("{src}.xy")
                     } else {
-                        "Parameters.Position.zw"
+                        format!("{src}.zw")
                     };
                     format!("float3({uv}*float2({x:?},{y:?}),0)")
                 }
@@ -307,6 +678,88 @@ Out.MRT[2]=Capture.Target2;
                 33 => format!("pow(max(r{a},0.0),r{b})"),
                 28 => format!("dot(r{a},r{b}).xxx"),
                 27 => format!("min(max(r{a},r{b}),r{t})"),
+                63 => {
+                    let (val, vec4) = Self::emit_custom_hlsl(
+                        program,
+                        &mut helpers,
+                        &mut emitted_helpers,
+                        &vec4_expr,
+                        &mut first_vec4,
+                        [i, x as usize, y as usize],
+                    )?;
+                    if let Some(rhs) = vec4 {
+                        vec4_expr[i] = true;
+                        result
+                            .expressions
+                            .push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+                        continue;
+                    }
+                    val
+                }
+                64 => {
+                    if x == 0. {
+                        let vs = slots.view_size.ok_or("Missing view size slot")?;
+                        format!("float3(In.SvPosition.xy*MaterialUniforms[{vs}].zw,0)")
+                    } else {
+                        "float3(In.SvPosition.xy,0)".to_owned()
+                    }
+                }
+                65 => {
+                    let vs = slots.view_size.ok_or("Missing view size slot")?;
+                    if x == 0. {
+                        format!("float3(MaterialUniforms[{vs}].xy,0)")
+                    } else {
+                        format!("float3(MaterialUniforms[{vs}].zw,0)")
+                    }
+                }
+                66..=68 => {
+                    let (val, vec4) = Self::emit_scene_hlsl(
+                        &mut result.expressions,
+                        i,
+                        op,
+                        [a, y as usize, z as usize],
+                        y != 0.,
+                        attachment,
+                        slots.view_size,
+                    )?;
+                    if let Some(rhs) = vec4 {
+                        vec4_expr[i] = true;
+                        result
+                            .expressions
+                            .push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+                        continue;
+                    }
+                    val
+                }
+                69 => Self::emit_transform_hlsl(
+                    &mut result.expressions,
+                    i,
+                    a,
+                    y as u8,
+                    z as u8,
+                    &slots,
+                )?,
+                70 => {
+                    if vec4_expr.get(a).copied().unwrap_or(false) {
+                        format!("r4_{a}.www")
+                    } else if program.dims.get(a) == Some(&1) {
+                        format!("r{a}.xxx")
+                    } else {
+                        "float3(0,0,0)".to_owned()
+                    }
+                }
+                71 => {
+                    let rhs = match z as u8 {
+                        0 => format!("float4(r{a},r{b}.x)"),
+                        1 => format!("float4(r{a}.xy,r{b}.xy)"),
+                        _ => format!("float4(r{a}.x,r{b})"),
+                    };
+                    vec4_expr[i] = true;
+                    result
+                        .expressions
+                        .push_str(&format!("float4 r4_{i}={rhs};\nfloat3 r{i}=r4_{i}.xyz;\n"));
+                    continue;
+                }
                 _ => return Ok(None),
             };
             result
@@ -322,6 +775,9 @@ Out.MRT[2]=Capture.Target2;
                 .emissive_output
                 .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
             code.push_str(&format!("Out.MRT[0]=float4({color},1);\n"));
+            if !helpers.is_empty() {
+                result.expressions = format!("{helpers}// --- MAIN ---\n{}", result.expressions);
+            }
             return Ok(Some(result));
         }
         if attachment == 4 {
@@ -339,6 +795,9 @@ Out.MRT[2]=Capture.Target2;
             code.push_str(&format!(
                 "float coverage={opacity};\nOut.MRT[0]=float4({color}*coverage,{coverage});\n"
             ));
+            if !helpers.is_empty() {
+                result.expressions = format!("{helpers}// --- MAIN ---\n{}", result.expressions);
+            }
             return Ok(Some(result));
         }
         if let super::EBlendMode::Masked { clip } = program.blend {
@@ -389,6 +848,10 @@ Out.MRT[2]=Capture.Target2;
                 };
                 Self::card_outputs(code, program, outputs, &normal)
                     .map_err(|e| format!("Translate Lumen card: {e}"))?;
+                if !helpers.is_empty() {
+                    result.expressions =
+                        format!("{helpers}// --- MAIN ---\n{}", result.expressions);
+                }
                 return Ok(Some(result));
             }
             let normal = if program.world_space_normal {
@@ -448,6 +911,9 @@ Out.MRT[2]=Capture.Target2;
             } else {
                 code.push_str("Out.MRT[4]=0;\n")
             }
+        }
+        if !helpers.is_empty() {
+            result.expressions = format!("{helpers}// --- MAIN ---\n{}", result.expressions);
         }
         Ok(Some(result))
     }

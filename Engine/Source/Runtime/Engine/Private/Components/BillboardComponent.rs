@@ -87,8 +87,8 @@ impl UBillboardComponent {
         view.rect.contains(point) && view.trace(world, point).is_none_or(|(_, z)| z >= depth)
     }
 
-    /// Preserve the full UV domain across viewport edges and occluders.
-    pub fn project_bounds(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+    /// Project a subpixel billboard quad around its actor origin using camera distance scaling.
+    pub fn project_quad(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, [f32; 4])> {
         if view.hidden(world, self.owner) {
             return None;
         }
@@ -99,10 +99,7 @@ impl UBillboardComponent {
             .get(self.owner)?
             .translation
             .map(|x| x as f32);
-        let center = view.project(pivot)?;
-        let depth = (0..3)
-            .map(|i| (pivot[i] - view.origin[i]) * view.forward[i])
-            .sum::<f32>();
+        let (depth, [cx, cy]) = view.project_subpixel(pivot)?;
         let radius = if view.parallel {
             view.focal
         } else {
@@ -110,16 +107,34 @@ impl UBillboardComponent {
             view.focal / depth * (depth * 0.0025 / zoom).min(1.)
         } * self.scale
             * 0.25;
-        let x = (radius * self.sprite.width as f32).round() as i32;
-        let y = (radius * self.sprite.height as f32).round() as i32;
+        let rx = radius * self.sprite.width as f32;
+        let ry = radius * self.sprite.height as f32;
+        if rx < 0.5 || ry < 0.5 {
+            return None;
+        }
+        let bounds = [cx - rx, cy - ry, cx + rx, cy + ry];
+        let visible = bounds[2] > view.rect.min.x as f32
+            && bounds[0] < view.rect.max.x as f32
+            && bounds[3] > view.rect.min.y as f32
+            && bounds[1] < view.rect.max.y as f32;
+        visible.then_some((depth, bounds))
+    }
+
+    /// Preserve the full UV domain across viewport edges and occluders.
+    pub fn project_bounds(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+        let (depth, [min_x, min_y, max_x, max_y]) = self.project_quad(view, world)?;
+        let cx = ((min_x + max_x) * 0.5).round() as i32;
+        let cy = ((min_y + max_y) * 0.5).round() as i32;
+        let x = ((max_x - min_x) * 0.5).round() as i32;
+        let y = ((max_y - min_y) * 0.5).round() as i32;
         if x < 1 || y < 1 {
             return None;
         }
         let rect = FIntRect::new(
-            center.x.saturating_sub(x),
-            center.y.saturating_sub(y),
-            center.x.saturating_add(x),
-            center.y.saturating_add(y),
+            cx.saturating_sub(x),
+            cy.saturating_sub(y),
+            cx.saturating_add(x),
+            cy.saturating_add(y),
         );
         let mut clipped = rect;
         clipped.clip(view.rect);
@@ -154,8 +169,8 @@ impl FSpriteSceneProxy {
         Ok((Arc::new(source.image), program.textures))
     }
 
-    /// Filter editor categories before submitting world-space sprites.
-    pub fn visible(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+    /// Return whether an editor sprite category is active in this view.
+    fn is_category_visible(&self, view: &FSceneView, world: &UWorld) -> Option<()> {
         let flags = view.sprite_visibility?;
         let actor = world.partition.as_ref()?.actors.get(self.component.owner)?;
         if FSpriteCategory::for_component(&actor.class, false)
@@ -163,6 +178,18 @@ impl FSpriteSceneProxy {
         {
             return None;
         }
+        Some(())
+    }
+
+    /// Filter editor categories before submitting subpixel world-space sprites.
+    pub fn visible_quad(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, [f32; 4])> {
+        self.is_category_visible(view, world)?;
+        self.component.project_quad(view, world)
+    }
+
+    /// Filter editor categories before submitting world-space sprites.
+    pub fn visible(&self, view: &FSceneView, world: &UWorld) -> Option<(f32, FIntRect)> {
+        self.is_category_visible(view, world)?;
         self.component.project_bounds(view, world)
     }
 }

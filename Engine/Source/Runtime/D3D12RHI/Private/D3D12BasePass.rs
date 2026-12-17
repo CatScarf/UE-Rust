@@ -1675,8 +1675,12 @@ impl FBasePass {
             }
         }
         dump.end();
-        dump.texture("EditorPrimitivesDepth", &textures.images[7], rt)
-            .map_err(|e| format!("Dump selection: {e}"))?;
+        dump.texture(
+            "EditorPrimitivesDepth",
+            &textures.editor_depth,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )
+        .map_err(|e| format!("Dump selection: {e}"))?;
         Ok(())
     }
 

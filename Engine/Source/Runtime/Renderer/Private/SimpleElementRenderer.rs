@@ -34,16 +34,11 @@ impl<'a> FBatchedElements<'a> {
                     batch.textures.push(&proxy.mips);
                     batch.textures.len() - 1
                 });
-            if let Some((depth, rect)) = proxy.visible(view, world) {
+            if let Some((depth, bounds)) = proxy.visible_quad(view, world) {
                 batch.sprites.push(FSprite {
                     depth,
                     texture,
-                    bounds: [
-                        rect.min.x as f32,
-                        rect.min.y as f32,
-                        rect.max.x as f32,
-                        rect.max.y as f32,
-                    ],
+                    bounds,
                 });
             }
         }
@@ -98,6 +93,32 @@ impl<'a> FBatchedElements<'a> {
 }
 
 impl FBatchedElements<'_> {
+    /// Append one view-encoded simple-element triangle with per-corner sRGB color.
+    fn push_triangle(
+        vertices: &mut Vec<rhi::FSimpleElementVertex>,
+        view: &FSceneView,
+        origin: [f32; 3],
+        axes: [[f64; 3]; 3],
+        positions: [[f32; 3]; 3],
+        normals: [[f32; 3]; 3],
+        colors: [[u8; 4]; 3],
+    ) {
+        let project = |v: [f32; 3]| {
+            axes.map(|axis| axis[0] as f32 * v[0] + axis[1] as f32 * v[1] + axis[2] as f32 * v[2])
+        };
+        for i in 0..3 {
+            let [nx, ny, nz] =
+                project(normals[i]).map(|n| ((n.clamp(-1., 1.) * 127.).round() as i8) as u8);
+            let [x, y, _] = project(std::array::from_fn(|k| positions[i][k] - view.origin[k]));
+            vertices.push(rhi::FSimpleElementVertex {
+                position: std::array::from_fn(|k| positions[i][k] - origin[k]),
+                color: [nx, ny, nz, 255],
+                uv: if view.parallel { [0.; 2] } else { [x, y] },
+                id: colors[i],
+            });
+        }
+    }
+
     /// Collect editor arrow meshes in the translated coordinate system of the opaque stream.
     pub(super) fn arrows(
         view: &FSceneView,
@@ -113,23 +134,6 @@ impl FBatchedElements<'_> {
             return vertices;
         }
         let axes = view.view_axes();
-        let project = |v: [f32; 3]| {
-            axes.map(|axis| axis[0] as f32 * v[0] + axis[1] as f32 * v[1] + axis[2] as f32 * v[2])
-        };
-        let mut append = |color: u32, face: [ue_engine::arrow::FArrowVertex; 3]| {
-            let [b, g, r, _] = color.to_le_bytes();
-            vertices.extend(face.map(|v| {
-                let [nx, ny, nz] =
-                    project(v.normal).map(|n| ((n.clamp(-1., 1.) * 127.).round() as i8) as u8);
-                let [x, y, _] = project(std::array::from_fn(|k| v.position[k] - view.origin[k]));
-                rhi::FSimpleElementVertex {
-                    position: std::array::from_fn(|k| v.position[k] - origin[k]),
-                    color: [nx, ny, nz, 255],
-                    uv: if view.parallel { [0.; 2] } else { [x, y] },
-                    id: [r, g, b, 255],
-                }
-            }));
-        };
         for (owner, actor) in partition.actors.iter().enumerate() {
             let authored = partition
                 .persistent_level
@@ -149,6 +153,20 @@ impl FBatchedElements<'_> {
             {
                 continue;
             }
+            let mut append = |color: u32, face: [ue_engine::arrow::FArrowVertex; 3]| {
+                let [b, g, r, _] = color.to_le_bytes();
+                let pos = face.map(|v| v.position);
+                let nrm = face.map(|v| v.normal);
+                Self::push_triangle(
+                    &mut vertices,
+                    view,
+                    origin,
+                    axes,
+                    pos,
+                    nrm,
+                    [[r, g, b, 255]; 3],
+                );
+            };
             if let Some(arrows) = authored {
                 if let Some(&transform) = partition.transforms.get(owner) {
                     for arrow in arrows {

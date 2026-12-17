@@ -65,6 +65,7 @@ impl FCardCaptureShaders {
 pub struct FFXAAShaderMap {
     pub editor_arrow: Vec<u8>,
     pub populate_depth: Vec<u8>,
+    pub resolve_editor_depth: Vec<u8>,
     pub upscale: Vec<u8>,
     pub vertex: Vec<u8>,
     pub pixel: Vec<Vec<u8>>,
@@ -168,6 +169,8 @@ impl FShaderMap {
                         .map_err(|e| format!("Load arrow shading: {e}"))?,
                     populate_depth: load(FGlobalShader::populate_depth())
                         .map_err(|e| format!("Load editor depth population: {e}"))?,
+                    resolve_editor_depth: load(FGlobalShader::resolve_editor_depth())
+                        .map_err(|e| format!("Load editor depth resolve: {e}"))?,
                     upscale: load(FGlobalShader::upscale())
                         .map_err(|e| format!("Load spatial upscale pass: {e}"))?,
                     vertex: load(FGlobalShader::fxaa_vertex())

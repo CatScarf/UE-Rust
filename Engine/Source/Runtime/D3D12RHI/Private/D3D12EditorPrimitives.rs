@@ -11,9 +11,10 @@ struct FEditorMSAATargets {
     extent: [u32; 2],
     samples: u32,
     color: ID3D12Resource,
-    _depth: ID3D12Resource,
+    depth: ID3D12Resource,
     rtv: ID3D12DescriptorHeap,
     dsv: ID3D12DescriptorHeap,
+    depth_srv: ID3D12DescriptorHeap,
 }
 
 impl FEditorMSAATargets {
@@ -46,7 +47,7 @@ impl FEditorMSAATargets {
     ) -> Result<ID3D12Resource, String> {
         let (format, flags, state) = if depth {
             (
-                DXGI_FORMAT_D32_FLOAT,
+                DXGI_FORMAT_R32_TYPELESS,
                 D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                 D3D12_RESOURCE_STATE_DEPTH_WRITE,
             )
@@ -103,31 +104,65 @@ impl FEditorMSAATargets {
             .map_err(|e| format!("Editor color: {e}"))?;
         let depth = Self::attachment(device, extent, samples, true)
             .map_err(|e| format!("Editor depth: {e}"))?;
-        let heap = |kind| D3D12_DESCRIPTOR_HEAP_DESC {
+        let heap = |kind, flags| D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
             NumDescriptors: 1,
+            Flags: flags,
+            ..Default::default()
+        };
+        let dsv_desc = D3D12_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2DMS,
+            ..Default::default()
+        };
+        let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DMS,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
             ..Default::default()
         };
         #[allow(unsafe_code)]
-        // SAFETY: Typed resources supply the default 2DMS views for these separate CPU heaps.
-        let (rtv, dsv) = unsafe {
+        // SAFETY: Explicit typed DSV/SRV descriptors match the 2DMS color and depth resources.
+        let (rtv, dsv, depth_srv) = unsafe {
             let rtv: ID3D12DescriptorHeap = device
-                .CreateDescriptorHeap(&heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV))
+                .CreateDescriptorHeap(&heap(
+                    D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                ))
                 .map_err(|e| format!("Create editor RTV heap: {e}"))?;
             let dsv: ID3D12DescriptorHeap = device
-                .CreateDescriptorHeap(&heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV))
+                .CreateDescriptorHeap(&heap(
+                    D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                    D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                ))
                 .map_err(|e| format!("Create editor DSV heap: {e}"))?;
+            let depth_srv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&heap(
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                ))
+                .map_err(|e| format!("Create editor depth SRV heap: {e}"))?;
             device.CreateRenderTargetView(&color, None, rtv.GetCPUDescriptorHandleForHeapStart());
-            device.CreateDepthStencilView(&depth, None, dsv.GetCPUDescriptorHandleForHeapStart());
-            (rtv, dsv)
+            device.CreateDepthStencilView(
+                &depth,
+                Some(&dsv_desc),
+                dsv.GetCPUDescriptorHandleForHeapStart(),
+            );
+            device.CreateShaderResourceView(
+                &depth,
+                Some(&srv_desc),
+                depth_srv.GetCPUDescriptorHandleForHeapStart(),
+            );
+            (rtv, dsv, depth_srv)
         };
         Ok(Self {
             extent,
             samples,
             color,
-            _depth: depth,
+            depth,
             rtv,
             dsv,
+            depth_srv,
         })
     }
 
@@ -190,11 +225,60 @@ impl FEditorMSAATargets {
         FD3D12DynamicRHI::transition(list, destination, dst, rt);
         FD3D12DynamicRHI::transition(list, &self.color, src, rt);
     }
+
+    /// Resolve closest MSAA editor depth into the single-sample overlay occlusion map.
+    fn resolve_depth(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        textures: &render_target::FSceneTextures,
+        root: &ID3D12RootSignature,
+        pipeline: &ID3D12PipelineState,
+    ) {
+        let [w, h] = self.extent.map(|v| v as f32);
+        let view = D3D12_VIEWPORT {
+            Width: w,
+            Height: h,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        let scissor = RECT {
+            right: w as i32,
+            bottom: h as i32,
+            ..Default::default()
+        };
+        let dw = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        let ps = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        let cs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        FD3D12DynamicRHI::transition(list, &self.depth, dw, ps);
+        FD3D12DynamicRHI::transition(list, &textures.editor_depth, cs, rt);
+        #[allow(unsafe_code)]
+        // SAFETY: Both heaps and descriptors match the depth resolve root signature and RTV format.
+        unsafe {
+            let target = textures.editor_depth_target();
+            list.SetGraphicsRootSignature(root);
+            list.SetPipelineState(pipeline);
+            list.SetDescriptorHeaps(&[Some(self.depth_srv.clone())]);
+            list.SetGraphicsRootDescriptorTable(
+                1,
+                self.depth_srv.GetGPUDescriptorHandleForHeapStart(),
+            );
+            list.RSSetViewports(&[view]);
+            list.RSSetScissorRects(&[scissor]);
+            list.OMSetRenderTargets(1, Some(&target), false, None);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.DrawInstanced(3, 1, 0, 0);
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+        FD3D12DynamicRHI::transition(list, &textures.editor_depth, rt, cs);
+        FD3D12DynamicRHI::transition(list, &self.depth, ps, dw);
+    }
 }
 
 pub(super) struct FEditorPrimitives {
     pipelines: Vec<FEditorSamplePipeline>,
     depth_root: Option<ID3D12RootSignature>,
+    resolve_depth: Option<ID3D12PipelineState>,
     targets: Option<FEditorMSAATargets>,
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
@@ -218,12 +302,25 @@ impl FEditorPrimitives {
         let pipeline = Self::geometry(device, &root, vs, ps, 1)
             .map_err(|e| format!("Single-sample editor: {e}"))?;
         let mut pipelines = Vec::new();
-        let depth_root = if let Some(screen) = screen {
+        let (depth_root, resolve_depth) = if let Some(screen) = screen {
             #[allow(unsafe_code)]
             // SAFETY: The screen vertex object carries the depth population root signature.
             let depth_root: ID3D12RootSignature =
                 unsafe { device.CreateRootSignature(0, &screen.vertex) }
                     .map_err(|e| format!("Editor depth root: {e}"))?;
+            let resolve_depth = FD3D12DynamicRHI::graphics_pipeline(
+                device,
+                &depth_root,
+                &screen.vertex,
+                &screen.resolve_editor_depth,
+                |desc| {
+                    desc.SampleDesc.Count = 1;
+                    desc.RTVFormats[0] = DXGI_FORMAT_R32_FLOAT;
+                    desc.DepthStencilState.DepthEnable = FALSE;
+                    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+                },
+            )
+            .map_err(|e| format!("Editor depth resolve pipeline: {e}"))?;
             for samples in [2, 4, 8] {
                 if !FEditorMSAATargets::supports(device, samples, DXGI_FORMAT_R8G8B8A8_UNORM)
                     .map_err(|e| format!("Editor coverage support: {e}"))?
@@ -255,14 +352,15 @@ impl FEditorPrimitives {
                     geometry,
                 });
             }
-            Some(depth_root)
+            (Some(depth_root), Some(resolve_depth))
         } else {
-            None
+            (None, None)
         };
         Ok(Self {
             root,
             pipelines,
             depth_root,
+            resolve_depth,
             targets: None,
             pipeline,
             buffers: None,
@@ -348,13 +446,27 @@ impl FEditorPrimitives {
             dump.begin("Scene/PopulateDepth", &["SceneDepth"]);
             targets.populate(list, textures, root, &pipeline.populate);
             dump.end();
+            let resolve = self
+                .resolve_depth
+                .as_ref()
+                .ok_or("Missing editor depth resolve pipeline")?;
             dump.begin("Scene/RenderViewEditorPrimitives", &["SceneDepth"]);
             self.draw(list, white, matrix, &pipeline.geometry);
             targets.resolve(list, &textures.images[3]);
+            targets.resolve_depth(list, textures, root, resolve);
         } else {
             dump.begin("Scene/SimpleElements", &["SceneDepth"]);
             textures.bind_editor(list);
             self.draw(list, white, matrix, &self.pipeline);
+            let cs = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            FD3D12DynamicRHI::transition(list, &textures.editor_depth, cs, rt);
+            #[allow(unsafe_code)]
+            // SAFETY: The resolved editor depth attachment accepts the R32_FLOAT RTV clear.
+            unsafe {
+                list.ClearRenderTargetView(textures.editor_depth_target(), &[0.; 4], None);
+            }
+            FD3D12DynamicRHI::transition(list, &textures.editor_depth, rt, cs);
         }
         dump.end();
         Ok(())

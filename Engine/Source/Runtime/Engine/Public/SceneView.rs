@@ -454,16 +454,22 @@ impl FSceneView {
         self.origin = std::array::from_fn(|i| center[i] - depth * forward[i]);
     }
 
-    /// Project a point through the same basis used by the GPU.
-    pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
+    /// Project a point into subpixel viewport coordinates along with its view depth.
+    pub fn project_subpixel(&self, p: [f32; 3]) -> Option<(f32, [f32; 2])> {
         let dot = |d: [f32; 3]| (0..3).map(|i| (p[i] - self.origin[i]) * d[i]).sum::<f32>();
-        let z = dot(self.forward);
-        if z < self.near_plane() {
+        let depth = dot(self.forward);
+        if depth < self.near_plane() {
             return None;
         }
-        let z = if self.parallel { 1. } else { z };
+        let z = if self.parallel { 1. } else { depth };
         let x = self.center[0] + dot(self.right) * self.focal / z;
         let y = self.center[1] - dot(self.up) * self.focal_y() / z;
+        Some((depth, [x, y]))
+    }
+
+    /// Project a point through the same basis used by the GPU.
+    pub fn project(&self, p: [f32; 3]) -> Option<FIntPoint> {
+        let (_, [x, y]) = self.project_subpixel(p)?;
         Some(FIntPoint {
             x: x.round() as i32,
             y: y.round() as i32,

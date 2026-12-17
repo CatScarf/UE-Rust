@@ -151,6 +151,16 @@ impl FGlobalShader {
             defines: &[],
         }
     }
+
+    /// Resolve closest multisampled editor primitive depth for overlay sprite occlusion.
+    pub fn resolve_editor_depth() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessCompositePrimitives.usf",
+            entry: "ResolveEditorDepthPS",
+            profile: "ps_6_0",
+            defines: &["-DUE_RESOLVE_EDITOR_DEPTH=1"],
+        }
+    }
     /// Compile the screen pass over the active view rectangle.
     pub fn upscale() -> Self {
         Self {

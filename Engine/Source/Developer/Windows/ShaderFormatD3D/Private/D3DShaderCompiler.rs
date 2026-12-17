@@ -130,7 +130,10 @@ pub fn compile(root: &Path, editor_material: Option<&str>) -> Result<(), String>
         ]
         .into_iter()
         .chain(FGlobalShader::radiosity())
-        .chain([FGlobalShader::populate_depth()])
+        .chain([
+            FGlobalShader::populate_depth(),
+            FGlobalShader::resolve_editor_depth(),
+        ])
         .chain([FGlobalShader::upscale()])
         .chain([FGlobalShader::fxaa_vertex()])
         .chain(FGlobalShader::fxaa())

@@ -1,5 +1,6 @@
 Texture2D<float4> AuthoringOverlayTexture : register(t49);
 RWTexture2D<float4> AuthoringOverlayOutput : register(u24);
+Texture2D<float> EditorResolvedDepth : register(t52);
 
 #if UE_EXTERNAL_GAMMA
 #define DecodeDisplayColor(C) sRGBToLinear(max((C),0))
@@ -49,7 +50,9 @@ void ComposePrimitivesToOverlayCS(uint3 id:SV_DispatchThreadID)
     float4 overlay=OverlayOver(float4(selection.rgb*selection.a,selection.a),grid);
     // The resolved geometry already contains linear color weighted by sample coverage.
     overlay=OverlayOver(EditorPrimitiveColor.Load(at),overlay);
-    float4 sprite=EditorSpriteLayer(pixel,forwardDepth);
+    float editorDeviceZ=max(SceneDepthTexture.Load(at),EditorResolvedDepth.Load(at));
+    float spriteDepth=editorDeviceZ>0?rcp(editorDeviceZ*rcp(NearClip)+1e-13):0;
+    float4 sprite=EditorSpriteLayer(pixel,spriteDepth);
 #if !UE_EXTERNAL_GAMMA
     sprite.rgb=LinearToDisplay(sprite.rgb);
 #endif

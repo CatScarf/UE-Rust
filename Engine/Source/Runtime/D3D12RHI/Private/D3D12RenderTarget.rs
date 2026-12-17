@@ -10,6 +10,7 @@ pub(super) struct FSceneTextures {
     pub(super) tonemap: ID3D12Resource,
     pub(super) fxaa: ID3D12Resource,
     pub(super) overlay: ID3D12Resource,
+    pub(super) editor_depth: ID3D12Resource,
     pub(super) composite: ID3D12Resource,
     pub(super) view_family: ID3D12Resource,
     pub(super) family_extent: [u32; 2],
@@ -239,7 +240,7 @@ impl FSkyLightCapture {
     const FILTER_TABLE: u32 = Self::SETUP_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::FILTER_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::RADIOSITY_HIT_SLOT + 2;
+    const BASE: u32 = FSceneTextures::EDITOR_DEPTH_SLOT + 1;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -363,13 +364,17 @@ impl FSceneTextures {
     const GRADING_SLOT: u32 = 55;
     const DISPLAY_SLOT: u32 = Self::GRADING_SLOT + 2;
     const RADIOSITY_HIT_SLOT: u32 = Self::DISPLAY_SLOT + 8;
+    const EDITOR_DEPTH_SLOT: u32 = Self::RADIOSITY_HIT_SLOT + 2;
 
     /// Publish compute output and shader inputs in the shared deferred descriptor heap.
     fn init_display_views(&self, device: &ID3D12Device) {
+        let mut depth_srv = Self::depth_view();
+        depth_srv.Format = DXGI_FORMAT_R32_FLOAT;
         #[allow(unsafe_code)]
         // SAFETY: All display descriptors refer to single-mip images retained by the scene.
         unsafe {
-            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let base = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let mut slot = base;
             let stride = self.srv_stride as usize;
             slot.ptr += Self::DISPLAY_SLOT as usize * stride;
             device.CreateShaderResourceView(&self.tonemap, None, slot);
@@ -389,6 +394,10 @@ impl FSceneTextures {
             device.CreateRenderTargetView(&self.view_family, None, self.family_target());
             slot.ptr += stride;
             device.CreateShaderResourceView(&self.images[Self::MODULATION], None, slot);
+            let mut editor_slot = base;
+            editor_slot.ptr += Self::EDITOR_DEPTH_SLOT as usize * stride;
+            device.CreateShaderResourceView(&self.editor_depth, Some(&depth_srv), editor_slot);
+            device.CreateRenderTargetView(&self.editor_depth, None, self.editor_depth_target());
         }
     }
 
@@ -416,6 +425,11 @@ impl FSceneTextures {
     /// Select the output attachment at the viewport's native resolution.
     pub(super) fn family_target(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         self.target(Self::FORMATS.len() + 2)
+    }
+
+    /// Select the single-sample resolved depth target for editor primitive occlusion.
+    pub(super) fn editor_depth_target(&self) -> D3D12_CPU_DESCRIPTOR_HANDLE {
+        self.target(Self::FORMATS.len() + 3)
     }
 
     /// Select the render target following the geometry and selection attachments.
@@ -795,21 +809,66 @@ impl FSceneTextures {
             Flags: flags,
             ..Default::default()
         };
+        Self::commit_image(device, &props, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET)
+            .map_err(|e| format!("Create GBuffer target {format:?}: {e}"))
+    }
+
+    /// Commit a 2D texture resource in an explicit initial D3D12 resource state.
+    fn commit_image(
+        device: &ID3D12Device,
+        props: &D3D12_HEAP_PROPERTIES,
+        desc: &D3D12_RESOURCE_DESC,
+        state: D3D12_RESOURCE_STATES,
+    ) -> Result<ID3D12Resource, String> {
         let mut image = None;
         #[allow(unsafe_code)]
         // SAFETY: The caller has checked the dimensions and owns the output resource.
         unsafe {
             device.CreateCommittedResource(
-                &props,
+                props,
                 D3D12_HEAP_FLAG_NONE,
-                &desc,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
+                desc,
+                state,
                 None,
                 &mut image,
             )
         }
-        .map_err(|e| format!("Create GBuffer target {format:?}: {e}"))?;
-        image.ok_or_else(|| "Missing GBuffer target".into())
+        .map_err(|e| format!("Commit image: {e}"))?;
+        image.ok_or_else(|| "Missing committed image".into())
+    }
+
+    /// Allocate the resolved single-sample editor depth attachment in compute SRV state.
+    fn create_editor_depth(
+        device: &ID3D12Device,
+        [width, height]: [u32; 2],
+    ) -> Result<ID3D12Resource, String> {
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: width.into(),
+            Height: height,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R32_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        Self::commit_image(
+            device,
+            &props,
+            &desc,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        )
+        .map_err(|e| format!("Allocate resolved editor depth: {e}"))
     }
 
     /// Allocate the legacy GBuffer A/B/C targets, a scalar display conversion and shared depth.
@@ -836,6 +895,8 @@ impl FSceneTextures {
             target | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         )
         .map_err(|e| format!("Create linear overlay: {e}"))?;
+        let editor_depth = Self::create_editor_depth(device, size)
+            .map_err(|e| format!("Create editor resolved depth: {e}"))?;
         let composite = Self::create_image(
             device,
             display_extent,
@@ -868,7 +929,7 @@ impl FSceneTextures {
         };
         let rtv = heap(
             D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            Self::FORMATS.len() as u32 + 3,
+            Self::FORMATS.len() as u32 + 4,
             D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
         )
         .map_err(|e| format!("GBuffer RTV: {e}"))?;
@@ -957,6 +1018,7 @@ impl FSceneTextures {
             tonemap,
             fxaa,
             overlay,
+            editor_depth,
             composite,
             view_family,
             family_extent,

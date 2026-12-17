@@ -185,7 +185,7 @@ impl<'a> FTextureStreamingManager<'a> {
                 data.push([op, value, value], value);
                 continue;
             }
-            let value = if matches!(row[0], 11. | 14.) {
+            let value = if matches!(row[0] as u8, 11 | 14 | 76..=79) {
                 let key = (std::ptr::from_ref(program), z as usize);
                 let id = self
                     .bindings

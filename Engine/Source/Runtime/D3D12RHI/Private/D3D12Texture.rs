@@ -1,5 +1,13 @@
 use super::*;
 
+/// Identify which cached single-image post-process texture slot is being updated or read.
+#[derive(Clone, Copy)]
+pub(super) enum EPostProcessTextureSlot {
+    GradingLut,
+    BloomDirtMask,
+    LensFlareBokeh,
+}
+
 /// A device-local four-byte texture kept shader-readable between command submissions.
 pub struct FD3D12Texture {
     pub(super) resource: ID3D12Resource,
@@ -514,19 +522,64 @@ impl FD3D12DynamicRHI {
         Ok(())
     }
 
-    /// Upload an immutable post-process LUT or dirt mask texture when its content digest changes.
+    /// Allocate and upload a full six-face RGBA16F cubemap mip chain for ambient post-processing.
+    pub(super) fn create_half_float_cube(
+        &mut self,
+        size: u32,
+        mips: &[Vec<u8>],
+    ) -> Result<FD3D12Texture, String> {
+        if size == 0 || mips.is_empty() || !mips.len().is_multiple_of(6) {
+            return Err(format!(
+                "Invalid half-float cube {size} with {} slices",
+                mips.len()
+            ));
+        }
+        let num_mips =
+            u16::try_from(mips.len() / 6).map_err(|e| format!("Half-float cube mips: {e}"))?;
+        let desc = FRHITextureDesc {
+            extent: [size, size],
+            num_mips,
+        };
+        let mut texture = self
+            .allocate_texture_2d(desc, DXGI_FORMAT_R16G16B16A16_FLOAT, 6)
+            .map_err(|e| format!("Allocate half-float cube: {e}"))?;
+        self.upload_half_float_cube(&mut texture, size, mips)
+            .map_err(|e| format!("Upload half-float cube: {e}"))?;
+        Ok(texture)
+    }
+
+    /// Cache up to four active ambient cubemaps keyed by content digest.
+    pub(super) fn prepare_ambient_cubemaps(
+        &mut self,
+        cubes: &[rhi::FRHIPostProcessCube<'_>],
+    ) -> Result<(), String> {
+        for cube in cubes.iter().take(4) {
+            if self.ambient_cubemaps.iter().any(|(d, _)| *d == cube.digest) {
+                continue;
+            }
+            let texture = self.create_half_float_cube(cube.size, cube.mips)?;
+            self.ambient_cubemaps.push((cube.digest, texture));
+        }
+        if self.ambient_cubemaps.len() > 16 {
+            let active: Vec<u64> = cubes.iter().map(|c| c.digest).collect();
+            self.ambient_cubemaps.retain(|(d, _)| active.contains(d));
+        }
+        Ok(())
+    }
+
+    /// Upload an immutable post-process LUT, dirt mask, or lens flare bokeh texture when its digest changes.
     pub(super) fn prepare_post_process_texture(
         &mut self,
-        lut: bool,
+        slot: EPostProcessTextureSlot,
         source: Option<rhi::FRHIPostProcessTexture<'_>>,
     ) -> Result<(), String> {
         let Some(tex) = source else {
             return Ok(());
         };
-        let cached = if lut {
-            &self.color_grading_lut
-        } else {
-            &self.bloom_dirt_mask
+        let cached = match slot {
+            EPostProcessTextureSlot::GradingLut => &self.color_grading_lut,
+            EPostProcessTextureSlot::BloomDirtMask => &self.bloom_dirt_mask,
+            EPostProcessTextureSlot::LensFlareBokeh => &self.lens_flare_bokeh,
         };
         if cached
             .as_ref()
@@ -538,12 +591,25 @@ impl FD3D12DynamicRHI {
             .create_sampled_texture(tex.extent, &[tex.rgba], true)
             .map_err(|e| format!("Upload post process texture: {e}"))?;
         let entry = Some((tex.digest, texture, tex.srgb));
-        if lut {
-            self.color_grading_lut = entry;
-        } else {
-            self.bloom_dirt_mask = entry;
+        match slot {
+            EPostProcessTextureSlot::GradingLut => self.color_grading_lut = entry,
+            EPostProcessTextureSlot::BloomDirtMask => self.bloom_dirt_mask = entry,
+            EPostProcessTextureSlot::LensFlareBokeh => self.lens_flare_bokeh = entry,
         }
         Ok(())
+    }
+
+    /// Lazily create a 1x1 white texture used when lens flares run without an authored bokeh shape.
+    pub(super) fn prepare_white_bokeh(&mut self) -> Result<&FD3D12Texture, String> {
+        if self.bokeh_fallback.is_none() {
+            let texture = self
+                .create_sampled_texture([1, 1], &[&[255, 255, 255, 255]], true)
+                .map_err(|e| format!("Create white bokeh fallback: {e}"))?;
+            self.bokeh_fallback = Some(texture);
+        }
+        self.bokeh_fallback
+            .as_ref()
+            .ok_or_else(|| "Missing white bokeh fallback".into())
     }
 
     /// Upload linear RGBA8 data for either typed storage or a later sRGB shader view.

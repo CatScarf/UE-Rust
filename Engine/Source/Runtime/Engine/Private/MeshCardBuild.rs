@@ -64,13 +64,23 @@ pub(crate) struct FAsyncCardRepresentationTask {
 
 pub(crate) struct FMeshCardBuild {
     component_end: bool,
-    proxy: FPrimitiveSceneProxy,
+    pub(crate) proxy: FPrimitiveSceneProxy,
     opaque_or_masked: bool,
     task: Arc<FAsyncCardRepresentationTask>,
     resource: Arc<str>,
     pub range: std::ops::Range<usize>,
     pub local: FTransform,
     pub transform: FTransform,
+}
+
+impl FMeshCardBuild {
+    /// Return component bounding sphere transformed to world space and scaled by proxy bounds.
+    pub(crate) fn bounds(&self) -> ue_core::box_sphere_bounds::FBoxSphereBounds {
+        self.task
+            .bounds
+            .transform_by(self.transform)
+            .scaled(self.proxy.bounds_scale)
+    }
 }
 
 /// Per-instance raster decisions shared by the material and depth processors.

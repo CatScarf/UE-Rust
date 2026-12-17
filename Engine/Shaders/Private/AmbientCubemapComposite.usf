@@ -1,0 +1,73 @@
+TextureCube<float4> AmbientCubemap0 : register(t58);
+TextureCube<float4> AmbientCubemap1 : register(t59);
+TextureCube<float4> AmbientCubemap2 : register(t60);
+TextureCube<float4> AmbientCubemap3 : register(t61);
+
+// Sample one of up to four bound HDR ambient cubemaps with linear mip filtering.
+float3 SampleAmbientCube(uint slot, float3 direction, float mip)
+{
+    if (slot == 1) return AmbientCubemap1.SampleLevel(RadianceCacheSampler, direction, mip).rgb;
+    if (slot == 2) return AmbientCubemap2.SampleLevel(RadianceCacheSampler, direction, mip).rgb;
+    if (slot == 3) return AmbientCubemap3.SampleLevel(RadianceCacheSampler, direction, mip).rgb;
+    return AmbientCubemap0.SampleLevel(RadianceCacheSampler, direction, mip).rgb;
+}
+
+// Compute the roughness-driven cubemap mip level matching UE6 CubemapCommon.
+float AmbientCubemapMip(float roughness, float mipCount)
+{
+    float level = 3.0 - 1.15 * log2(max(roughness, 0.001));
+    return clamp(mipCount - 1.0 - level, 0.0, max(mipCount - 1.0, 0.0));
+}
+
+// Composite an active HDR ambient cubemap additively onto un-pre-exposed scene radiance.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8, 8, 1)]
+void AmbientCubemapCompositeCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= PrimaryExtent)) return;
+    float2 uv = (float2(id.xy) + 0.5) / float2(PrimaryExtent);
+    float2 pixel = ViewMin + uv * ViewExtent;
+    int3 at = int3(min(uint2(pixel - ViewMin), ViewExtent - 1), 0);
+    float viewDepth = SceneViewDepth(at);
+    if (viewDepth <= 0) return;
+    float4 gb = GBufferB.Load(at);
+    uint shadingModel = uint(round(gb.w * 255.0));
+    if (shadingModel == 0) return;
+    float2 delta = float2(pixel.x - Scene[1].w, Scene[2].w - pixel.y) * Scene[5].zw;
+    float3 ray = normalize(Scene[3].xyz + Scene[1].xyz * delta.x + Scene[2].xyz * delta.y);
+    float depth = viewDepth / max(1e-6, dot(ray, Scene[3].xyz));
+    float4 normalId = GBufferA.Load(at);
+    FDeferredSurface surface = LoadDeferredSurface(at, Scene[0].xyz + ray * depth, normalId, float3(0, 0, 0));
+    if (dot(surface.normal, ray) > 0) surface.normal = -surface.normal;
+    float3 n = surface.normal;
+    float3 v = -ray;
+    float noV = saturate(dot(n, v));
+    float roughness = max(surface.roughness, 0.02);
+    float a = roughness * roughness;
+    float3 r0 = 2.0 * dot(v, n) * n - v;
+    float3 r = lerp(n, r0, (1.0 - a) * (sqrt(1.0 - a) + a));
+    float3 diffuseColor = surface.base * (1.0 - surface.metallic);
+#if UE_EXTERNAL_BRDF
+    float3 specularColor = ComputeF0(surface.specular, surface.base, surface.metallic);
+    float3 envBrdf = EnvBRDF(specularColor, roughness, noV);
+#else
+    float3 specularColor = lerp(0.08 * surface.specular, surface.base, surface.metallic);
+    float3 envBrdf = lerp(specularColor, 1.0, pow(1.0 - noV, 5.0)) * (1.0 - roughness * 0.5);
+#endif
+    float3 colorScale = PreviousEye.rgb;
+    float absDiffuseMip = PreviousRight.z;
+    float mipCount = PreviousRight.w;
+    uint slot = ReflectionTraceFlags;
+    float3 nonSpec = diffuseColor * SampleAmbientCube(slot, n, absDiffuseMip);
+    float3 spec = SampleAmbientCube(slot, r, AmbientCubemapMip(roughness, mipCount)) * envBrdf;
+    if (shadingModel == 2 || shadingModel == 3)
+    {
+        float dependentSplit = 0.5;
+        float3 sss = surface.transmission.rgb;
+        nonSpec *= dependentSplit;
+        spec += SampleAmbientCube(slot, v, max(absDiffuseMip - 2.5, 0.0)) * sss * (surface.occlusion * (1.0 - dependentSplit));
+    }
+    uint index = id.y * PrimaryExtent.x + id.x;
+    float3 current = DecodePostColor(SceneOutput[index]);
+    SceneOutput[index] = EncodeSceneColor(current + (nonSpec + spec) * colorScale * surface.occlusion);
+}

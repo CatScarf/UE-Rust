@@ -1,0 +1,120 @@
+#ifdef LENS_FLARE_GRAPHICS
+#define LENS_FLARE_ROOT "RootFlags(0), RootConstants(num32BitConstants=12,b0), DescriptorTable(SRV(t0,numDescriptors=2), visibility=SHADER_VISIBILITY_ALL), StaticSampler(s0,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP)"
+
+cbuffer LensFlareConstants : register(b0)
+{
+    uint2 TileCount;
+    float2 FlareViewSizeInv;
+    float KernelSize;
+    float Threshold;
+    float KernelAreaInverse;
+    float GuardBandScaleInverse;
+    float4 FlareColor;
+};
+
+StructuredBuffer<uint2> FlareInput : register(t0);
+Texture2D<float4> FlareSampleTexture : register(t1);
+SamplerState BilinearClampSampler : register(s0);
+
+// Evaluate the radial lens falloff inside normalized clip space.
+float LensFlareDiscMask(float2 screenPos)
+{
+    float x = saturate(1.0 - dot(screenPos, screenPos));
+    return x * x;
+}
+
+// Decode packed half-float HDR color produced by LensFlareDownsampleCS.
+float3 DecodeFlareColor(uint2 bits)
+{
+    return f16tof32(uint3(bits.x & 65535u, bits.x >> 16u, bits.y));
+}
+
+// Emit one instanced bokeh quad per thresholded downsampled texel inside the guard band.
+[RootSignature(LENS_FLARE_ROOT)]
+void LensFlareBlurVS(
+    uint vertexId : SV_VertexID,
+    uint instanceId : SV_InstanceID,
+    out noperspective float2 outUV : TEXCOORD0,
+    out noperspective float4 outColor : TEXCOORD1,
+    out float4 outPosition : SV_POSITION
+)
+{
+    uint quadVertex = vertexId % 6u;
+    uint2 tile = uint2(instanceId % max(TileCount.x, 1u), instanceId / max(TileCount.x, 1u));
+    float2 localPos = float2(float(quadVertex % 2u), (quadVertex > 1u && quadVertex < 5u) ? 1.0 : 0.0);
+    outUV = float2(localPos.x, 1.0 - localPos.y);
+    float2 uv = (float2(tile) + 0.5) / float2(max(TileCount, uint2(1u, 1u)));
+    float2 guardPos = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * GuardBandScaleInverse;
+    float3 color = DecodeFlareColor(FlareInput[instanceId]) * LensFlareDiscMask(guardPos);
+    float lum = color.r + color.g + color.b;
+    float scale = (lum < Threshold) ? 0.0 : 1.0;
+    outColor = float4(color * KernelAreaInverse, 1.0);
+    outPosition = float4(guardPos + 2.0 * (localPos - 0.5) * FlareViewSizeInv * KernelSize * scale, 0.0, 1.0);
+}
+
+// Multiply the quad radiance by the authored bokeh shape kernel for additive splatting.
+[RootSignature(LENS_FLARE_ROOT)]
+float4 LensFlareBlurPS(
+    noperspective float2 inUV : TEXCOORD0,
+    noperspective float4 inColor : TEXCOORD1
+) : SV_TARGET0
+{
+    float4 kernel = FlareSampleTexture.Sample(BilinearClampSampler, inUV);
+    return float4(inColor.rgb * kernel.rgb, 1.0);
+}
+
+// Emit one centered scaled quad for each of the eight per-flare bursts.
+[RootSignature(LENS_FLARE_ROOT)]
+void LensFlareCompositeVS(
+    uint vertexId : SV_VertexID,
+    out noperspective float2 outUV : TEXCOORD0,
+    out noperspective float2 outScreenPos : TEXCOORD1,
+    out float4 outPosition : SV_POSITION
+)
+{
+    uint quadVertex = vertexId % 6u;
+    float2 localPos = float2(float(quadVertex % 2u), (quadVertex > 1u && quadVertex < 5u) ? 1.0 : 0.0);
+    float quadScale = FlareColor.w;
+    float2 ndc = float2(localPos.x * 2.0 - 1.0, 1.0 - localPos.y * 2.0) * quadScale;
+    outPosition = float4(ndc, 0.0, 1.0);
+    outUV = localPos;
+    outScreenPos = ndc;
+}
+
+// Attenuate each reflected burst layer by dual circular lens masks and additive tint.
+[RootSignature(LENS_FLARE_ROOT)]
+float4 LensFlareCompositePS(
+    noperspective float2 inUV : TEXCOORD0,
+    noperspective float2 inScreenPos : TEXCOORD1
+) : SV_TARGET0
+{
+    float mask = LensFlareDiscMask(inScreenPos) * LensFlareDiscMask(inScreenPos * 0.8);
+    float3 sampleColor = FlareSampleTexture.Sample(BilinearClampSampler, inUV).rgb;
+    return float4(sampleColor * FlareColor.rgb * mask, 0.0);
+}
+#else
+// Downsample pre-exposed half-resolution scene color into a quarter-sized flare buffer.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8, 8, 1)]
+void LensFlareDownsampleCS(uint3 id : SV_DispatchThreadID)
+{
+    uint2 halfExtent = max((PrimaryExtent + 1u) / 2u, uint2(1u, 1u));
+    uint2 flareExtent = max((halfExtent + 3u) / 4u, uint2(1u, 1u));
+    if (any(id.xy >= flareExtent)) return;
+    float3 accum = 0;
+    float count = 0;
+    uint2 base = id.xy * 4u;
+    [unroll] for (uint y = 0; y < 4; y++)
+    {
+        uint sy = min(base.y + y, halfExtent.y - 1u);
+        [unroll] for (uint x = 0; x < 4; x++)
+        {
+            uint sx = min(base.x + x, halfExtent.x - 1u);
+            accum += ReadPostProcessRGB(sy * halfExtent.x + sx);
+            count += 1.0;
+        }
+    }
+    uint index = id.y * flareExtent.x + id.x;
+    SceneOutput[index] = EncodeSceneColor(accum / max(count, 1.0));
+}
+#endif

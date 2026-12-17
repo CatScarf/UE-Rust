@@ -1,4 +1,5 @@
-use crate::{FPostProcessSettings, FPostProcessTexture2D, partition::FWorldPartitionActorDesc};
+use crate::{FPostProcessSettings, FPostProcessTexture2D, FPostProcessTextureCube};
+use crate::{FWeightedBlendable, partition::FWorldPartitionActorDesc};
 use core_uobject::{package::FPackage, property::FPropertyTag};
 use std::collections::BTreeMap;
 use ue_core::{
@@ -18,7 +19,7 @@ pub struct APostProcessVolume {
     pub overrides: FPostProcessOverrides,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FVolumeBounds {
     pub center: [f64; 3],
     pub orientation: FQuat,
@@ -27,6 +28,19 @@ pub struct FVolumeBounds {
 }
 
 impl FVolumeBounds {
+    /// Build world-space oriented bounds from a serialized brush actor descriptor and transform.
+    pub fn from_desc(desc: &FWorldPartitionActorDesc, transform: FTransform) -> Option<Self> {
+        desc.runtime.as_ref().or(desc.editor.as_ref()).map(|b| {
+            let (center, dimensions) = b.world_box(transform);
+            Self {
+                center,
+                orientation: transform.rotation.compose(b.rotation),
+                extent: std::array::from_fn(|i| (b.extents[i] * transform.scale[i]).abs()),
+                size: dimensions.into_iter().product(),
+            }
+        })
+    }
+
     /// Measure distance to the oriented partition box in world units.
     pub fn distance(&self, point: [f32; 3]) -> f32 {
         let [x, y, z, w] = self.orientation.0;
@@ -69,15 +83,7 @@ impl APostProcessVolume {
         let package = FPackage::read(bytes).map_err(|e| format!("Read volume package: {e}"))?;
         let tags = crate::AActor::actor_fields(&package, bytes, desc.guid, "PostProcessVolume")
             .map_err(|e| format!("Read brush owner: {e}"))?;
-        let bounds = desc.runtime.as_ref().or(desc.editor.as_ref()).map(|b| {
-            let (center, dimensions) = b.world_box(transform);
-            FVolumeBounds {
-                center,
-                orientation: transform.rotation.compose(b.rotation),
-                extent: std::array::from_fn(|i| (b.extents[i] * transform.scale[i]).abs()),
-                size: dimensions.into_iter().product(),
-            }
-        });
+        let bounds = FVolumeBounds::from_desc(desc, transform);
         let mut volume = Self {
             bounds,
             guid: desc.guid,
@@ -308,6 +314,155 @@ pub enum EPostProcessTextureOverride {
     Loaded(FPostProcessTexture2D),
 }
 
+#[derive(Clone, Debug)]
+pub enum EPostProcessCubeOverride {
+    Clear,
+    Package(String),
+    Loaded(FPostProcessTextureCube),
+}
+
+impl EPostProcessCubeOverride {
+    /// Resolve an HDR cubemap override package path into GPU half-float mips.
+    fn resolve(
+        &mut self,
+        cache: &mut BTreeMap<String, FPostProcessTextureCube>,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let Self::Package(path) = self else {
+            return Ok(());
+        };
+        if let Some(cached) = cache.get(path.as_str()) {
+            *self = Self::Loaded(cached.clone());
+            return Ok(());
+        }
+        let file = resolve(path)
+            .map_err(|e| format!("Locate ambient cubemap {path}: {e}"))?
+            .ok_or_else(|| format!("Missing ambient cubemap {path}"))?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("Read {}: {e}", file.display()))?;
+        let cube = crate::materials::texture::UTexture2D::half_float_cube_source(&bytes)
+            .map_err(|e| format!("Decode ambient cubemap {path}: {e}"))?;
+        let size = u32::try_from(cube.width)
+            .map_err(|e| format!("Cube {path} extent {} overflow: {e}", cube.width))?;
+        let mips = cube.mip_chain();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&size.to_le_bytes());
+        for level in &mips {
+            hasher.update(level);
+        }
+        let digest = u64::from_le_bytes(
+            hasher.finalize().as_bytes()[..8]
+                .try_into()
+                .unwrap_or([0; 8]),
+        );
+        let entry = FPostProcessTextureCube {
+            digest,
+            size,
+            mips: std::sync::Arc::from(mips),
+        };
+        cache.insert(path.clone(), entry.clone());
+        *self = Self::Loaded(entry);
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct FPostProcessBlendable {
+    pub weight: f32,
+    pub path: Option<String>,
+    pub program: Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
+}
+
+impl std::fmt::Debug for FPostProcessBlendable {
+    /// Summarize authored blendable material path, weight, and compilation readiness.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FPostProcessBlendable")
+            .field("weight", &self.weight)
+            .field("path", &self.path)
+            .field("compiled", &self.program.is_some())
+            .finish()
+    }
+}
+
+impl FPostProcessBlendable {
+    /// Decode WeightedBlendables array items from a PostProcessSettings property tag list.
+    fn read_list(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Vec<Self>, String> {
+        let Some(outer) = fields.iter().find(|t| t.name == "WeightedBlendables") else {
+            return Ok(Vec::new());
+        };
+        let inner = FPropertyTag::fields(
+            &mut FArchive::new(outer.data),
+            &package.names,
+            package.summary.ue5,
+        )
+        .map_err(|e| format!("Read WeightedBlendables struct: {e}"))?;
+        let Some(array) = inner.iter().find(|t| t.name == "Array") else {
+            return Ok(Vec::new());
+        };
+        let entries = array
+            .structures(&package.names, package.summary.ue5, "WeightedBlendable")
+            .map_err(|e| format!("Read WeightedBlendables.Array: {e}"))?;
+        let mut out = Vec::with_capacity(entries.len());
+        for fields in entries {
+            let mut weight = -1.;
+            let mut path = None;
+            for field in fields {
+                if field.name == "Weight" {
+                    weight = scalar(&field)?;
+                } else if field.name == "Object" {
+                    let index = field.object_index()?;
+                    if index < 0 {
+                        let pkg = package
+                            .imported_package(index)
+                            .map_err(|e| format!("Blendable import {index}: {e}"))?
+                            .ok_or_else(|| format!("Missing blendable import {index}"))?;
+                        path = Some(pkg.to_owned());
+                    }
+                }
+            }
+            out.push(Self {
+                weight,
+                path,
+                program: None,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Compile unique WeightedBlendable material assets once per scene load.
+    fn resolve(
+        &mut self,
+        cache: &mut BTreeMap<
+            String,
+            Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
+        >,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+        if self.weight <= 0. {
+            return Ok(());
+        }
+        if let Some(cached) = cache.get(path) {
+            self.program = cached.clone();
+            return Ok(());
+        }
+        let program = match resolve(path).map_err(|e| format!("Locate blendable {path}: {e}"))? {
+            Some(file) => {
+                let prog =
+                    crate::material_input::FMaterialGraph::load_program(&file, Some(path), resolve)
+                        .map_err(|e| format!("Compile blendable {path}: {e}"))?;
+                (prog.domain == crate::material_compiler::EMaterialDomain::PostProcess)
+                    .then(|| std::sync::Arc::new(prog))
+            }
+            None => None,
+        };
+        cache.insert(path.to_owned(), program.clone());
+        self.program = program;
+        Ok(())
+    }
+}
+
 impl EPostProcessTextureOverride {
     /// Distinguish explicit null texture overrides from imported external assets.
     fn read(package: &FPackage, field: Option<&FPropertyTag<'_>>) -> Result<Self, String> {
@@ -441,6 +596,20 @@ pub struct FPostProcessOverrides {
     pub color_correction_highlights_min: Option<f32>,
     pub color_correction_highlights_max: Option<f32>,
     pub expand_gamut: Option<f32>,
+    pub ambient_cubemap: Option<EPostProcessCubeOverride>,
+    pub ambient_cubemap_intensity: Option<f32>,
+    pub ambient_cubemap_tint: Option<[f32; 3]>,
+    pub lens_flare_intensity: Option<f32>,
+    pub lens_flare_tint: Option<[f32; 3]>,
+    pub lens_flare_tints: Option<[[f32; 4]; 8]>,
+    pub lens_flare_bokeh_size: Option<f32>,
+    pub lens_flare_threshold: Option<f32>,
+    pub lens_flare_bokeh_shape: Option<EPostProcessTextureOverride>,
+    pub motion_blur_amount: Option<f32>,
+    pub motion_blur_max: Option<f32>,
+    pub motion_blur_target_fps: Option<i32>,
+    pub motion_blur_per_object_size: Option<f32>,
+    pub weighted_blendables: Vec<FPostProcessBlendable>,
 }
 
 impl FPostProcessOverrides {
@@ -507,16 +676,41 @@ impl FPostProcessOverrides {
         Ok(color)
     }
 
-    /// Load and hash any imported 2D post-process LUT or bloom dirt mask textures.
+    /// Load and hash any imported 2D post-process LUT, bloom dirt mask, or bokeh textures.
     pub fn resolve_textures(
         &mut self,
         cache: &mut BTreeMap<String, FPostProcessTexture2D>,
         resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
     ) -> Result<(), String> {
-        for slot in [&mut self.color_grading_lut, &mut self.bloom_dirt_mask] {
+        for slot in [
+            &mut self.color_grading_lut,
+            &mut self.bloom_dirt_mask,
+            &mut self.lens_flare_bokeh_shape,
+        ] {
             if let Some(entry) = slot.as_mut() {
                 entry.resolve(cache, resolve)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Resolve all volume 2D textures, ambient cubemaps, and post-process blendable materials.
+    pub fn resolve_media(
+        &mut self,
+        textures_2d: &mut BTreeMap<String, FPostProcessTexture2D>,
+        cubemaps: &mut BTreeMap<String, FPostProcessTextureCube>,
+        materials: &mut BTreeMap<
+            String,
+            Option<std::sync::Arc<crate::material_compiler::FMaterialProgram>>,
+        >,
+        resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
+    ) -> Result<(), String> {
+        self.resolve_textures(textures_2d, resolve)?;
+        if let Some(cube) = self.ambient_cubemap.as_mut() {
+            cube.resolve(cubemaps, resolve)?;
+        }
+        for blendable in &mut self.weighted_blendables {
+            blendable.resolve(materials, resolve)?;
         }
         Ok(())
     }
@@ -525,6 +719,19 @@ impl FPostProcessOverrides {
     pub fn read(package: &FPackage, fields: &[FPropertyTag<'_>]) -> Result<Self, String> {
         let mut values = Self::default();
         let defaults = FPostProcessSettings::default();
+        if let Some(cube) = fields.iter().find(|p| p.name == "AmbientCubemap") {
+            let index = cube.object_index()?;
+            values.ambient_cubemap = Some(if index == 0 {
+                EPostProcessCubeOverride::Clear
+            } else {
+                let pkg = package
+                    .imported_package(index)
+                    .map_err(|e| format!("Read AmbientCubemap {index}: {e}"))?
+                    .ok_or_else(|| format!("Missing AmbientCubemap {index}"))?;
+                EPostProcessCubeOverride::Package(pkg.to_owned())
+            });
+        }
+        values.weighted_blendables = FPostProcessBlendable::read_list(package, fields)?;
         for tag in fields {
             let Some(key) = tag.name.strip_prefix("bOverride_") else {
                 continue;
@@ -631,6 +838,63 @@ impl FPostProcessOverrides {
                     EPostProcessTextureOverride::read(package, value)
                         .map_err(|e| format!("Read BloomDirtMask: {e}"))?,
                 );
+                continue;
+            }
+            if key == "LensFlareBokehShape" {
+                values.lens_flare_bokeh_shape = Some(
+                    EPostProcessTextureOverride::read(package, value)
+                        .map_err(|e| format!("Read LensFlareBokehShape: {e}"))?,
+                );
+                continue;
+            }
+            if key == "AmbientCubemapTint" {
+                values.ambient_cubemap_tint = Some(
+                    value
+                        .map(Self::linear_color3)
+                        .transpose()?
+                        .unwrap_or(defaults.ambient_cubemap_tint),
+                );
+                continue;
+            }
+            if key == "LensFlareTint" {
+                values.lens_flare_tint = Some(
+                    value
+                        .map(Self::linear_color3)
+                        .transpose()?
+                        .unwrap_or(defaults.lens_flare_tint),
+                );
+                continue;
+            }
+            if key == "LensFlareTints" {
+                let mut tints = defaults.lens_flare_tints;
+                for item in fields
+                    .iter()
+                    .filter(|p| p.name == "LensFlareTints" && p.index < 8)
+                {
+                    if item.data.len() != 16 {
+                        return Err("Invalid LensFlareTints element".into());
+                    }
+                    let mut rgba = [0.; 4];
+                    for (dst, b) in rgba.iter_mut().zip(item.data.as_chunks::<4>().0) {
+                        *dst = f32::from_le_bytes(*b);
+                        if !dst.is_finite() {
+                            return Err("Non-finite LensFlareTints channel".into());
+                        }
+                    }
+                    tints[item.index] = rgba;
+                }
+                values.lens_flare_tints = Some(tints);
+                continue;
+            }
+            if key == "MotionBlurTargetFPS" {
+                let fps = if let Some(field) = value {
+                    FArchive::new(field.data)
+                        .i32("MotionBlurTargetFPS")
+                        .map_err(|e| format!("Read MotionBlurTargetFPS: {e}"))?
+                } else {
+                    defaults.motion_blur_target_fps
+                };
+                values.motion_blur_target_fps = Some(fps);
                 continue;
             }
             if key == "AutoExposureMethod" {
@@ -847,6 +1111,28 @@ impl FPostProcessOverrides {
                     defaults.color_correction_highlights_max,
                 ),
                 "ExpandGamut" => (&mut values.expand_gamut, defaults.expand_gamut),
+                "AmbientCubemapIntensity" => (
+                    &mut values.ambient_cubemap_intensity,
+                    defaults.ambient_cubemap_intensity,
+                ),
+                "LensFlareIntensity" => (
+                    &mut values.lens_flare_intensity,
+                    defaults.lens_flare_intensity,
+                ),
+                "LensFlareBokehSize" => (
+                    &mut values.lens_flare_bokeh_size,
+                    defaults.lens_flare_bokeh_size,
+                ),
+                "LensFlareThreshold" => (
+                    &mut values.lens_flare_threshold,
+                    defaults.lens_flare_threshold,
+                ),
+                "MotionBlurAmount" => (&mut values.motion_blur_amount, defaults.motion_blur_amount),
+                "MotionBlurMax" => (&mut values.motion_blur_max, defaults.motion_blur_max),
+                "MotionBlurPerObjectSize" => (
+                    &mut values.motion_blur_per_object_size,
+                    defaults.motion_blur_per_object_size,
+                ),
                 _ => continue,
             };
             *dest = Some(
@@ -901,8 +1187,33 @@ impl FPostProcessOverrides {
         if let Some(wb) = self.is_temperature_white_balance {
             settings.is_temperature_white_balance = wb;
         }
+        if let Some(fps) = self.motion_blur_target_fps {
+            settings.motion_blur_target_fps = fps;
+        }
         Self::blend_texture_override(&self.color_grading_lut, &mut settings.color_grading_lut);
         Self::blend_texture_override(&self.bloom_dirt_mask, &mut settings.bloom_dirt_mask);
+        Self::blend_texture_override(
+            &self.lens_flare_bokeh_shape,
+            &mut settings.lens_flare_bokeh_shape,
+        );
+        if let (Some(EPostProcessCubeOverride::Loaded(cube)), Some(intensity)) =
+            (&self.ambient_cubemap, self.ambient_cubemap_intensity)
+        {
+            let tint = self.ambient_cubemap_tint.unwrap_or([1.; 3]);
+            let color = tint.map(|c| c * intensity.max(0.));
+            settings.update_ambient_cubemap_entry(cube.clone(), color, weight);
+        }
+        for entry in &self.weighted_blendables {
+            let local_weight = entry.weight.min(1.) * weight;
+            if local_weight > 0.
+                && let Some(program) = &entry.program
+            {
+                settings.weighted_blendables.push(FWeightedBlendable {
+                    weight: local_weight,
+                    program: std::sync::Arc::clone(program),
+                });
+            }
+        }
         for (target, source) in [
             (
                 &mut settings.lumen_reflection_quality,
@@ -1047,6 +1358,24 @@ impl FPostProcessOverrides {
                 self.color_correction_highlights_max,
             ),
             (&mut settings.expand_gamut, self.expand_gamut),
+            (
+                &mut settings.lens_flare_intensity,
+                self.lens_flare_intensity,
+            ),
+            (
+                &mut settings.lens_flare_bokeh_size,
+                self.lens_flare_bokeh_size,
+            ),
+            (
+                &mut settings.lens_flare_threshold,
+                self.lens_flare_threshold,
+            ),
+            (&mut settings.motion_blur_amount, self.motion_blur_amount),
+            (&mut settings.motion_blur_max, self.motion_blur_max),
+            (
+                &mut settings.motion_blur_per_object_size,
+                self.motion_blur_per_object_size,
+            ),
         ] {
             if let Some(value) = source {
                 *target += (value - *target) * weight;
@@ -1063,9 +1392,17 @@ impl FPostProcessOverrides {
                 &mut settings.bloom_dirt_mask_tint,
                 self.bloom_dirt_mask_tint,
             ),
+            (&mut settings.lens_flare_tint, self.lens_flare_tint),
         ] {
             if let Some(tint) = source {
                 for (channel, value) in target.iter_mut().zip(tint) {
+                    *channel += (value - *channel) * weight;
+                }
+            }
+        }
+        if let Some(tints) = self.lens_flare_tints {
+            for (dst_row, src_row) in settings.lens_flare_tints.iter_mut().zip(tints) {
+                for (channel, value) in dst_row.iter_mut().zip(src_row) {
                     *channel += (value - *channel) * weight;
                 }
             }

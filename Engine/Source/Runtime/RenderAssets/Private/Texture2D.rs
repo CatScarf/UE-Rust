@@ -21,6 +21,61 @@ pub struct FHalfFloatTextureData {
     pub srgb: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FHalfFloatCubeData {
+    pub width: usize,
+    pub faces: [Vec<[u16; 4]>; 6],
+}
+
+impl FHalfFloatCubeData {
+    /// Downsample six linear HDR faces into a face-major mip chain for GPU cube textures.
+    pub fn mip_chain(&self) -> Vec<Vec<u8>> {
+        use ue_core::float16::FFloat16;
+        let mut mips = Vec::with_capacity(6 * (self.width.ilog2() as usize + 1));
+        for face in &self.faces {
+            let mut side = self.width;
+            let mut current: Vec<[f32; 4]> = face
+                .iter()
+                .map(|c| {
+                    c.map(|h| {
+                        let v = FFloat16(h).value();
+                        if v.is_finite() { v.max(0.) } else { 0. }
+                    })
+                })
+                .collect();
+            loop {
+                let mut bytes = Vec::with_capacity(current.len() * 8);
+                for texel in &current {
+                    for &ch in texel {
+                        bytes.extend_from_slice(&FFloat16::encode(ch, false).0.to_le_bytes());
+                    }
+                }
+                mips.push(bytes);
+                if side <= 1 {
+                    break;
+                }
+                let next_side = side / 2;
+                let mut next = Vec::with_capacity(next_side * next_side);
+                for y in 0..next_side {
+                    for x in 0..next_side {
+                        let mut sum = [0_f32; 4];
+                        for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                            let px = current[(2 * y + dy) * side + (2 * x + dx)];
+                            for c in 0..4 {
+                                sum[c] += 0.25 * px[c];
+                            }
+                        }
+                        next.push(sum);
+                    }
+                }
+                current = next;
+                side = next_side;
+            }
+        }
+        mips
+    }
+}
+
 struct FRawTextureSource {
     compression: String,
     format: String,
@@ -32,6 +87,8 @@ struct FRawTextureSource {
     swap_red_blue: bool,
     mip_count: usize,
     slice_valid: bool,
+    long_lat: bool,
+    max_texture_size: u32,
 }
 
 impl UTexture2D {
@@ -174,6 +231,210 @@ impl UTexture2D {
         })
     }
 
+    /// Decode six uncompressed square half-float cube faces preserving HDR radiance values.
+    pub fn half_float_cube_source(bytes: &[u8]) -> Result<FHalfFloatCubeData, String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Cube package failed: {e}"))?;
+        let asset = package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing cube texture asset")?;
+        if package.object(asset.class) != Ok("TextureCube") {
+            return Err("Expected TextureCube asset".into());
+        }
+        let mut raw = Self::read_raw_source(bytes, &package, asset, true, false)?;
+        if raw.long_lat {
+            return Self::decode_longlat_cube(&mut raw);
+        }
+        if raw.compression != "TSCF_None" || raw.format != "TSF_RGBA16F" || !raw.slice_valid {
+            return Err(format!(
+                "Expected uncompressed TSF_RGBA16F cube, got {} {}",
+                raw.compression, raw.format
+            ));
+        }
+        Self::validate_uncompressed(&raw, 8, true)?;
+        let side = raw.width;
+        if side == 0 || !side.is_power_of_two() || raw.height != side * 6 {
+            return Err(format!(
+                "Unsupported cube extent {}x{}",
+                raw.width, raw.height
+            ));
+        }
+        let face_bytes = side * side * 8;
+        let mut faces: [Vec<[u16; 4]>; 6] = std::array::from_fn(|_| Vec::new());
+        for (i, dst) in faces.iter_mut().enumerate() {
+            let start = i * face_bytes;
+            let (chunks, _) = raw.compressed[start..start + face_bytes].as_chunks::<8>();
+            *dst = chunks
+                .iter()
+                .map(|c| {
+                    [
+                        u16::from_le_bytes([c[0], c[1]]),
+                        u16::from_le_bytes([c[2], c[3]]),
+                        u16::from_le_bytes([c[4], c[5]]),
+                        u16::from_le_bytes([c[6], c[7]]),
+                    ]
+                })
+                .collect();
+        }
+        Ok(FHalfFloatCubeData { width: side, faces })
+    }
+
+    /// Match UE6 ComputeLongLatCubemapExtents power-of-two sizing clamped by MaxTextureSize.
+    fn longlat_cube_extent(width: usize, max_texture_size: u32) -> usize {
+        let out = 1u32 << ((width / 2).max(1) as u32).ilog2();
+        let clamped = if out <= 32 || max_texture_size <= 32 {
+            32
+        } else if out > max_texture_size {
+            1u32 << max_texture_size.ilog2()
+        } else {
+            out
+        };
+        clamped as usize
+    }
+
+    /// Convert uncompressed/UEDELTA single-slice LongLat image payload into linear RGB texels.
+    fn decode_longlat_linear(raw: &mut FRawTextureSource) -> Result<Vec<[f32; 3]>, String> {
+        use ue_core::float16::FFloat16;
+        if !raw.slice_valid || (raw.compression != "TSCF_None" && raw.compression != "TSCF_UEDELTA")
+        {
+            return Err(format!(
+                "Unsupported LongLat cube compression {}",
+                raw.compression
+            ));
+        }
+        let channels = match raw.format.as_str() {
+            "TSF_BGRE8" | "TSF_BGRA8" => 4usize,
+            "TSF_RGBA16F" => 8,
+            "TSF_RGBA32F" => 16,
+            other => return Err(format!("Unsupported LongLat cube format {other}")),
+        };
+        Self::validate_uncompressed(raw, channels, false)?;
+        let pixel_bytes = raw.width * raw.height * channels;
+        raw.compressed.truncate(pixel_bytes);
+        if raw.compression == "TSCF_UEDELTA" {
+            FImageCoreDelta::decode(&mut raw.compressed, raw.width, raw.height, channels)
+                .map_err(|e| format!("Restore LongLat {}: {e}", raw.format))?;
+        }
+        let mut linear = Vec::with_capacity(raw.width * raw.height);
+        match raw.format.as_str() {
+            "TSF_BGRE8" => {
+                for px in raw.compressed.as_chunks::<4>().0 {
+                    if px[3] == 0 {
+                        linear.push([0.; 3]);
+                    } else {
+                        let scale = 2.0_f32.powi(i32::from(px[3]) - 136);
+                        linear.push([
+                            (f32::from(px[2]) + 0.5) * scale,
+                            (f32::from(px[1]) + 0.5) * scale,
+                            (f32::from(px[0]) + 0.5) * scale,
+                        ]);
+                    }
+                }
+            }
+            "TSF_BGRA8" => {
+                let srgb_to_lin = |u: u8| {
+                    let s = f32::from(u) / 255.0;
+                    if !raw.srgb {
+                        s
+                    } else if s <= 0.04045 {
+                        s / 12.92
+                    } else {
+                        ((s + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                for px in raw.compressed.as_chunks::<4>().0 {
+                    linear.push([srgb_to_lin(px[2]), srgb_to_lin(px[1]), srgb_to_lin(px[0])]);
+                }
+            }
+            "TSF_RGBA16F" => {
+                for px in raw.compressed.as_chunks::<8>().0 {
+                    linear.push([
+                        FFloat16(u16::from_le_bytes([px[0], px[1]])).value().max(0.),
+                        FFloat16(u16::from_le_bytes([px[2], px[3]])).value().max(0.),
+                        FFloat16(u16::from_le_bytes([px[4], px[5]])).value().max(0.),
+                    ]);
+                }
+            }
+            _ => {
+                for px in raw.compressed.as_chunks::<16>().0 {
+                    let r = f32::from_le_bytes([px[0], px[1], px[2], px[3]]).max(0.);
+                    let g = f32::from_le_bytes([px[4], px[5], px[6], px[7]]).max(0.);
+                    let b = f32::from_le_bytes([px[8], px[9], px[10], px[11]]).max(0.);
+                    linear.push([r, g, b]);
+                }
+            }
+        }
+        Ok(linear)
+    }
+
+    /// Project a LongLat equirectangular source into six square HDR cube faces matching UE6.
+    fn decode_longlat_cube(raw: &mut FRawTextureSource) -> Result<FHalfFloatCubeData, String> {
+        use ue_core::float16::FFloat16;
+        let w = raw.width;
+        let h = raw.height;
+        if w == 0 || h == 0 {
+            return Err("Empty LongLat cube source".into());
+        }
+        let linear = Self::decode_longlat_linear(raw)?;
+        let side = Self::longlat_cube_extent(w, raw.max_texture_size);
+        let inv_side = 1.0 / side as f32;
+        let inv_pi = std::f32::consts::FRAC_1_PI;
+        let mut faces: [Vec<[u16; 4]>; 6] =
+            std::array::from_fn(|_| Vec::with_capacity(side * side));
+        let alpha = FFloat16::encode(1.0, false).0;
+        for (face, dst) in faces.iter_mut().enumerate() {
+            for y in 0..side {
+                let sy = (y as f32 + 0.5) * inv_side * 2.0 - 1.0;
+                for x in 0..side {
+                    let sx = (x as f32 + 0.5) * inv_side * 2.0 - 1.0;
+                    let inv_len = 1.0 / (sx * sx + sy * sy + 1.0).sqrt();
+                    let (dx, dy, dz) = (sx * inv_len, sy * inv_len, inv_len);
+                    let ret = match face {
+                        0 => [dz, -dy, -dx],
+                        1 => [-dz, -dy, dx],
+                        2 => [dx, dz, dy],
+                        3 => [dx, -dz, -dy],
+                        4 => [dx, -dy, dz],
+                        _ => [-dx, -dy, -dz],
+                    };
+                    let ws = [ret[0], ret[2], ret[1]];
+                    let fx = ((1.0 + ws[0].atan2(-ws[2]) * inv_pi) * 0.5 * w as f32)
+                        .clamp(0.0, (w - 1) as f32 + 0.9999);
+                    let fy =
+                        (ws[1].clamp(-1.0, 1.0).acos() * inv_pi * h as f32).clamp(0.0, h as f32);
+                    let x0 = (fx as usize).min(w - 1);
+                    let y0 = (fy as usize).min(h - 1);
+                    let x1 = if x0 + 1 >= w { 0 } else { x0 + 1 };
+                    let y1 = (y0 + 1).min(h - 1);
+                    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                    let c00 = linear[y0 * w + x0];
+                    let c10 = linear[y0 * w + x1];
+                    let c01 = linear[y1 * w + x0];
+                    let c11 = linear[y1 * w + x1];
+                    let mut out = [0u16; 4];
+                    for ch in 0..3 {
+                        let top = c00[ch] + (c10[ch] - c00[ch]) * tx;
+                        let bot = c01[ch] + (c11[ch] - c01[ch]) * tx;
+                        let val = top + (bot - top) * ty;
+                        out[ch] = FFloat16::encode(
+                            if val.is_finite() {
+                                val.clamp(0.0, 65504.0)
+                            } else {
+                                0.0
+                            },
+                            false,
+                        )
+                        .0;
+                    }
+                    out[3] = alpha;
+                    dst.push(out);
+                }
+            }
+        }
+        Ok(FHalfFloatCubeData { width: side, faces })
+    }
+
     /// Decode a texture subobject such as a font page in its owning package.
     pub fn export_source(
         bytes: &[u8],
@@ -301,7 +562,11 @@ impl UTexture2D {
         }
         let slices = count("NumSlices").map_err(|e| format!("Layout: {e}"))?;
         let layers = count("NumLayers").map_err(|e| format!("Layout: {e}"))?;
-        let height = if cube {
+        let long_lat_prop = properties
+            .iter()
+            .any(|p| p.name == "bLongLatCubemap" && p.flags & 16 != 0);
+        let long_lat = cube && (long_lat_prop || slices.unwrap_or(6) != 6);
+        let height = if cube && !long_lat {
             if width != height || compression != "TSCF_None" || slices != Some(6) {
                 return Err(format!(
                     "Expected six uncompressed square cube faces, got {width}x{height} {compression}"
@@ -311,8 +576,11 @@ impl UTexture2D {
         } else {
             height
         };
-        let slice_valid =
-            slices.is_none_or(|n| n == if cube { 6 } else { 1 }) && layers.is_none_or(|n| n == 1);
+        let slice_valid = if long_lat {
+            slices.is_none_or(|n| n == 1) && layers.is_none_or(|n| n == 1)
+        } else {
+            slices.is_none_or(|n| n == if cube { 6 } else { 1 }) && layers.is_none_or(|n| n == 1)
+        };
         let compressed = if package.summary.ue5 == 0 {
             Self::legacy_source(bytes, package, asset)
                 .map_err(|e| format!("Legacy texture source: {e}"))?
@@ -331,6 +599,13 @@ impl UTexture2D {
             }
             Some(_) => return Err("Invalid texture SRGB flag".into()),
         };
+        let max_texture_size = tags
+            .iter()
+            .find(|p| p.name == "MaxTextureSize")
+            .and_then(|p| <[u8; 4]>::try_from(p.data).ok())
+            .map(i32::from_le_bytes)
+            .filter(|&v| v > 0)
+            .map_or(u32::MAX, |v| v as u32);
         let mip_setting = tags
             .iter()
             .find(|p| p.name == "MipGenSettings")
@@ -350,6 +625,8 @@ impl UTexture2D {
             srgb,
             generate_mips: mip_setting.as_deref() != Some("TMGS_NoMipmaps"),
             slice_valid,
+            long_lat,
+            max_texture_size,
         })
     }
 

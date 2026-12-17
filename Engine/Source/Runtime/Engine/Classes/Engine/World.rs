@@ -157,8 +157,11 @@ pub use engine_core as scalability;
 pub use show_flags::FEngineShowFlags;
 #[path = "../../Public/SceneView.rs"]
 mod scene_view;
+#[path = "../GameFramework/Volume.rs"]
+pub mod volume;
+pub use scene::{EAutoExposureMethod, EReflectionMethod, FAmbientCubemapEntry};
 pub use scene::{
-    EAutoExposureMethod, EReflectionMethod, FPostProcessSettings, FPostProcessTexture2D,
+    FPostProcessSettings, FPostProcessTexture2D, FPostProcessTextureCube, FWeightedBlendable,
 };
 pub use scene_view::{FMaterialPreview, FSceneView, FViewMatrices};
 #[path = "../GameFramework/Actor.rs"]
@@ -342,6 +345,17 @@ impl UWorld {
         for (index, instance) in scene.components.iter_mut().enumerate() {
             if let Some(root) = instance.as_mut().and_then(|mesh| mesh.root.take()) {
                 self.roots.entry(index).or_insert(root);
+            }
+        }
+        if let Some(partition) = &self.partition
+            && !partition.volumes.is_empty()
+        {
+            for (i, component) in scene.components.iter_mut().enumerate() {
+                if let Some(shape) = component
+                    && let Some(&transform) = partition.transforms.get(i)
+                {
+                    shape.apply_cull_distances(&partition.volumes, transform);
+                }
             }
         }
         for (a, component) in self.actors.iter_mut().zip(&scene.components) {

@@ -313,6 +313,57 @@ fn push_tail_uniforms(
     }
 }
 
+/// Compute view transform and inverse size shared by base-pass and post-process materials.
+fn view_projection_and_size(
+    view: &FSceneView,
+    clip_rect: [i32; 4],
+    extent: [u32; 2],
+) -> ([[f32; 4]; 4], [[f32; 4]; 4], [f32; 4]) {
+    let transform = FHitProxyMesh::projection(view, clip_rect);
+    let mut world_to_clip = transform;
+    let [wa, wb, wc, wd] = world_to_clip;
+    world_to_clip[3] = std::array::from_fn(|k| {
+        wd[k] - view.origin[0] * wa[k] - view.origin[1] * wb[k] - view.origin[2] * wc[k]
+    });
+    let [w, h] = [extent[0].max(1) as f32, extent[1].max(1) as f32];
+    (transform, world_to_clip, [w, h, w.recip(), h.recip()])
+}
+
+/// Populate tail MaterialUniforms slots for full-screen MD_PostProcess material draws.
+pub(super) fn push_post_process_tail_uniforms(
+    shader: &mut std::sync::Arc<rhi::FRHIMaterialShader>,
+    view: &FSceneView,
+    extent: [u32; 2],
+) {
+    if !(shader.object_bounds
+        || shader.world_to_clip
+        || shader.view_size
+        || shader.world_to_local
+        || shader.local_to_world)
+    {
+        return;
+    }
+    let (_, world_to_clip, view_size_inv) =
+        view_projection_and_size(view, [0, 0, extent[0] as i32, extent[1] as i32], extent);
+    let inner = std::sync::Arc::make_mut(shader);
+    if inner.object_bounds {
+        inner.uniforms.push([0.; 4]);
+    }
+    if inner.world_to_clip {
+        inner.uniforms.extend(world_to_clip);
+    }
+    if inner.view_size {
+        inner.uniforms.push(view_size_inv);
+    }
+    let identity = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+    if inner.world_to_local {
+        inner.uniforms.extend(identity);
+    }
+    if inner.local_to_world {
+        inner.uniforms.extend(identity);
+    }
+}
+
 /// Bind opaque sections only when every visible material can run in the hardware pass.
 pub(super) fn opaque(
     view: &FSceneView,
@@ -364,19 +415,12 @@ pub(super) fn opaque(
         }
     };
     let mut draw_index = 0u32;
-    let mut transform = FHitProxyMesh::projection(view, [r.min.x, r.min.y, r.max.x, r.max.y]);
+    let (mut transform, world_to_clip, view_size_inv) = view_projection_and_size(
+        view,
+        [r.min.x, r.min.y, r.max.x, r.max.y],
+        [r.width().max(1) as u32, r.height().max(1) as u32],
+    );
     let decal_view_to_clip = transform;
-    let mut world_to_clip = transform;
-    let [wa, wb, wc, wd] = world_to_clip;
-    world_to_clip[3] = std::array::from_fn(|k| {
-        wd[k] - view.origin[0] * wa[k] - view.origin[1] * wb[k] - view.origin[2] * wc[k]
-    });
-    let view_size_inv = [
-        r.width() as f32,
-        r.height() as f32,
-        (r.width() as f32).recip(),
-        (r.height() as f32).recip(),
-    ];
     let volume = FConvexVolume::from_projection(transform, view.origin);
     let mut resident = mesh_draw_commands::FMeshDrawCommandBuilder::default();
     let mut transient = mesh_draw_commands::FMeshDrawCommandBuilder::default();
@@ -389,6 +433,10 @@ pub(super) fn opaque(
         let Some(shape) = entry.mesh else {
             return Ok(None);
         };
+        if shape.is_distance_culled(view.origin) {
+            timings.culled_primitives += 1;
+            continue;
+        }
         let batches = shape
             .batches(view.surface_override.is_some())
             .enumerate()

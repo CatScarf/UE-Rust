@@ -14,6 +14,7 @@ pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
     pub post_process_volumes: Vec<crate::post_process_volume::APostProcessVolume>,
+    pub volumes: Vec<crate::volume::FLevelVolume>,
     pub sky_lights: Vec<crate::sky_light::USkyLightComponent>,
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,
     pub atmospheres: Vec<crate::sky_atmosphere::USkyAtmosphereComponent>,
@@ -94,6 +95,14 @@ impl UWorldPartition {
                     | "ExponentialHeightFog"
                     | "PlayerStart"
                     | "PostProcessVolume"
+                    | "BlockingVolume"
+                    | "CullDistanceVolume"
+                    | "LightmassImportanceVolume"
+                    | "LightmassCharacterIndirectDetailVolume"
+                    | "PainCausingVolume"
+                    | "PhysicsVolume"
+                    | "PrecomputedVisibilityVolume"
+                    | "PrecomputedVisibilityOverrideVolume"
             )
         }) {
             let path = &assets[result.source[i]].path;
@@ -127,6 +136,13 @@ impl UWorldPartition {
                 )
                 .map_err(|e| format!("Post process volume {}: {e}", a.label))?;
                 result.post_process_volumes.push(volume);
+                continue;
+            }
+            if let Some(volume) =
+                crate::volume::FLevelVolume::read(&bytes, None, a, result.transforms[i])
+                    .map_err(|e| format!("Level volume {}: {e}", a.label))?
+            {
+                result.volumes.push(volume);
                 continue;
             }
             if a.class == "PlayerStart" {
@@ -213,6 +229,7 @@ impl UWorldPartition {
         Ok(())
     }
 
+    /// Resolve and decode IES light profile textures referenced by local lights.
     pub fn resolve_local_lights(
         &mut self,
         resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
@@ -253,16 +270,18 @@ impl UWorldPartition {
         Ok(())
     }
 
-    /// Decode and cache imported LUT and bloom dirt mask textures across post-process volumes.
+    /// Decode and cache imported post-process textures, cubemaps, and blendable materials.
     pub fn resolve_post_process_volumes(
         &mut self,
         resolve: &dyn Fn(&str) -> Result<Option<std::path::PathBuf>, String>,
     ) -> Result<(), String> {
         let mut cache = BTreeMap::new();
+        let mut cubemaps = BTreeMap::new();
+        let mut materials = BTreeMap::new();
         for volume in &mut self.post_process_volumes {
             volume
                 .overrides
-                .resolve_textures(&mut cache, resolve)
+                .resolve_media(&mut cache, &mut cubemaps, &mut materials, resolve)
                 .map_err(|e| format!("Resolve volume {:x?}: {e}", volume.guid))?;
         }
         Ok(())

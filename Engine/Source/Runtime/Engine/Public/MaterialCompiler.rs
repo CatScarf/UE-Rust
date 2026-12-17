@@ -101,7 +101,7 @@ impl FMaterialProgram {
     pub fn texture_bindings(&self) -> Result<Vec<usize>, String> {
         let mut bindings = std::collections::BTreeSet::new();
         for row in &self.instructions {
-            if row[0] != 11. && row[0] != 14. {
+            if !matches!(row[0] as u8, 11 | 14 | 76..=79) {
                 continue;
             }
             let offset = row[3] as usize;
@@ -247,7 +247,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op,0..=14|21..=36|41|43|45|47..=75) || f32::from(op) != row[0] {
+            if !matches!(op, 0..=14 | 21..=36 | 41 | 43 | 45 | 47..=79) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -320,7 +320,7 @@ impl FMaterialShader {
             let row = i + 1;
             let params = match op {
                 3 => format!("float4(0,0,{},{})", inputs[1], inputs[2]),
-                11 | 14 => format!("float4(0,0,{},Scene[base+{row}].w)", inputs[1]),
+                11 | 14 | 76..=79 => format!("float4(0,0,{},Scene[base+{row}].w)", inputs[1]),
                 _ => format!("Scene[base+{row}]"),
             };
             code.push_str(&format!("    float3x3 r{i}=MaterialExpression({op},{params},textures,position,normal,dx,dy,coords{args});\n"));
@@ -1013,7 +1013,7 @@ impl<'a> FMaterialCompiler<'a> {
         match op as u8 {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
             4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
-            66..=70 | 75 => 1,
+            66..=70 | 75..=79 => 1,
             71 => 2,
             10 | 26 | 27 | 34 | 55 => 3,
             _ => 0,
@@ -1114,7 +1114,7 @@ impl<'a> FMaterialCompiler<'a> {
             for operand in &mut row[1..1 + arity] {
                 *operand = registers[*operand as usize] as f32;
             }
-            if row[0] == 11. || row[0] == 14. {
+            if matches!(row[0] as u8, 11 | 14 | 76..=79) {
                 let path = paths
                     .get(&(row[3] as usize))
                     .ok_or("Missing material texture binding")?;
@@ -1957,11 +1957,15 @@ impl<'a> FMaterialCompiler<'a> {
         } else {
             self.push(64, [0.; 3])?
         };
-        self.last_width = if output == 4 || id != 0 { 1 } else { 4 };
+        self.last_width = if output == 4 || !matches!(id, 0 | 4) {
+            1
+        } else {
+            4
+        };
         self.push(68, [coords as f32, f32::from(id), output as f32])
     }
 
-    /// Resolve ESceneTextureId to canonical shader lookup slots 0..=3.
+    /// Resolve ESceneTextureId to canonical shader lookup slots 0..=4.
     fn scene_texture_id(package: &FPackage, tags: &[Tag<'_>]) -> Result<u8, String> {
         let Some(tag) = tags.iter().find(|t| t.name == "SceneTextureId") else {
             return Ok(0);
@@ -1971,6 +1975,7 @@ impl<'a> FMaterialCompiler<'a> {
                 0 => Ok(0),
                 1 => Ok(1),
                 13 => Ok(2),
+                14 => Ok(4),
                 25 => Ok(3),
                 _ => Err(format!("Unsupported SceneTextureId ordinal {byte}")),
             };
@@ -1983,6 +1988,7 @@ impl<'a> FMaterialCompiler<'a> {
             Some("PPI_SceneColor") => Ok(0),
             Some("PPI_SceneDepth") => Ok(1),
             Some("PPI_CustomDepth") => Ok(2),
+            Some("PPI_PostProcessInput0") => Ok(4),
             Some("PPI_CustomStencil") => Ok(3),
             _ => Err(format!("Unsupported SceneTextureId {name}")),
         }
@@ -2030,6 +2036,78 @@ impl<'a> FMaterialCompiler<'a> {
         }
         self.push(69, [reg as f32, f32::from(src), f32::from(dst)])
     }
+
+    /// Resolve texture binding and UV register for 2D sampling and antialiased mask nodes.
+    fn emit_texture_uv_binding(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        parameterized: bool,
+        sub_uv_sprite: bool,
+        depth: usize,
+    ) -> Result<(Register, bool, String), String> {
+        let p = scope.package;
+        let has_object = tags
+            .iter()
+            .find(|tag| tag.name == "TextureObject")
+            .map(|tag| Pin::from_package(p, tag.data, None))
+            .transpose()
+            .map_err(|e| format!("Read sampler object: {e}"))?
+            .is_some_and(|v| v.expression != 0);
+        let binding = if has_object {
+            let object =
+                Self::pin(p, tags, "TextureObject").map_err(|e| format!("Sampler object: {e}"))?;
+            self.texture_object(scope, &object, depth)
+                .map_err(|e| format!("Bind sampler object: {e}"))?
+                .ok_or("Expected texture object")?
+        } else {
+            self.texture_binding(p, tags, parameterized)
+                .map_err(|e| format!("Sampler texture: {e}"))?
+        };
+        let linked = tags
+            .iter()
+            .find(|t| t.name == "Coordinates")
+            .map(|t| Pin::from_package(p, t.data, None))
+            .transpose()
+            .map_err(|e| format!("Decode texture UV: {e}"))?
+            .filter(|pin| pin.expression != 0);
+        let uv = if self.sprite_pixel && sub_uv_sprite {
+            self.push(39, [0.; 3])
+                .map_err(|e| format!("SubUV coordinates: {e}"))?
+        } else if let Some(link) = linked {
+            self.emit(scope, link, depth)
+                .map_err(|e| format!("Compile texture UV: {e}"))?
+        } else {
+            self.texture_coordinates(tags)
+                .map_err(|e| format!("Bind default mesh UV: {e}"))?
+        };
+        Ok((uv, binding.normal, binding.path))
+    }
+
+    /// Parse ETextureColorChannel for AntialiasedTextureMask, defaulting to TCC_Alpha (3).
+    fn antialiased_mask_channel(scope: &Scope<'_>, tags: &[Tag<'_>]) -> Result<u8, String> {
+        let Some(tag) = tags.iter().find(|t| t.name == "Channel") else {
+            return Ok(3);
+        };
+        if let [byte] = tag.data {
+            return (*byte <= 3)
+                .then_some(*byte)
+                .ok_or_else(|| format!("Unsupported texture color channel ordinal {byte}"));
+        }
+        let name = scope
+            .package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map_err(|e| format!("Read AntialiasedTextureMask.Channel: {e}"))?;
+        match name.rsplit("::").next() {
+            Some("TCC_Red") => Ok(0),
+            Some("TCC_Green") => Ok(1),
+            Some("TCC_Blue") => Ok(2),
+            Some("TCC_Alpha") => Ok(3),
+            _ => Err(format!("Unsupported texture color channel {name}")),
+        }
+    }
+
     /// Evaluate a single node in a local DAG without inspecting the scope register memo.
     fn emit_uncached(
         &mut self,
@@ -3115,42 +3193,29 @@ impl<'a> FMaterialCompiler<'a> {
                         return Err("Mixed SubUV blend modes in one sprite output".into());
                     }
                 }
-                let binding = if connected("TextureObject")
-                    .map_err(|e| format!("Read sampler object: {e}"))?
-                {
-                    let object = Self::pin(p, &tags, "TextureObject")
-                        .map_err(|e| format!("Sampler object: {e}"))?;
-                    self.texture_object(scope, &object, depth)
-                        .map_err(|e| format!("Bind sampler object: {e}"))?
-                        .ok_or("Expected texture object")?
-                } else {
-                    self.texture_binding(p, &tags, kind == "TextureSampleParameter2D")
-                        .map_err(|e| format!("Sampler texture: {e}"))?
-                };
-                let linked = tags
-                    .iter()
-                    .find(|t| t.name == "Coordinates")
-                    .map(|t| Pin::from_package(p, t.data, None))
-                    .transpose()
-                    .map_err(|e| format!("Decode texture UV: {e}"))?
-                    .filter(|p| p.expression != 0);
-                let uv = if self.sprite_pixel && kind == "ParticleSubUV" {
-                    self.push(39, [0.; 3])
-                        .map_err(|e| format!("SubUV coordinates: {e}"))?
-                } else if let Some(link) = linked {
-                    self.emit(scope, link, depth)
-                        .map_err(|e| format!("Compile texture UV: {e}"))?
-                } else {
-                    self.texture_coordinates(&tags)
-                        .map_err(|e| format!("Bind default mesh UV: {e}"))?
-                };
+                let (uv, normal, path) = self.emit_texture_uv_binding(
+                    scope,
+                    &tags,
+                    kind == "TextureSampleParameter2D",
+                    kind == "ParticleSubUV",
+                    depth,
+                )?;
                 let next = self.textures.len();
-                let id = *self.textures.entry(binding.path).or_insert(next);
-                let normal = binding.normal;
+                let id = *self.textures.entry(path).or_insert(next);
                 self.push(
                     if normal { 14 } else { 11 },
                     [uv as f32, output as f32, id as f32],
                 )
+            }
+            "AntialiasedTextureMask" => {
+                let (uv, _, path) =
+                    self.emit_texture_uv_binding(scope, &tags, true, false, depth)?;
+                let threshold = scalar("Threshold", 0.5)?;
+                let channel = Self::antialiased_mask_channel(scope, &tags)?;
+                let next = self.textures.len();
+                let id = *self.textures.entry(path).or_insert(next);
+                self.last_width = 1;
+                self.push(76 + channel, [uv as f32, threshold, id as f32])
             }
             _ => Err(format!("Unsupported material expression {kind}")),
         }

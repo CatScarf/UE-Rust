@@ -383,6 +383,10 @@ impl FPositionVertexBuffer {
 
 pub struct FStaticMeshInstance {
     pub(crate) card_build: Vec<crate::mesh_card_build::FMeshCardBuild>,
+    pub max_draw_distance: f32,
+    pub ld_max_draw_distance: f32,
+    pub allow_cull_distance_volume: bool,
+    pub static_mobility: bool,
     pub(crate) custom_depth_stencil: Option<u8>,
     pub(crate) receives_decals: bool,
     pub landscape: Option<Box<landscape::ALandscapeProxy>>,
@@ -429,6 +433,64 @@ pub struct FStaticMeshInstance {
 }
 
 impl FStaticMeshInstance {
+    /// Apply intersecting CullDistanceVolumes to resolve runtime max draw distances.
+    pub fn apply_cull_distances(
+        &mut self,
+        volumes: &[crate::volume::FLevelVolume],
+        actor_transform: FTransform,
+    ) {
+        if volumes.is_empty() {
+            return;
+        }
+        if self.allow_cull_distance_volume && self.static_mobility {
+            let origin = actor_transform.translation.map(|v| v as f32);
+            let half = self.size.map(|v| v * 0.5);
+            let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+            let mut distance = self.ld_max_draw_distance;
+            let mut matched = self.ld_max_draw_distance > 0.;
+            for volume in volumes {
+                if let Some(next) = volume.cull_distance_for(origin, radius, distance) {
+                    distance = next;
+                    matched = true;
+                }
+            }
+            if matched {
+                self.max_draw_distance = if distance > 0. { distance } else { f32::MAX };
+            }
+        }
+        for build in &mut self.card_build {
+            if !build.proxy.allow_cull_distance_volume || !build.proxy.static_mobility {
+                continue;
+            }
+            let bounds = build.bounds();
+            let center = bounds.origin.map(|v| v as f32);
+            let mut distance = self.ld_max_draw_distance;
+            let mut matched = false;
+            for volume in volumes {
+                if let Some(next) =
+                    volume.cull_distance_for(center, bounds.sphere_radius as f32, distance)
+                {
+                    distance = next;
+                    matched = true;
+                }
+            }
+            if matched {
+                build.proxy.max_draw_distance = if distance > 0. { distance } else { f32::MAX };
+            }
+        }
+    }
+
+    /// Report whether this instance lies farther from the view than its active max draw distance.
+    pub fn is_distance_culled(&self, view_origin: [f32; 3]) -> bool {
+        if self.max_draw_distance <= 0. || self.max_draw_distance >= f32::MAX * 0.5 {
+            return false;
+        }
+        let dx = self.center[0] - view_origin[0];
+        let dy = self.center[1] - view_origin[1];
+        let dz = self.center[2] - view_origin[2];
+        dx * dx + dy * dy + dz * dz > self.max_draw_distance * self.max_draw_distance
+    }
+
     /// Resolve a vertex factory texture coordinate stream by its material channel.
     pub fn texture_channel(&self, channel: u8) -> &[[[f32; 2]; 3]] {
         if channel == 0 {
@@ -773,6 +835,10 @@ impl FStaticMeshInstance {
             center,
             size,
             card_build: Vec::new(),
+            max_draw_distance: f32::MAX,
+            ld_max_draw_distance: 0.,
+            allow_cull_distance_volume: true,
+            static_mobility: true,
             custom_depth_stencil: None,
             receives_decals: true,
             packed: Default::default(),
@@ -855,6 +921,10 @@ impl FStaticMeshInstance {
             center,
             size,
             card_build: Vec::new(),
+            max_draw_distance: f32::MAX,
+            ld_max_draw_distance: 0.,
+            allow_cull_distance_volume: true,
+            static_mobility: true,
             custom_depth_stencil: None,
             receives_decals: true,
             packed: Default::default(),
@@ -1522,6 +1592,20 @@ impl FStaticMeshScene {
                                 })?;
                         }
                     } else {
+                        let prim = root.as_ref().map(|c| c.primitive).unwrap_or_else(
+                            crate::primitive_component::UPrimitiveComponent::mesh_defaults,
+                        );
+                        instance.allow_cull_distance_volume = prim.allow_cull_distance_volume;
+                        instance.static_mobility =
+                            prim.mobility == crate::scene_component::EComponentMobility::Static;
+                        instance.ld_max_draw_distance = prim.ld_max_draw_distance;
+                        instance.max_draw_distance = if prim.cached_max_draw_distance > 0. {
+                            prim.cached_max_draw_distance
+                        } else if prim.ld_max_draw_distance > 0. {
+                            prim.ld_max_draw_distance
+                        } else {
+                            f32::MAX
+                        };
                         instance.custom_depth_stencil = root
                             .as_ref()
                             .and_then(|c| c.primitive.custom_depth_stencil());

@@ -173,10 +173,23 @@ impl FDynamicRHI for FD3D12DynamicRHI {
             self.prepare_ies_atlas(atlas)
                 .map_err(|e| format!("Prepare IES atlas: {e}"))?;
         }
-        self.prepare_post_process_texture(true, frame.color_grading_lut)
-            .map_err(|e| format!("Prepare color grading LUT: {e}"))?;
-        self.prepare_post_process_texture(false, frame.bloom_dirt_mask)
-            .map_err(|e| format!("Prepare bloom dirt mask: {e}"))?;
+        self.prepare_post_process_texture(
+            super::texture::EPostProcessTextureSlot::GradingLut,
+            frame.color_grading_lut,
+        )
+        .map_err(|e| format!("Prepare color grading LUT: {e}"))?;
+        self.prepare_post_process_texture(
+            super::texture::EPostProcessTextureSlot::BloomDirtMask,
+            frame.bloom_dirt_mask,
+        )
+        .map_err(|e| format!("Prepare bloom dirt mask: {e}"))?;
+        self.prepare_post_process_texture(
+            super::texture::EPostProcessTextureSlot::LensFlareBokeh,
+            frame.lens_flare_bokeh,
+        )
+        .map_err(|e| format!("Prepare lens flare bokeh: {e}"))?;
+        self.prepare_ambient_cubemaps(frame.ambient_cubemaps)
+            .map_err(|e| format!("Prepare ambient cubemaps: {e}"))?;
         if let Some([_, _, _, _, x, y]) = frame.primary_view
             && x > 0
             && y > 0
@@ -201,8 +214,16 @@ impl FDynamicRHI for FD3D12DynamicRHI {
                 frame
                     .eye_adaptation
                     .map_or(1, |p| p.editor_primitive_samples),
-                scene_color,
+                scene_color.clone(),
             );
+            let result = result.and_then(|()| {
+                pass.prepare_post_process(
+                    self,
+                    frame.ambient_cubemaps,
+                    frame.post_process_materials,
+                    scene_color.as_ref(),
+                )
+            });
             self.base_pass = Some(pass);
             result.map_err(|e| format!("Prepare native GBuffer: {e}"))?;
         } else if frame.base_pass.is_some()
@@ -1473,6 +1494,18 @@ impl FD3D12DynamicRHI {
                             }
                             Pass::Fog => {
                                 stamp();
+                                if let (Some(f), Some(tex)) = (frame, deferred) {
+                                    self.eye
+                                        .composite_ambient_cubemaps(
+                                            list,
+                                            tex,
+                                            f.ambient_cubemaps,
+                                            scene.device.GetGPUVirtualAddress(),
+                                            &dimensions,
+                                            &mut dump,
+                                        )
+                                        .map_err(|e| format!("Composite ambient cubemaps: {e}"))?;
+                                }
                                 let (_, _, _, exposure_input) =
                                     lighting.ok_or("Fog requires deferred lighting")?;
                                 self.fog
@@ -1505,15 +1538,16 @@ impl FD3D12DynamicRHI {
                                 self.eye.bind_parameters(list);
                             }
                             Pass::PostProcessing => {
+                                let frame = eye_adaptation::FPostProcessFrame {
+                                    textures: deferred.ok_or("Missing post-process targets")?,
+                                    base_pass: self.base_pass.as_ref(),
+                                    scene_address: scene.device.GetGPUVirtualAddress(),
+                                    dimensions: &dimensions,
+                                    frame_index: self.view_frame_index,
+                                    output: buffer,
+                                };
                                 self.eye
-                                    .finish(
-                                        list,
-                                        &mut self.exposure_allocator,
-                                        deferred.ok_or("Missing post-process targets")?,
-                                        self.view_frame_index,
-                                        buffer,
-                                        &mut dump,
-                                    )
+                                    .finish(list, &mut self.exposure_allocator, &frame, &mut dump)
                                     .map_err(|e| format!("Resolve exposure: {e}"))?;
                             }
                             Pass::DumpGpu => {

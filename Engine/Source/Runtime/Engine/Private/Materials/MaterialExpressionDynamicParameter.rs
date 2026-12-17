@@ -24,7 +24,7 @@ impl FParticleMaterialProgram {
             return Err("Multiple cube samplers".into());
         }
         for row in code {
-            if !matches!(row[0] as u8, 11 | 14) {
+            if !matches!(row[0] as u8, 11 | 14 | 76..=79) {
                 continue;
             }
             let index = row[3] as usize;

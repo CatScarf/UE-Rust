@@ -426,6 +426,9 @@ impl FSceneRenderer {
                 let (i, actor) = (entry.owner, entry.actor);
                 if world.geometry.is_some() {
                     let shape = entry.mesh.ok_or_else(|| format!("No mesh for actor {i}"))?;
+                    if shape.is_distance_culled(view.origin) {
+                        continue;
+                    }
                     draws.extend(
                         shape
                             .batches(view.surface_override.is_some())
@@ -1298,6 +1301,9 @@ impl FSceneRenderer {
                     ies_atlas: None,
                     color_grading_lut: None,
                     bloom_dirt_mask: None,
+                    lens_flare_bokeh: None,
+                    ambient_cubemaps: &[],
+                    post_process_materials: &[],
                     blue_noise: None,
                     screen_probes: false,
                     probe_history: None,
@@ -1529,6 +1535,7 @@ impl FSceneRenderer {
             probes || reflections.is_some_and(|pass| pass.world_trace_distance > 0.);
         let view_frame_index = self.states[0].next_frame_index(view);
         let prev_transforms_reset = self.states[0].prev_transforms_reset(view, real_time);
+        let prev_view_info = self.states[0].prev_frame_view_info;
         let history = &mut self.states[0].probes;
         let clipmap_extent = self.quality.clipmap_world_extent();
         let radiance_cache_history = history.radiance_cache_history(view, clipmap_extent);
@@ -1544,6 +1551,76 @@ impl FSceneRenderer {
         let mut eye_adaptation = eye_adaptation::parameters(view, deferred, self.quality);
         if let Some(settings) = &mut eye_adaptation {
             settings.force_target |= prev_transforms_reset;
+            let mb = &view.post_process;
+            if view.realtime_update && mb.motion_blur_amount > 0.001 && mb.motion_blur_max > 0.001 {
+                let prev = prev_view_info;
+                let valid_history = !prev_transforms_reset && prev.is_some();
+                let (clip_to_prev_clip, time_scale) =
+                    if let Some(prev) = prev.filter(|_| valid_history) {
+                        let delta = (real_time - prev.last_render_time).clamp(1e-4, 1.0);
+                        let target_dt = if mb.motion_blur_target_fps > 0 {
+                            1.0 / mb.motion_blur_target_fps as f32
+                        } else {
+                            delta
+                        };
+                        (
+                            view.history_projection()
+                                .clip_to_prev_clip(&prev.matrices, view.origin_offset_this_frame),
+                            target_dt / delta,
+                        )
+                    } else {
+                        (
+                            [
+                                [1., 0., 0., 0.],
+                                [0., 1., 0., 0.],
+                                [0., 0., 1., 0.],
+                                [0., 0., 0., 1.],
+                            ],
+                            1.,
+                        )
+                    };
+                settings.motion_blur = Some(rhi::FRHIMotionBlurParameters {
+                    amount: mb.motion_blur_amount,
+                    max: mb.motion_blur_max,
+                    target_fps: mb.motion_blur_target_fps,
+                    per_object_size: mb.motion_blur_per_object_size,
+                    time_scale,
+                    clip_to_prev_clip,
+                    valid_history,
+                });
+            }
+        }
+        let lit_deferred = deferred && view.mode == ue_engine::EViewModeIndex::Lit;
+        let ambient_cubemaps: Vec<_> = if lit_deferred {
+            view.post_process
+                .contributing_cubemaps
+                .iter()
+                .map(|entry| rhi::FRHIPostProcessCube {
+                    digest: entry.texture.digest,
+                    size: entry.texture.size,
+                    mips: &entry.texture.mips,
+                    color: entry.color,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut post_process_materials = Vec::new();
+        if lit_deferred {
+            let primary_extent = display_view.primary_extent();
+            for blendable in &view.post_process.weighted_blendables {
+                if let Some(mut shader) = self
+                    .mesh_pass
+                    .post_process_material(&blendable.program)
+                    .map_err(|e| format!("Compile blendable material: {e}"))?
+                {
+                    base_pass::push_post_process_tail_uniforms(&mut shader, view, primary_extent);
+                    post_process_materials.push(rhi::FRHIPostProcessMaterialDraw {
+                        weight: blendable.weight,
+                        shader,
+                    });
+                }
+            }
         }
         let fog = eye_adaptation.and(base_pass.as_ref()).and_then(|pass| {
             let [w, h] = display_view.primary_extent();
@@ -1608,6 +1685,20 @@ impl FSceneRenderer {
                         srgb: t.srgb,
                         rgba: &t.rgba,
                     }),
+                lens_flare_bokeh: eye_adaptation
+                    .and_then(|p| {
+                        p.lens_flares
+                            .and_then(|lf| lf.bokeh_shape)
+                            .and(view.post_process.lens_flare_bokeh_shape.as_ref())
+                    })
+                    .map(|t| rhi::FRHIPostProcessTexture {
+                        digest: t.digest,
+                        extent: t.extent,
+                        srgb: t.srgb,
+                        rgba: &t.rgba,
+                    }),
+                ambient_cubemaps: &ambient_cubemaps,
+                post_process_materials: &post_process_materials,
                 screen_probes: probes,
                 probe_history,
                 view_frame_index,

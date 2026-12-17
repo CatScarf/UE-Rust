@@ -1162,6 +1162,45 @@ pub struct FRHIPostProcessTexture<'a> {
     pub rgba: &'a [u8],
 }
 
+/// Borrowed R16G16B16A16F cubemap mip chain staged on the device for ambient IBL.
+#[derive(Clone, Copy, Debug)]
+pub struct FRHIPostProcessCube<'a> {
+    pub digest: u64,
+    pub size: u32,
+    pub mips: &'a [Vec<u8>],
+    pub color: [f32; 3],
+}
+
+/// Thresholded lens flare bokeh splat and burst layer parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHILensFlareParameters {
+    pub intensity: f32,
+    pub tint: [f32; 3],
+    pub tints: [[f32; 4]; 8],
+    pub bokeh_size: f32,
+    pub threshold: f32,
+    pub bokeh_shape: Option<u64>,
+}
+
+/// Camera-motion directional blur controls normalized against the target frame rate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FRHIMotionBlurParameters {
+    pub amount: f32,
+    pub max: f32,
+    pub target_fps: i32,
+    pub per_object_size: f32,
+    pub time_scale: f32,
+    pub clip_to_prev_clip: [[f32; 4]; 4],
+    pub valid_history: bool,
+}
+
+/// Weighted BeforeTonemapping post-process material shader draw.
+#[derive(Clone)]
+pub struct FRHIPostProcessMaterialDraw {
+    pub weight: f32,
+    pub shader: std::sync::Arc<FRHIMaterialShader>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIEyeAdaptationParameters {
     pub upscale_method: EUpscaleMethod,
@@ -1187,6 +1226,8 @@ pub struct FRHIEyeAdaptationParameters {
     pub start_distance: f32,
     pub slopes: [f32; 2],
     pub force_target: bool,
+    pub lens_flares: Option<FRHILensFlareParameters>,
+    pub motion_blur: Option<FRHIMotionBlurParameters>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FRHIExposureCompensationCurve {
@@ -1805,6 +1846,9 @@ pub struct FRHIFrame<'a> {
     pub ies_atlas: Option<&'a FIESProfileAtlas>,
     pub color_grading_lut: Option<FRHIPostProcessTexture<'a>>,
     pub bloom_dirt_mask: Option<FRHIPostProcessTexture<'a>>,
+    pub lens_flare_bokeh: Option<FRHIPostProcessTexture<'a>>,
+    pub ambient_cubemaps: &'a [FRHIPostProcessCube<'a>],
+    pub post_process_materials: &'a [FRHIPostProcessMaterialDraw],
     pub probe_history: Option<FRHIProbeHistory>,
     pub prev_transforms_reset: bool,
     pub radiance_probe_budget: u32,

@@ -109,6 +109,17 @@ pub fn parameters(
     } else {
         [0.; 3]
     };
+    let lens_flares = (settings.lens_flare_intensity > 0.
+        && settings.bloom_intensity > 0.
+        && settings.lens_flare_bokeh_size > 0.)
+        .then_some(rhi::FRHILensFlareParameters {
+            intensity: settings.lens_flare_intensity * settings.bloom_intensity,
+            tint: settings.lens_flare_tint,
+            tints: settings.lens_flare_tints,
+            bokeh_size: settings.lens_flare_bokeh_size,
+            threshold: settings.lens_flare_threshold,
+            bokeh_shape: settings.lens_flare_bokeh_shape.as_ref().map(|t| t.digest),
+        });
     Some(FRHIEyeAdaptationParameters {
         editor_primitive_samples: quality.editor_primitive_samples,
         fxaa: crate::post_process_aa::get_fxaa_quality(&quality, view.realtime_update),
@@ -162,5 +173,7 @@ pub fn parameters(
         start_distance,
         slopes: speed.map(|s| exponential_slope(s, start_distance)),
         force_target,
+        lens_flares,
+        motion_blur: None,
     })
 }

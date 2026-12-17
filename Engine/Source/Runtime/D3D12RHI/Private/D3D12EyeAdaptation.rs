@@ -10,11 +10,14 @@ use rhi::FRHIEyeAdaptationParameters;
 
 #[derive(Clone, Copy)]
 enum EExposurePass {
+    MotionBlur,
+    PostProcessMaterials,
     Downsample,
     Clear,
     Scatter,
     Convert,
     Adapt,
+    LensFlares,
     Bloom,
     CombineLuts,
     Tonemap,
@@ -25,9 +28,21 @@ enum EExposurePass {
     Publish,
 }
 
+/// Captures per-frame exposure and post-processing pass configuration.
+struct FExposurePlan {
+    capacity: [usize; 2],
+    display_extent: [u32; 2],
+    filtered: bool,
+    family_extent: [u32; 2],
+    upscale: bool,
+    motion_blur: bool,
+    post_materials: bool,
+    lens_flares: bool,
+}
+
 struct FExposureCommand {
     stage: EExposurePass,
-    resources: [FRDGResourceHandle; 6],
+    resources: [FRDGResourceHandle; 7],
     lut: FRDGResourceHandle,
     tonemap: FRDGResourceHandle,
     fxaa: FRDGResourceHandle,
@@ -38,14 +53,12 @@ struct FExposureCommand {
 
 impl FExposureCommand {
     /// Describe the direct-queue exposure chain and its persistent history imports.
-    fn setup(
-        graph: &mut FRDGBuilder<'_, Self>,
-        [full, half]: [usize; 2],
-        [width, height]: [u32; 2],
-        filtered: bool,
-        family_extent: [u32; 2],
-        upscale: bool,
-    ) -> Result<(), String> {
+    fn setup(graph: &mut FRDGBuilder<'_, Self>, plan: &FExposurePlan) -> Result<(), String> {
+        let [full, half] = plan.capacity;
+        let [width, height] = plan.display_extent;
+        let filtered = plan.filtered;
+        let family_extent = plan.family_extent;
+        let upscale = plan.upscale;
         let raw = |bytes: usize| -> Result<FRDGBufferDesc, String> {
             let elements =
                 u32::try_from(bytes / 4).map_err(|e| format!("Raw buffer size {bytes}: {e}"))?;
@@ -74,7 +87,18 @@ impl FExposureCommand {
             raw(FExposureBuffers::ALLOCATION_BYTES)?,
             A::UNKNOWN,
         )?;
-        let resources = [scene, previous, half_res, histogram, converted, next].map(|v| v.handle());
+        let motion_blur =
+            graph.register_external_buffer("MotionBlurScratch", raw(full)?, A::UAV_COMPUTE)?;
+        let resources = [
+            scene,
+            previous,
+            half_res,
+            histogram,
+            converted,
+            next,
+            motion_blur,
+        ]
+        .map(|v| v.handle());
         let grading = graph.register_external_buffer(
             "ColorCorrectionParameters",
             raw(std::mem::size_of::<rhi::FRHIColorCorrectionParameters>())?,
@@ -120,6 +144,19 @@ impl FExposureCommand {
             composite: composite.handle(),
             family: family.handle(),
         };
+        if plan.motion_blur {
+            graph.add_pass("MotionBlur", F::COMPUTE, |p| {
+                p.buffer_srv(scene)?;
+                p.buffer_uav(motion_blur, false)?;
+                Ok(command(EExposurePass::MotionBlur))
+            })?;
+        }
+        if plan.post_materials {
+            graph.add_pass("PostProcessMaterials", F::COMPUTE, |p| {
+                p.buffer_uav(scene, true)?;
+                Ok(command(EExposurePass::PostProcessMaterials))
+            })?;
+        }
         graph.add_pass("Downsample/Bilinear", F::COMPUTE, |p| {
             p.buffer_srv(scene)?;
             p.buffer_srv(previous)?;
@@ -148,6 +185,14 @@ impl FExposureCommand {
             p.buffer_uav(next, false)?;
             Ok(command(EExposurePass::Adapt))
         })?;
+        let lens_flares = if plan.lens_flares {
+            Some(graph.add_pass("LensFlares", F::COMPUTE, |p| {
+                p.buffer_srv(half_res)?;
+                Ok(command(EExposurePass::LensFlares))
+            })?)
+        } else {
+            None
+        };
         let bloom = graph.add_pass("Bloom", F::COMPUTE, |p| {
             p.buffer_srv(half_res)?;
             p.buffer_srv(next)?;
@@ -165,6 +210,11 @@ impl FExposureCommand {
             p.buffer_srv(next)?;
             Ok(command(EExposurePass::Tonemap))
         })?;
+        if let Some(lf) = lens_flares {
+            graph
+                .add_pass_dependency(lf, tonemap)
+                .map_err(|e| format!("Bind lens flare output: {e}"))?;
+        }
         graph
             .add_pass_dependency(bloom, tonemap)
             .map_err(|e| format!("Bind bloom output: {e}"))?;
@@ -223,6 +273,7 @@ impl FExposureCommand {
             &buffers.histogram,
             &buffers.converted,
             &buffers.history[1],
+            &buffers.motion_blur,
         ];
         for barrier in context.transitions {
             let texture = if barrier.resource == self.lut {
@@ -275,6 +326,7 @@ struct FEyeAdaptationParameters {
 struct FExposureBuffers {
     scene: ID3D12Resource,
     half_res: ID3D12Resource,
+    motion_blur: ID3D12Resource,
     histogram: ID3D12Resource,
     converted: ID3D12Resource,
     history: [ID3D12Resource; 2],
@@ -302,11 +354,11 @@ impl FExposureBuffers {
     const HISTORY_BYTES: usize = 40 + 32 * 16;
     const SKY_STATE_BYTES: usize = 8;
     const ALLOCATION_BYTES: usize = Self::HISTORY_BYTES + Self::SKY_STATE_BYTES;
-    /// Size both scene surfaces separately from the persistent histogram and exposure pair.
+    /// Size scene, scratch motion-blur, and half-resolution surfaces separately from exposure history.
     fn allocate_scene(
         rhi: &FD3D12DynamicRHI,
         capacity: [usize; 2],
-    ) -> Result<(ID3D12Resource, ID3D12Resource), String> {
+    ) -> Result<(ID3D12Resource, ID3D12Resource, ID3D12Resource), String> {
         let allocate = |bytes| {
             rhi.allocate_buffer(
                 bytes,
@@ -317,6 +369,7 @@ impl FExposureBuffers {
         Ok((
             allocate(capacity[0]).map_err(|e| format!("Metering source: {e}"))?,
             allocate(capacity[1]).map_err(|e| format!("Half scene allocation: {e}"))?,
+            allocate(capacity[0]).map_err(|e| format!("Motion blur allocation: {e}"))?,
         ))
     }
 
@@ -329,11 +382,12 @@ impl FExposureBuffers {
                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             )
         };
-        let (scene, half_res) = Self::allocate_scene(rhi, capacity)
+        let (scene, half_res, motion_blur) = Self::allocate_scene(rhi, capacity)
             .map_err(|e| format!("Allocate metering targets: {e}"))?;
         Ok(Self {
             scene,
             half_res,
+            motion_blur,
             histogram: allocate(64 * 8).map_err(|e| format!("Histogram scatter storage: {e}"))?,
             converted: allocate(16 * 2 * 16)
                 .map_err(|e| format!("Histogram reduction storage: {e}"))?,
@@ -536,13 +590,543 @@ impl FFXAAPass {
     }
 }
 
+/// Manage 1/8-res bokeh splatting and additive multi-layer burst composition for lens flares.
+struct FLensFlarePass {
+    root: ID3D12RootSignature,
+    downsample: ID3D12PipelineState,
+    blur: ID3D12PipelineState,
+    composite: ID3D12PipelineState,
+    extent: [u32; 2],
+    rtv_stride: usize,
+    downsampled: Option<ID3D12Resource>,
+    blur_rt: Option<ID3D12Resource>,
+    flare_rt: Option<ID3D12Resource>,
+    rtv: Option<ID3D12DescriptorHeap>,
+    blur_srv: Option<ID3D12DescriptorHeap>,
+    comp_srv: Option<ID3D12DescriptorHeap>,
+    bokeh_key: Option<(u64, bool)>,
+}
+
+impl FLensFlarePass {
+    /// Build lens flare root signature and compute/additive graphics PSOs.
+    fn new(
+        device: &ID3D12Device,
+        deferred_root: &ID3D12RootSignature,
+        shaders: &FShaderMap,
+    ) -> Result<Self, String> {
+        #[allow(unsafe_code)]
+        // SAFETY: LENS_FLARE_ROOT serialized bytes share the identical signature across all four stages.
+        let root: ID3D12RootSignature =
+            unsafe { device.CreateRootSignature(0, &shaders.lens_flare_blur_vertex) }
+                .map_err(|e| format!("Create lens flare signature: {e}"))?;
+        let additive = |desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC| {
+            desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: TRUE,
+                SrcBlend: D3D12_BLEND_ONE,
+                DestBlend: D3D12_BLEND_ONE,
+                BlendOp: D3D12_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D12_BLEND_ONE,
+                DestBlendAlpha: D3D12_BLEND_ONE,
+                BlendOpAlpha: D3D12_BLEND_OP_ADD,
+                LogicOp: D3D12_LOGIC_OP_NOOP,
+                RenderTargetWriteMask: 15,
+                ..Default::default()
+            };
+        };
+        let blur = FD3D12DynamicRHI::graphics_pipeline(
+            device,
+            &root,
+            &shaders.lens_flare_blur_vertex,
+            &shaders.lens_flare_blur_pixel,
+            additive,
+        )
+        .map_err(|e| format!("Create lens flare blur PSO: {e}"))?;
+        let composite = FD3D12DynamicRHI::graphics_pipeline(
+            device,
+            &root,
+            &shaders.lens_flare_composite_vertex,
+            &shaders.lens_flare_composite_pixel,
+            additive,
+        )
+        .map_err(|e| format!("Create lens flare composite PSO: {e}"))?;
+        let downsample = uav::compute_pso(device, deferred_root, &shaders.lens_flare_downsample)
+            .map_err(|e| format!("Create lens flare downsample PSO: {e}"))?;
+        #[allow(unsafe_code)]
+        // SAFETY: Querying RTV handle increment on the live owning device.
+        let rtv_stride = unsafe {
+            device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize
+        };
+        Ok(Self {
+            root,
+            downsample,
+            blur,
+            composite,
+            extent: [0; 2],
+            rtv_stride,
+            downsampled: None,
+            blur_rt: None,
+            flare_rt: None,
+            rtv: None,
+            blur_srv: None,
+            comp_srv: None,
+            bokeh_key: None,
+        })
+    }
+
+    /// Allocate one RGBA16F render target initialized to black clear value and compute SRV state.
+    fn alloc_rt(device: &ID3D12Device, [w, h]: [u32; 2]) -> Result<ID3D12Resource, String> {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(w),
+            Height: h,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let clear = D3D12_CLEAR_VALUE {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            Anonymous: D3D12_CLEAR_VALUE_0 { Color: [0.; 4] },
+        };
+        let mut resource = None;
+        #[allow(unsafe_code)]
+        // SAFETY: Resource and clear value descriptors remain live across synchronous creation.
+        unsafe {
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                Some(&clear),
+                &mut resource,
+            )
+        }
+        .map_err(|e| format!("Allocate lens flare target: {e}"))?;
+        resource.ok_or_else(|| "Null lens flare target".into())
+    }
+
+    /// Ensure 1/8-res buffer, Blur/Flare render targets, and descriptor heaps match current extent.
+    fn allocate_targets(&mut self, device: &ID3D12Device, extent: [u32; 2]) -> Result<(), String> {
+        if self.extent == extent && self.flare_rt.is_some() {
+            return Ok(());
+        }
+        let bytes = extent[0] as usize * extent[1] as usize * 8;
+        let downsampled = FD3D12DynamicRHI::commit_buffer(
+            device,
+            bytes.max(8),
+            D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        )
+        .map_err(|e| format!("Lens flare downsample buffer: {e}"))?;
+        let blur_rt = Self::alloc_rt(device, extent)?;
+        let flare_rt = Self::alloc_rt(device, extent)?;
+        let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: 2,
+            ..Default::default()
+        };
+        let srv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 2,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Newly allocated heaps remain owned on FLensFlarePass beyond GPU execution.
+        let (rtv, blur_srv, comp_srv, stride) = unsafe {
+            let rtv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&rtv_desc)
+                .map_err(|e| format!("Flare RTV: {e}"))?;
+            let blur_srv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&srv_desc)
+                .map_err(|e| format!("Flare Blur SRV: {e}"))?;
+            let comp_srv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&srv_desc)
+                .map_err(|e| format!("Flare Comp SRV: {e}"))?;
+            let mut dst = rtv.GetCPUDescriptorHandleForHeapStart();
+            device.CreateRenderTargetView(&blur_rt, None, dst);
+            dst.ptr += self.rtv_stride;
+            device.CreateRenderTargetView(&flare_rt, None, dst);
+            (
+                rtv,
+                blur_srv,
+                comp_srv,
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                    as usize,
+            )
+        };
+        Self::write_target_srvs(
+            device,
+            &downsampled,
+            &blur_rt,
+            &blur_srv,
+            &comp_srv,
+            extent,
+            stride,
+        );
+        self.extent = extent;
+        self.downsampled = Some(downsampled);
+        self.blur_rt = Some(blur_rt);
+        self.flare_rt = Some(flare_rt);
+        self.rtv = Some(rtv);
+        self.blur_srv = Some(blur_srv);
+        self.comp_srv = Some(comp_srv);
+        self.bokeh_key = None;
+        Ok(())
+    }
+
+    /// Populate structured buffer and blur texture SRVs for both lens flare graphics heaps.
+    fn write_target_srvs(
+        device: &ID3D12Device,
+        downsampled: &ID3D12Resource,
+        blur_rt: &ID3D12Resource,
+        blur_srv: &ID3D12DescriptorHeap,
+        comp_srv: &ID3D12DescriptorHeap,
+        extent: [u32; 2],
+        stride: usize,
+    ) {
+        let buf_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    NumElements: extent[0] * extent[1],
+                    StructureByteStride: 8,
+                    ..Default::default()
+                },
+            },
+        };
+        let rt_srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Shader-visible heaps hold two reserved slots matching LENS_FLARE_ROOT.
+        unsafe {
+            let b0 = blur_srv.GetCPUDescriptorHandleForHeapStart();
+            device.CreateShaderResourceView(downsampled, Some(&buf_srv), b0);
+            let c0 = comp_srv.GetCPUDescriptorHandleForHeapStart();
+            device.CreateShaderResourceView(downsampled, Some(&buf_srv), c0);
+            let c1 = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: c0.ptr + stride,
+            };
+            device.CreateShaderResourceView(blur_rt, Some(&rt_srv), c1);
+        }
+    }
+
+    /// Resize targets if needed and bind the active or white fallback bokeh texture into slot t1.
+    fn configure(
+        &mut self,
+        device: &ID3D12Device,
+        params: Option<rhi::FRHILensFlareParameters>,
+        primary_extent: [u32; 2],
+        bokeh: Option<(u64, &ID3D12Resource, bool)>,
+        fallback: Option<&ID3D12Resource>,
+    ) -> Result<(), String> {
+        let Some(lf) = params.filter(|p| p.intensity > 0.0 && p.bokeh_size > 0.001) else {
+            return Ok(());
+        };
+        let [hw, hh] = primary_extent.map(|n| n.div_ceil(2).max(1));
+        let flare_extent = [hw.div_ceil(4).max(1), hh.div_ceil(4).max(1)];
+        self.allocate_targets(device, flare_extent)?;
+        let key = bokeh
+            .filter(|_| lf.bokeh_shape.is_some())
+            .map_or((0, false), |(d, _, srgb)| (d, srgb));
+        if self.bokeh_key != Some(key) {
+            let resource = bokeh
+                .filter(|_| lf.bokeh_shape.is_some())
+                .map(|(_, r, _)| r)
+                .or(fallback)
+                .ok_or("Missing lens flare bokeh texture")?;
+            let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                Format: if key.1 {
+                    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+                } else {
+                    DXGI_FORMAT_R8G8B8A8_UNORM
+                },
+                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D12_TEX2D_SRV {
+                        MipLevels: 1,
+                        ..Default::default()
+                    },
+                },
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: Slot 1 of blur_srv is allocated for the retained bokeh texture resource.
+            unsafe {
+                let stride = device
+                    .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                    as usize;
+                let heap = self.blur_srv.as_ref().ok_or("Missing blur SRV heap")?;
+                let slot1 = D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: heap.GetCPUDescriptorHandleForHeapStart().ptr + stride,
+                };
+                device.CreateShaderResourceView(resource, Some(&srv), slot1);
+            }
+            self.bokeh_key = Some(key);
+        }
+        Ok(())
+    }
+
+    /// Execute LensFlareDownsampleCS, instanced Bokeh splat Blur, and 8-layer additive Composite.
+    fn record(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        half_res: &ID3D12Resource,
+        lf: &rhi::FRHILensFlareParameters,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let [fw, fh] = self.extent;
+        let downsampled = self
+            .downsampled
+            .as_ref()
+            .ok_or("Missing lens flare buffer")?;
+        let blur_rt = self.blur_rt.as_ref().ok_or("Missing lens flare blur RT")?;
+        let flare_rt = self.flare_rt.as_ref().ok_or("Missing lens flare RT")?;
+        let rtv = self.rtv.as_ref().ok_or("Missing lens flare RTV")?;
+        let blur_srv = self.blur_srv.as_ref().ok_or("Missing blur SRV")?;
+        let comp_srv = self.comp_srv.as_ref().ok_or("Missing composite SRV")?;
+        dump.begin(
+            "PostProcessing/LensFlareDownsample",
+            &["PostProcessing.SceneColor.HalfRes"],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: Compute root signature is DEFERRED_ROOT with valid half-res SRV and scratch UAV.
+        unsafe {
+            list.SetPipelineState(&self.downsample);
+            list.SetComputeRootShaderResourceView(8, half_res.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, downsampled.GetGPUVirtualAddress());
+            list.Dispatch(fw.div_ceil(8), fh.div_ceil(8), 1);
+        }
+        dump.end();
+        let res = FLensFlareResources {
+            downsampled,
+            blur_rt,
+            flare_rt,
+            rtv,
+            blur_srv,
+            comp_srv,
+        };
+        let mut consts = self.blur_constants(lf, [fw, fh]);
+        self.record_blur(list, &res, &consts, dump);
+        self.record_composite(list, &res, lf, &mut consts, dump);
+        Ok(())
+    }
+
+    /// Pack twelve 32-bit LensFlareConstants starting with bokeh kernel and guard band scaling.
+    fn blur_constants(&self, lf: &rhi::FRHILensFlareParameters, [fw, fh]: [u32; 2]) -> [u32; 12] {
+        let kernel = lf.bokeh_size * fw as f32 * 0.01;
+        let area_inv = 1.0 / (kernel * kernel).max(1.0);
+        [
+            fw,
+            fh,
+            (1.0 / fw.max(1) as f32).to_bits(),
+            (1.0 / fh.max(1) as f32).to_bits(),
+            kernel.to_bits(),
+            lf.threshold.to_bits(),
+            area_inv.to_bits(),
+            0.5_f32.to_bits(),
+            1.0_f32.to_bits(),
+            1.0_f32.to_bits(),
+            1.0_f32.to_bits(),
+            1.0_f32.to_bits(),
+        ]
+    }
+
+    /// Rasterize instanced additive bokeh quads from the 1/8-res structured flare buffer.
+    fn record_blur(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        res: &FLensFlareResources<'_>,
+        consts: &[u32; 12],
+        dump: &mut dump_gpu::FDump,
+    ) {
+        let [fw, fh] = self.extent;
+        let viewport = D3D12_VIEWPORT {
+            Width: fw as f32,
+            Height: fh as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        let scissor = RECT {
+            left: 0,
+            top: 0,
+            right: fw as i32,
+            bottom: fh as i32,
+        };
+        FD3D12DynamicRHI::transition(
+            list,
+            res.downsampled,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            res.blur_rt,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        dump.begin(
+            "PostProcessing/LensFlareBlur",
+            &["PostProcessing.SceneColor.HalfRes"],
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: Blur RT, structured SRV, and bokeh SRV stay alive on self through execution.
+        unsafe {
+            let blur_rtv = res.rtv.GetCPUDescriptorHandleForHeapStart();
+            list.ClearRenderTargetView(blur_rtv, &[0.; 4], None);
+            list.OMSetRenderTargets(1, Some(&blur_rtv), false, None);
+            list.RSSetViewports(&[viewport]);
+            list.RSSetScissorRects(&[scissor]);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.SetGraphicsRootSignature(&self.root);
+            list.SetPipelineState(&self.blur);
+            list.SetDescriptorHeaps(&[Some(res.blur_srv.clone())]);
+            list.SetGraphicsRootDescriptorTable(
+                1,
+                res.blur_srv.GetGPUDescriptorHandleForHeapStart(),
+            );
+            list.SetGraphicsRoot32BitConstants(0, 12, consts.as_ptr().cast(), 0);
+            list.DrawInstanced(6, fw * fh, 0, 0);
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+        dump.end();
+        FD3D12DynamicRHI::transition(
+            list,
+            res.downsampled,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            res.blur_rt,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        );
+    }
+
+    /// Composite up to eight centered mirrored additive burst layers from the blurred bokeh target.
+    fn record_composite(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        res: &FLensFlareResources<'_>,
+        lf: &rhi::FRHILensFlareParameters,
+        consts: &mut [u32; 12],
+        dump: &mut dump_gpu::FDump,
+    ) {
+        FD3D12DynamicRHI::transition(
+            list,
+            res.flare_rt,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        dump.begin("PostProcessing/LensFlareComposite", &[]);
+        #[allow(unsafe_code)]
+        // SAFETY: Flare RT and composite SRV heap remain live across all eight burst draws.
+        unsafe {
+            let flare_rtv = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: res.rtv.GetCPUDescriptorHandleForHeapStart().ptr + self.rtv_stride,
+            };
+            list.ClearRenderTargetView(flare_rtv, &[0.; 4], None);
+            list.OMSetRenderTargets(1, Some(&flare_rtv), false, None);
+            list.SetPipelineState(&self.composite);
+            list.SetDescriptorHeaps(&[Some(res.comp_srv.clone())]);
+            list.SetGraphicsRootDescriptorTable(
+                1,
+                res.comp_srv.GetGPUDescriptorHandleForHeapStart(),
+            );
+            let hdr = [
+                lf.tint[0] * lf.intensity * 0.25,
+                lf.tint[1] * lf.intensity * 0.25,
+                lf.tint[2] * lf.intensity * 0.25,
+            ];
+            for tint in lf.tints {
+                let scale = (tint[3] * 7.0 - 3.5) * 2.0;
+                if scale.abs() < 1e-6 || (tint[0] == 0. && tint[1] == 0. && tint[2] == 0.) {
+                    continue;
+                }
+                consts[8] = (hdr[0] * tint[0]).to_bits();
+                consts[9] = (hdr[1] * tint[1]).to_bits();
+                consts[10] = (hdr[2] * tint[2]).to_bits();
+                consts[11] = scale.to_bits();
+                list.SetGraphicsRoot32BitConstants(0, 12, consts.as_ptr().cast(), 0);
+                list.DrawInstanced(6, 1, 0, 0);
+            }
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+        dump.end();
+        FD3D12DynamicRHI::transition(
+            list,
+            res.blur_rt,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+        FD3D12DynamicRHI::transition(
+            list,
+            res.flare_rt,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+    }
+}
+
+/// Borrowed lens flare target and heap descriptors for a single post-processing pass.
+struct FLensFlareResources<'a> {
+    downsampled: &'a ID3D12Resource,
+    blur_rt: &'a ID3D12Resource,
+    flare_rt: &'a ID3D12Resource,
+    rtv: &'a ID3D12DescriptorHeap,
+    blur_srv: &'a ID3D12DescriptorHeap,
+    comp_srv: &'a ID3D12DescriptorHeap,
+}
+
+/// Transient per-frame scene inputs consumed by the post-processing pipeline.
+pub(super) struct FPostProcessFrame<'a> {
+    pub(super) textures: &'a render_target::FSceneTextures,
+    pub(super) base_pass: Option<&'a base_pass::FBasePass>,
+    pub(super) scene_address: u64,
+    pub(super) dimensions: &'a [u32; 8],
+    pub(super) frame_index: u32,
+    pub(super) output: &'a ID3D12Resource,
+}
+
 pub(super) struct FEyeAdaptationPass {
+    deferred_root: ID3D12RootSignature,
     fxaa: Option<FFXAAPass>,
     authoring_overlay: ID3D12PipelineState,
     compose: [ID3D12PipelineState; 2],
     curve: Option<FExposureCompensationCurve>,
     correction: Option<ID3D12Resource>,
     pub(super) bloom: bloom::FBloomPass,
+    lens_flares: FLensFlarePass,
+    ambient_cubemap: ID3D12PipelineState,
+    motion_blur: ID3D12PipelineState,
+    pp_composite_root: ID3D12RootSignature,
+    pp_composite: ID3D12PipelineState,
     view_time: f32,
     downsample: ID3D12PipelineState,
     clear: ID3D12PipelineState,
@@ -566,9 +1150,28 @@ impl FEyeAdaptationPass {
         shaders: &FShaderMap,
     ) -> Result<Self, String> {
         let pipeline = |code: &[u8]| uav::compute_pso(device, root, code);
+        #[allow(unsafe_code)]
+        // SAFETY: ComposePostProcessMaterialCS embeds PP_COMP_ROOT bytes valid for root creation.
+        let pp_composite_root: ID3D12RootSignature =
+            unsafe { device.CreateRootSignature(0, &shaders.post_process_material_composite) }
+                .map_err(|e| format!("PostProcess composite root signature: {e}"))?;
+        let pp_composite = uav::compute_pso(
+            device,
+            &pp_composite_root,
+            &shaders.post_process_material_composite,
+        )
+        .map_err(|e| format!("PostProcess composite PSO: {e}"))?;
         Ok(Self {
+            deferred_root: root.clone(),
             bloom: bloom::FBloomPass::new(device, root, shaders)
                 .map_err(|e| format!("Create bloom: {e}"))?,
+            lens_flares: FLensFlarePass::new(device, root, shaders)?,
+            ambient_cubemap: pipeline(&shaders.ambient_cubemap_composite)
+                .map_err(|e| format!("Ambient cubemap PSO: {e}"))?,
+            motion_blur: pipeline(&shaders.motion_blur_apply)
+                .map_err(|e| format!("Motion blur PSO: {e}"))?,
+            pp_composite_root,
+            pp_composite,
             view_time: 0.,
             downsample: pipeline(&shaders.scene_half_res)
                 .map_err(|e| format!("Scene color downsample PSO: {e}"))?,
@@ -651,6 +1254,23 @@ impl FEyeAdaptationPass {
         }
         bloom::FBloomPass::configure(rhi, p.bloom, extent)
             .map_err(|e| format!("Configure bloom: {e}"))?;
+        if p.lens_flares.is_some_and(|lf| lf.bokeh_shape.is_none()) {
+            rhi.prepare_white_bokeh()?;
+        }
+        let bokeh_entry = rhi
+            .eye
+            .active_texture(
+                rhi.lens_flare_bokeh.as_ref(),
+                super::texture::EPostProcessTextureSlot::LensFlareBokeh,
+            )
+            .map(|(d, tex, srgb)| (d, &tex.resource, srgb));
+        rhi.eye.lens_flares.configure(
+            &rhi.device,
+            p.lens_flares,
+            extent,
+            bokeh_entry,
+            rhi.bokeh_fallback.as_ref().map(|f| &f.resource),
+        )?;
         let needed = storage(extent).map_err(|e| format!("Exposure extent: {e}"))?;
         if let Some(buffers) = rhi.eye.buffers.as_ref() {
             let mut capacity = buffers.capacity;
@@ -658,8 +1278,9 @@ impl FEyeAdaptationPass {
                 *size = (*size).max(request);
             }
             if capacity != buffers.capacity {
-                let (scene, half_res) = FExposureBuffers::allocate_scene(rhi, capacity)
-                    .map_err(|e| format!("Grow metering targets: {e}"))?;
+                let (scene, half_res, motion_blur) =
+                    FExposureBuffers::allocate_scene(rhi, capacity)
+                        .map_err(|e| format!("Grow metering targets: {e}"))?;
                 let current = rhi
                     .eye
                     .buffers
@@ -667,6 +1288,7 @@ impl FEyeAdaptationPass {
                     .ok_or("Missing persistent exposure storage")?;
                 current.scene = scene;
                 current.half_res = half_res;
+                current.motion_blur = motion_blur;
                 current.capacity = capacity;
             }
         } else {
@@ -677,17 +1299,29 @@ impl FEyeAdaptationPass {
         Ok(())
     }
 
+    /// Expose the composited lens flare HDR texture when lens flares are enabled.
+    pub(super) fn lens_flare_resource(&self) -> Option<&ID3D12Resource> {
+        let active = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.lens_flares)
+            .is_some_and(|lf| lf.intensity > 0.0 && lf.bokeh_size > 0.001);
+        active
+            .then_some(self.lens_flares.flare_rt.as_ref())
+            .flatten()
+    }
+
     /// Match a cached post-process texture against the current view settings digest.
     pub(super) fn active_texture<'a>(
         &self,
         cached: Option<&'a (u64, FD3D12Texture, bool)>,
-        lut: bool,
+        slot: super::texture::EPostProcessTextureSlot,
     ) -> Option<(u64, &'a FD3D12Texture, bool)> {
-        let wanted = self.settings.as_ref().and_then(|s| {
-            if lut {
-                s.color_grading_lut
-            } else {
-                s.bloom_dirt_mask
+        let wanted = self.settings.as_ref().and_then(|s| match slot {
+            super::texture::EPostProcessTextureSlot::GradingLut => s.color_grading_lut,
+            super::texture::EPostProcessTextureSlot::BloomDirtMask => s.bloom_dirt_mask,
+            super::texture::EPostProcessTextureSlot::LensFlareBokeh => {
+                s.lens_flares.and_then(|lf| lf.bokeh_shape)
             }
         })?;
         cached
@@ -936,16 +1570,155 @@ impl FEyeAdaptationPass {
         self.settings.is_some() && self.fxaa.is_some()
     }
 
+    /// Composite up to four active ambient cubemaps additively onto SceneColor before fog.
+    pub(super) fn composite_ambient_cubemaps(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        textures: &render_target::FSceneTextures,
+        cubes: &[rhi::FRHIPostProcessCube<'_>],
+        scene_address: u64,
+        dimensions: &[u32; 8],
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        if cubes.is_empty() {
+            return Ok(());
+        }
+        let Some(buffers) = &self.buffers else {
+            return Ok(());
+        };
+        let [w, h] = self.extent;
+        #[allow(unsafe_code)]
+        // SAFETY: Deferred root, scene buffer, and cubemap SRVs t58..t61 remain valid across submission.
+        unsafe {
+            list.SetComputeRootSignature(&self.deferred_root);
+            list.SetComputeRootShaderResourceView(0, scene_address);
+            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+            textures.sample_deferred(list);
+            list.SetComputeRootUnorderedAccessView(5, buffers.scene.GetGPUVirtualAddress());
+            list.SetPipelineState(&self.ambient_cubemap);
+            for (slot, cube) in cubes.iter().take(4).enumerate() {
+                let mips = (cube.mips.len() / 6).max(1) as f32;
+                let abs_diffuse = (mips - 3.0).max(0.0);
+                let prev_eye_right = [
+                    cube.color[0],
+                    cube.color[1],
+                    cube.color[2],
+                    0.0,
+                    0.0,
+                    0.0,
+                    abs_diffuse,
+                    mips,
+                ];
+                dump.begin(
+                    "AmbientCubemap",
+                    &["GBufferA", "GBufferB", "GBufferC", "SceneDepth"],
+                );
+                list.SetComputeRoot32BitConstants(12, 8, prev_eye_right.as_ptr().cast(), 0);
+                list.SetComputeRoot32BitConstant(9, slot as u32, 3);
+                list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+                dump.end();
+                FD3D12DynamicRHI::uav_barrier(list);
+            }
+        }
+        self.bind_parameters(list);
+        Ok(())
+    }
+
+    /// Restore DEFERRED_ROOT bindings and descriptor heaps after running a graphics or custom root pass.
+    fn restore_deferred_compute(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        textures: &render_target::FSceneTextures,
+        scene_address: u64,
+        dimensions: &[u32; 8],
+    ) {
+        #[allow(unsafe_code)]
+        // SAFETY: DEFERRED_ROOT resources and scene texture descriptor heap remain live on the frame.
+        unsafe {
+            list.SetComputeRootSignature(&self.deferred_root);
+            list.SetComputeRootShaderResourceView(0, scene_address);
+            list.SetComputeRoot32BitConstants(4, 8, dimensions.as_ptr().cast(), 0);
+            textures.sample_deferred(list);
+        }
+        self.bind_parameters(list);
+    }
+
+    /// Dispatch motion blur onto the scratch UAV and copy updated HDR pixels back into SceneColor.
+    fn dispatch_motion_blur(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        buffers: &FExposureBuffers,
+        mb: &rhi::FRHIMotionBlurParameters,
+        [w, h]: [u32; 2],
+        dump: &mut dump_gpu::FDump,
+    ) {
+        let ctrl = [
+            mb.amount.to_bits(),
+            mb.max.to_bits(),
+            1.0_f32.to_bits(),
+            mb.time_scale.to_bits(),
+        ];
+        let copy_bytes = u64::from(w) * u64::from(h) * 8;
+        dump.begin("PostProcessing/MotionBlur", &["SceneColor", "SceneDepth"]);
+        #[allow(unsafe_code)]
+        // SAFETY: Both scene (SRV) and motion_blur (UAV) satisfy RDG state transitions and sizing.
+        unsafe {
+            list.SetPipelineState(&self.motion_blur);
+            list.SetComputeRootShaderResourceView(8, buffers.scene.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(5, buffers.motion_blur.GetGPUVirtualAddress());
+            list.SetComputeRoot32BitConstants(9, 4, ctrl.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(
+                12,
+                16,
+                mb.clip_to_prev_clip.as_flattened().as_ptr().cast(),
+                0,
+            );
+            list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.motion_blur,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            );
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.scene,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+            list.CopyBufferRegion(&buffers.scene, 0, &buffers.motion_blur, 0, copy_bytes);
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.scene,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+            FD3D12DynamicRHI::transition(
+                list,
+                &buffers.motion_blur,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+        }
+        dump.end();
+    }
+
     /// Dispatch metering and adaptation entirely on the graphics queue before the final display pass.
     pub(super) fn finish(
         &self,
         list: &ID3D12GraphicsCommandList,
         allocator: &mut FRDGAllocator,
-        textures: &render_target::FSceneTextures,
-        frame_index: u32,
-        output: &ID3D12Resource,
+        frame: &FPostProcessFrame<'_>,
         dump: &mut dump_gpu::FDump,
     ) -> Result<(), String> {
+        let FPostProcessFrame {
+            textures,
+            base_pass,
+            scene_address,
+            dimensions,
+            frame_index,
+            output,
+        } = *frame;
         let Some(settings) = self.settings else {
             return Ok(());
         };
@@ -968,21 +1741,27 @@ impl FEyeAdaptationPass {
         dump.buffer("SceneColor", &buffers.scene, "PF_FloatRGBA", [w, h])
             .map_err(|e| format!("Dump HDR scene: {e}"))?;
         let [hw, hh] = self.extent.map(|n| n.div_ceil(2));
+        let plan = FExposurePlan {
+            capacity: buffers.capacity,
+            display_extent: textures.display_extent,
+            filtered,
+            family_extent: textures.family_extent,
+            upscale: self.packed_display(),
+            motion_blur: settings.motion_blur.is_some_and(|mb| {
+                mb.valid_history && mb.amount > 0.001 && mb.max > 0.001 && mb.time_scale > 0.0
+            }),
+            post_materials: base_pass.is_some_and(base_pass::FBasePass::has_post_process_materials),
+            lens_flares: settings
+                .lens_flares
+                .is_some_and(|lf| lf.intensity > 0.0 && lf.bokeh_size > 0.001)
+                && self.lens_flares.flare_rt.is_some(),
+        };
         let mut bloom = None;
         RenderThreadToken::scope(|owner| {
             FRDGBuilder::execute(
                 allocator,
                 owner,
-                |graph| {
-                    FExposureCommand::setup(
-                        graph,
-                        buffers.capacity,
-                        textures.display_extent,
-                        filtered,
-textures.family_extent,
-self.packed_display(),
-                    )
-                },
+                |graph| FExposureCommand::setup(graph, &plan),
                 |context, command| {
                     dump.graph_pass("PostProcessing", &context);
                     command
@@ -992,6 +1771,24 @@ self.packed_display(),
                     // SAFETY: The root descriptors reference disjoint, transitioned allocations sized for these dispatches.
                     unsafe {
                         match command.stage {
+                            EExposurePass::MotionBlur => {
+                                if let Some(mb) = settings.motion_blur.as_ref() {
+                                    self.dispatch_motion_blur(list, buffers, mb, [w, h], dump);
+                                }
+                            }
+                            EExposurePass::PostProcessMaterials => {
+                                if let Some(bp) = base_pass {
+                                    bp.record_post_process_materials(
+                                        list,
+                                        &buffers.scene,
+                                        &self.pp_composite_root,
+                                        &self.pp_composite,
+                                        dump,
+                                    )
+                                    .map_err(|e| format!("Execute PP materials: {e}"))?;
+                                    self.restore_deferred_compute(list, textures, scene_address, dimensions);
+                                }
+                            }
                             EExposurePass::Downsample => {
                                 list.SetPipelineState(&self.downsample);
                                 list.SetComputeRootShaderResourceView(
@@ -1122,6 +1919,16 @@ self.packed_display(),
                                 list.SetComputeRoot32BitConstant(14, 1, 10);
                                 list.SetComputeRoot32BitConstant(14, 0, 11);
                             }
+                            EExposurePass::LensFlares => {
+                                if let Some(lf) = settings.lens_flares.as_ref() {
+                                    self.lens_flares
+                                        .record(list, &buffers.half_res, lf, dump)
+                                        .map_err(|e| format!("Render lens flares: {e}"))?;
+                                    self.restore_deferred_compute(list, textures, scene_address, dimensions);
+                                    list.SetComputeRoot32BitConstant(14, 1, 10);
+                                    list.SetComputeRoot32BitConstant(14, 0, 11);
+                                }
+                            }
                             EExposurePass::Bloom => {
                                 list.SetComputeRootShaderResourceView(
                                     6,
@@ -1166,11 +1973,13 @@ self.packed_display(),
                                     0.,
                                     0.,
                                 ];
+                                let has_flares = plan.lens_flares;
                                 let dirt_controls = [
                                     settings.bloom_dirt_mask_tint[0].to_bits(),
                                     settings.bloom_dirt_mask_tint[1].to_bits(),
                                     settings.bloom_dirt_mask_tint[2].to_bits(),
-                                    u32::from(settings.bloom_dirt_mask.is_some()),
+                                    u32::from(settings.bloom_dirt_mask.is_some())
+                                        | (u32::from(has_flares) << 1),
                                 ];
                                 list.SetPipelineState(&self.tonemap);
                                 list.SetComputeRootShaderResourceView(

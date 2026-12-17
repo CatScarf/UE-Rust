@@ -871,6 +871,8 @@ fn render_map(
     }
     if path == "/Game/Maps/Level/Level_PostProcessing" {
         post_processing_stands(world, &mut renderer, pose, &settings, &slate)?;
+    } else if path == "/Game/Maps/Level/Level_Volumes" {
+        volumes_stands(world)?;
     }
     Ok(())
 }
@@ -893,7 +895,222 @@ fn mean_delta(a: &[u8], b: &[u8]) -> f64 {
     diff as f64 / (a.len() as f64 * 0.75)
 }
 
-/// Verify white balance, 2D LUT grading, chromatic aberration, and bloom dirt stands on GPU.
+/// Render baseline-off vs active-on post-process stand frames and assert a visible GPU delta.
+fn measure_stand_delta(
+    label: &str,
+    world: &UWorld,
+    renderer: &mut renderer::FSceneRenderer,
+    view: &mut FSceneView,
+    off_pp: ue_engine::FPostProcessSettings,
+    on_pp: ue_engine::FPostProcessSettings,
+    slate: &[u8],
+) -> Result<(), String> {
+    let mut stats = renderer::FRenderTimings::default();
+    view.post_process = off_pp;
+    let a = renderer
+        .render_timed(
+            std::slice::from_ref(view),
+            world,
+            (320, 180),
+            slate,
+            true,
+            &mut stats,
+        )?
+        .ok_or("Missing baseline stand frame")?;
+    view.post_process = on_pp;
+    let b = renderer
+        .render_timed(
+            std::slice::from_ref(view),
+            world,
+            (320, 180),
+            slate,
+            true,
+            &mut stats,
+        )?
+        .ok_or("Missing active stand frame")?;
+    let mae = mean_delta(&a, &b);
+    eprintln!(
+        "PP stand {label} origin={:?} mae_srgb8={mae:.3}",
+        view.origin
+    );
+    if mae < 0.05 {
+        return Err(format!(
+            "Stand {label} produced near-zero GPU change ({mae:.4})"
+        ));
+    }
+    Ok(())
+}
+
+/// Measure camera-motion frame delta between motion-blur disabled and enabled across identical hops.
+fn measure_motion_blur_delta(
+    world: &UWorld,
+    renderer: &mut renderer::FSceneRenderer,
+    cam: ue_engine::FLevelViewportInfo,
+    active_pp: ue_engine::FPostProcessSettings,
+    slate: &[u8],
+) -> Result<(), String> {
+    let mut moved = cam;
+    moved.cam_rotation[1] += 8.0;
+    moved.cam_position[0] += 80.0;
+    let mut v0 = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+    v0.perspective(cam, 1.);
+    v0.grid = false;
+    v0.editor = false;
+    v0.realtime_update = true;
+    let mut v1 = v0.clone();
+    v1.perspective(moved, 1.);
+    let mut off_pp = active_pp.clone();
+    off_pp.motion_blur_amount = 0.0;
+    let mut stats = renderer::FRenderTimings::default();
+    v0.post_process = off_pp.clone();
+    v1.post_process = off_pp;
+    let _ = renderer.render_timed(&[v0.clone()], world, (320, 180), slate, true, &mut stats)?;
+    let a = renderer
+        .render_timed(&[v1.clone()], world, (320, 180), slate, true, &mut stats)?
+        .ok_or("Missing motion blur baseline frame")?;
+    v0.post_process = active_pp.clone();
+    v1.post_process = active_pp;
+    let _ = renderer.render_timed(&[v0], world, (320, 180), slate, true, &mut stats)?;
+    let b = renderer
+        .render_timed(&[v1], world, (320, 180), slate, true, &mut stats)?
+        .ok_or("Missing active motion blur frame")?;
+    let mae = mean_delta(&a, &b);
+    eprintln!(
+        "PP stand motion_blur origin={:?} mae_srgb8={mae:.3}",
+        cam.cam_position
+    );
+    if mae < 0.05 {
+        return Err(format!(
+            "Stand motion_blur produced near-zero GPU change ({mae:.4})"
+        ));
+    }
+    Ok(())
+}
+
+/// Build a centered stand view inside the volume bounds for post-process feature validation.
+fn stand_view(
+    vol: &ue_engine::post_process_volume::APostProcessVolume,
+    pose: ue_engine::FLevelViewportInfo,
+) -> Result<(ue_engine::FLevelViewportInfo, FSceneView), String> {
+    let mut cam = pose;
+    cam.cam_position = vol
+        .bounds
+        .as_ref()
+        .ok_or("Missing bounds")?
+        .center
+        .map(|c| c as f32);
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
+    view.perspective(cam, 1.);
+    view.grid = false;
+    view.editor = false;
+    Ok((cam, view))
+}
+
+/// Verify white balance, 2D LUT grading, CA, dirt mask, cubemap, lens flares, motion blur, and blendables.
+/// Locate a bounded post-processing showcase volume matching stand index `find`.
+fn find_stand_volume<'a>(
+    volumes: &'a [ue_engine::post_process_volume::APostProcessVolume],
+    label: &str,
+    find: u8,
+) -> Result<&'a ue_engine::post_process_volume::APostProcessVolume, String> {
+    use ue_engine::post_process_volume::{EPostProcessCubeOverride, EPostProcessTextureOverride};
+    volumes
+        .iter()
+        .find(|v| match find {
+            0 => {
+                v.bounds.is_some()
+                    && v.overrides.white_temp.is_some()
+                    && v.overrides.scene_color_tint.is_some()
+            }
+            1 => {
+                v.bounds.is_some()
+                    && matches!(
+                        v.overrides.color_grading_lut,
+                        Some(EPostProcessTextureOverride::Loaded(_))
+                    )
+            }
+            2 => v.bounds.is_some() && v.overrides.scene_fringe_intensity.is_some_and(|s| s > 1.),
+            3 => {
+                v.bounds.is_some()
+                    && v.overrides
+                        .bloom_dirt_mask_intensity
+                        .is_some_and(|s| s > 10.)
+                    && matches!(
+                        v.overrides.bloom_dirt_mask,
+                        Some(EPostProcessTextureOverride::Loaded(_))
+                    )
+            }
+            4 => {
+                v.bounds.is_some()
+                    && v.overrides
+                        .ambient_cubemap_intensity
+                        .is_some_and(|i| i > 0.)
+                    && matches!(
+                        v.overrides.ambient_cubemap,
+                        Some(EPostProcessCubeOverride::Loaded(_))
+                    )
+            }
+            _ => v.bounds.is_some() && v.overrides.lens_flare_intensity.is_some_and(|i| i > 0.),
+        })
+        .ok_or_else(|| format!("Missing {label} stand volume"))
+}
+
+/// Disable the showcase property associated with stand index `find` for A/B diffing.
+fn disable_stand_override(pp: &mut ue_engine::FPostProcessSettings, find: u8) {
+    match find {
+        0 => {
+            pp.white_temp = 6500.;
+            pp.scene_color_tint = [1.; 3];
+        }
+        1 => pp.color_grading_lut = None,
+        2 => pp.scene_fringe_intensity = 0.,
+        3 => pp.bloom_dirt_mask = None,
+        4 => pp.contributing_cubemaps.clear(),
+        _ => pp.lens_flare_intensity = 0.,
+    }
+}
+
+/// Verify pixel impact across all weighted blendable post-process material stands.
+fn check_blendable_stands(
+    world: &UWorld,
+    volumes: &[ue_engine::post_process_volume::APostProcessVolume],
+    renderer: &mut renderer::FSceneRenderer,
+    pose: ue_engine::FLevelViewportInfo,
+    base_settings: &ue_engine::FPostProcessSettings,
+    slate: &[u8],
+) -> Result<(), String> {
+    let blendables: Vec<_> = volumes
+        .iter()
+        .filter(|v| {
+            v.bounds.is_some()
+                && v.overrides
+                    .weighted_blendables
+                    .iter()
+                    .any(|b| b.program.is_some() && b.weight > 0.)
+        })
+        .collect();
+    if blendables.is_empty() {
+        return Err("Missing weighted blendable stand volumes".into());
+    }
+    for (idx, vol) in blendables.into_iter().enumerate() {
+        let (_, mut view) = stand_view(vol, pose)?;
+        let active_pp = world.post_process_settings(view.origin, base_settings.clone());
+        let mut off_pp = active_pp.clone();
+        off_pp.weighted_blendables.clear();
+        measure_stand_delta(
+            &format!("blendable_{idx}"),
+            world,
+            renderer,
+            &mut view,
+            off_pp,
+            active_pp,
+            slate,
+        )?;
+    }
+    Ok(())
+}
+
+/// Render and assert non-zero GPU pixel deltas on every Level_PostProcessing showcase stand.
 fn post_processing_stands(
     world: &UWorld,
     renderer: &mut renderer::FSceneRenderer,
@@ -901,7 +1118,6 @@ fn post_processing_stands(
     base_settings: &ue_engine::FPostProcessSettings,
     slate: &[u8],
 ) -> Result<(), String> {
-    use ue_engine::post_process_volume::EPostProcessTextureOverride;
     let volumes = &world
         .partition
         .as_ref()
@@ -912,95 +1128,54 @@ fn post_processing_stands(
         ("lut_night", 1),
         ("chromatic_aberration", 2),
         ("bloom_dirt_mask", 3),
+        ("ambient_cubemap", 4),
+        ("lens_flares", 5),
     ] {
-        let vol = volumes
-            .iter()
-            .find(|v| match find {
-                0 => {
-                    v.bounds.is_some()
-                        && v.overrides.white_temp.is_some()
-                        && v.overrides.scene_color_tint.is_some()
-                }
-                1 => {
-                    v.bounds.is_some()
-                        && matches!(
-                            v.overrides.color_grading_lut,
-                            Some(EPostProcessTextureOverride::Loaded(_))
-                        )
-                }
-                2 => {
-                    v.bounds.is_some() && v.overrides.scene_fringe_intensity.is_some_and(|s| s > 1.)
-                }
-                _ => {
-                    v.bounds.is_some()
-                        && v.overrides
-                            .bloom_dirt_mask_intensity
-                            .is_some_and(|s| s > 10.)
-                        && matches!(
-                            v.overrides.bloom_dirt_mask,
-                            Some(EPostProcessTextureOverride::Loaded(_))
-                        )
-                }
-            })
-            .ok_or_else(|| format!("Missing {label} stand volume"))?;
-        let mut cam = pose;
-        cam.cam_position = vol
-            .bounds
-            .as_ref()
-            .ok_or("Missing bounds")?
-            .center
-            .map(|c| c as f32);
-        let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
-        view.perspective(cam, 1.);
-        view.grid = false;
-        view.editor = false;
+        let vol = find_stand_volume(volumes, label, find)?;
+        let (_, mut view) = stand_view(vol, pose)?;
         let active_pp = world.post_process_settings(view.origin, base_settings.clone());
         if find == 2 && active_pp.color_grading_lut.is_some() {
             return Err("PostProcessVolume3 leaked LUT from neighboring stand".into());
         }
         let mut off_pp = active_pp.clone();
-        match find {
-            0 => {
-                off_pp.white_temp = 6500.;
-                off_pp.scene_color_tint = [1.; 3];
-            }
-            1 => off_pp.color_grading_lut = None,
-            2 => off_pp.scene_fringe_intensity = 0.,
-            _ => off_pp.bloom_dirt_mask = None,
-        }
-        view.post_process = off_pp;
-        let mut stats = renderer::FRenderTimings::default();
-        let a = renderer
-            .render_timed(
-                std::slice::from_ref(&view),
-                world,
-                (320, 180),
-                slate,
-                true,
-                &mut stats,
-            )?
-            .ok_or("Missing baseline stand frame")?;
-        view.post_process = active_pp;
-        let b = renderer
-            .render_timed(
-                std::slice::from_ref(&view),
-                world,
-                (320, 180),
-                slate,
-                true,
-                &mut stats,
-            )?
-            .ok_or("Missing active stand frame")?;
-        let mae = mean_delta(&a, &b);
-        eprintln!(
-            "PP stand {label} origin={:?} mae_srgb8={mae:.3}",
-            view.origin
-        );
-        if mae < 0.05 {
-            return Err(format!(
-                "Stand {label} produced near-zero GPU change ({mae:.4})"
-            ));
-        }
+        disable_stand_override(&mut off_pp, find);
+        measure_stand_delta(label, world, renderer, &mut view, off_pp, active_pp, slate)?;
+    }
+    let mb_vol = volumes
+        .iter()
+        .find(|v| v.bounds.is_some() && v.overrides.motion_blur_amount.is_some_and(|a| a > 0.))
+        .ok_or("Missing motion_blur stand volume")?;
+    let (mb_cam, mb_view) = stand_view(mb_vol, pose)?;
+    let mb_pp = world.post_process_settings(mb_view.origin, base_settings.clone());
+    measure_motion_blur_delta(world, renderer, mb_cam, mb_pp, slate)?;
+    check_blendable_stands(world, volumes, renderer, pose, base_settings, slate)
+}
+
+/// Verify parsed level volumes across all classes in Level_Volumes.
+fn volumes_stands(world: &UWorld) -> Result<(), String> {
+    use ue_engine::volume::ELevelVolumeKind;
+    let partition = world
+        .partition
+        .as_ref()
+        .ok_or("Missing volumes partition")?;
+    let mut counts = std::collections::BTreeMap::new();
+    for vol in &partition.volumes {
+        *counts.entry(format!("{:?}", vol.kind)).or_insert(0usize) += 1;
+    }
+    eprintln!("Level_Volumes classes={counts:?}");
+    let cull = partition
+        .volumes
+        .iter()
+        .find(|v| v.kind == ELevelVolumeKind::CullDistance)
+        .ok_or("Missing CullDistanceVolume in Level_Volumes")?;
+    let center = cull
+        .bounds
+        .as_ref()
+        .ok_or("Missing CullDistanceVolume bounds")?
+        .center
+        .map(|c| c as f32);
+    if cull.cull_distance_for(center, 50., 0.).is_none() {
+        return Err("CullDistanceVolume returned None inside bounds".into());
     }
     Ok(())
 }

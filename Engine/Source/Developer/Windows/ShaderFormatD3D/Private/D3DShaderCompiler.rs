@@ -170,6 +170,9 @@ pub fn compile(root: &Path, editor_material: Option<&str>) -> Result<(), String>
         FGlobalShader::fog_integrate(),
         FGlobalShader::height_fog(),
         FGlobalShader::bloom(),
+        FGlobalShader::ambient_cubemap_composite(),
+        FGlobalShader::lens_flare_downsample(),
+        FGlobalShader::motion_blur_apply(),
         FGlobalShader::scene_half_res(),
         FGlobalShader::histogram_clear(),
         FGlobalShader::histogram(),
@@ -202,6 +205,18 @@ pub fn compile(root: &Path, editor_material: Option<&str>) -> Result<(), String>
             library.as_ref(),
         )
         .map_err(|e| format!("Compile global stage: {e}"))?;
+    }
+    for shader in [
+        FGlobalShader::lens_flare_blur_vertex(),
+        FGlobalShader::lens_flare_blur_pixel(),
+        FGlobalShader::lens_flare_composite_vertex(),
+        FGlobalShader::lens_flare_composite_pixel(),
+        FGlobalShader::post_process_material_composite(),
+    ] {
+        let entry = shader.entry;
+        let output = shader.output(root);
+        compile_stage(root, &dxc, &compiler_key, shader, &output, None, None)
+            .map_err(|e| format!("Compile post-process shader {entry}: {e}"))?;
     }
     Ok(())
 }
@@ -934,6 +949,12 @@ fn compile_stage(
         .map_err(|e| format!("Volume shader dependency: {e}"))?;
     let bloom = resolve(root, "/Engine/Private/PostProcessBloom.usf")
         .map_err(|e| format!("Resolve bloom: {e}"))?;
+    let ambient_cubemap = resolve(root, "/Engine/Private/AmbientCubemapComposite.usf")
+        .map_err(|e| format!("Resolve ambient cubemap shader: {e}"))?;
+    let lens_flares = resolve(root, "/Engine/Private/PostProcessLensFlares.usf")
+        .map_err(|e| format!("Resolve lens flares shader: {e}"))?;
+    let motion_blur = resolve(root, "/Engine/Private/MotionBlur/MotionBlurApply.usf")
+        .map_err(|e| format!("Resolve motion blur shader: {e}"))?;
     let eye = resolve(root, "/Engine/Private/PostProcessEyeAdaptation.usf")
         .map_err(|e| format!("Exposure include: {e}"))?;
     let reflection_temporal = resolve(
@@ -1119,6 +1140,9 @@ fn compile_stage(
         &atmosphere,
         &hzb,
         &bloom,
+        &ambient_cubemap,
+        &lens_flares,
+        &motion_blur,
         &eye,
         &lut,
         &authoring,

@@ -127,12 +127,12 @@ impl FHLSLMaterialTranslator {
         attachment: usize,
         view_size_slot: Option<usize>,
     ) -> Result<(String, Option<String>), String> {
-        if attachment != 4 {
+        if !matches!(attachment, 4 | 9) {
             let fallback = match (op, b, t) {
                 (67, _, 4) => "float3(1,1,1)",
                 (67, _, _) => return Ok((String::new(), Some("float4(0,0,0,1)".to_owned()))),
-                (68, 0, 4) => "float3(1,1,1)",
-                (68, 0, _) => return Ok((String::new(), Some("float4(0,0,0,1)".to_owned()))),
+                (68, 0 | 4, 4) => "float3(1,1,1)",
+                (68, 0 | 4, _) => return Ok((String::new(), Some("float4(0,0,0,1)".to_owned()))),
                 (68, 3, _) => "float3(0,0,0)",
                 _ => "float3(1000000,1000000,1000000)",
             };
@@ -168,6 +168,29 @@ impl FHLSLMaterialTranslator {
                 )
             }
         };
+        if matches!((op, b), (68, 4)) {
+            expressions.push_str(&format!(
+                "float2 sc{reg}=clamp({uv}*MaterialUniforms[{vs}].xy-0.5,0.0,MaterialUniforms[{vs}].xy-1.0);
+int2 p0_{reg}=int2(floor(sc{reg}));
+int2 p1_{reg}=min(p0_{reg}+1,int2(MaterialUniforms[{vs}].xy)-1);
+float2 f{reg}=sc{reg}-float2(p0_{reg});
+uint2 b00_{reg}=SceneColorBuffer.Load2((uint(p0_{reg}.y)*uint(MaterialUniforms[{vs}].x)+uint(p0_{reg}.x))*8u);
+uint2 b10_{reg}=SceneColorBuffer.Load2((uint(p0_{reg}.y)*uint(MaterialUniforms[{vs}].x)+uint(p1_{reg}.x))*8u);
+uint2 b01_{reg}=SceneColorBuffer.Load2((uint(p1_{reg}.y)*uint(MaterialUniforms[{vs}].x)+uint(p0_{reg}.x))*8u);
+uint2 b11_{reg}=SceneColorBuffer.Load2((uint(p1_{reg}.y)*uint(MaterialUniforms[{vs}].x)+uint(p1_{reg}.x))*8u);
+float4 c00_{reg}=float4(f16tof32(uint3(b00_{reg}.x&65535u,b00_{reg}.x>>16,b00_{reg}.y&65535u)),f16tof32(b00_{reg}.y>>16));
+float4 c10_{reg}=float4(f16tof32(uint3(b10_{reg}.x&65535u,b10_{reg}.x>>16,b10_{reg}.y&65535u)),f16tof32(b10_{reg}.y>>16));
+float4 c01_{reg}=float4(f16tof32(uint3(b01_{reg}.x&65535u,b01_{reg}.x>>16,b01_{reg}.y&65535u)),f16tof32(b01_{reg}.y>>16));
+float4 c11_{reg}=float4(f16tof32(uint3(b11_{reg}.x&65535u,b11_{reg}.x>>16,b11_{reg}.y&65535u)),f16tof32(b11_{reg}.y>>16));
+float4 pp{reg}=lerp(lerp(c00_{reg},c10_{reg},f{reg}.x),lerp(c01_{reg},c11_{reg},f{reg}.x),f{reg}.y);
+"
+            ));
+            return Ok(if t == 4 {
+                (format!("pp{reg}.www"), None)
+            } else {
+                (String::new(), Some(format!("pp{reg}")))
+            });
+        }
         Ok(match (op, b, t) {
             (66, _, _) | (68, 1, 0 | 3) => (depth_load("OpaqueDepth", expressions), None),
             (67, _, _) => color_load(t == 4, expressions),
@@ -206,7 +229,7 @@ impl FHLSLMaterialTranslator {
             } else if program.dims.get(r) == Some(&1)
                 || matches!(
                     program.instructions[r][0] as u8,
-                    13 | 28 | 29 | 34 | 45 | 62 | 66 | 70
+                    13 | 28 | 29 | 34 | 45 | 62 | 66 | 70 | 76..=79
                 )
                 || (program.instructions[r][0] == 0.
                     && program.instructions[r][1] == program.instructions[r][2]
@@ -407,6 +430,9 @@ Out.MRT[2]=Capture.Target2;
         if (program.domain == super::EMaterialDomain::DeferredDecal) != (attachment == 8) {
             return Ok(None);
         }
+        if (program.domain == super::EMaterialDomain::PostProcess) != (attachment == 9) {
+            return Ok(None);
+        }
         let decal_outputs = if attachment == 8 {
             program.decal_outputs()
         } else {
@@ -456,7 +482,7 @@ Out.MRT[2]=Capture.Target2;
                 }
             }
             5 => {}
-            4 | 7 => {
+            4 | 7 | 9 => {
                 if let Some(emission) = program.emissive_output {
                     live[emission] = true;
                 }
@@ -519,12 +545,14 @@ Out.MRT[2]=Capture.Target2;
             separate_color: false,
             separate_extra_uv: false,
             extra_uv: [0; 2],
-            scene_depth: matches!(attachment, 4)
+            scene_depth: matches!(attachment, 4 | 9)
                 && any_live(&|op, row| op == 49 || op == 66 || (op == 68 && row[2] == 1.)),
-            scene_color: attachment == 4
-                && any_live(&|op, row| op == 67 || (op == 68 && row[2] == 0.)),
-            custom_depth: attachment == 4 && any_live(&|op, row| op == 68 && row[2] == 2.),
-            custom_stencil: attachment == 4 && any_live(&|op, row| op == 68 && row[2] == 3.),
+            scene_color: matches!(attachment, 4 | 9)
+                && any_live(&|op, row| op == 67 || (op == 68 && (row[2] == 0. || row[2] == 4.))),
+            custom_depth: matches!(attachment, 4 | 9)
+                && any_live(&|op, row| op == 68 && row[2] == 2.),
+            custom_stencil: matches!(attachment, 4 | 9)
+                && any_live(&|op, row| op == 68 && row[2] == 3.),
             view_size: any_live(&|op, row| {
                 (op == 64 && row[1] == 0.)
                     || matches!(op, 65..=68)
@@ -693,7 +721,7 @@ Out.MRT[2]=Capture.Target2;
                 8 => format!("abs(r{a})"),
                 9 => format!("saturate(r{a})"),
                 10 => format!("lerp(r{a},r{b},r{t})"),
-                11 | 14 => {
+                11 | 14 | 76..=79 => {
                     let index = z as usize;
                     if index as f32 != z || index >= program.textures.len() {
                         return Err(format!("Invalid texture at expression {i}"));
@@ -706,14 +734,21 @@ Out.MRT[2]=Capture.Target2;
                         result.textures.push(index);
                         id
                     };
-                    let channel = ["rgb", "rrr", "ggg", "bbb", "aaa"][b];
-                    let sample = format!(
-                        "Texture2DSample(MaterialTexture{binding},MaterialSampler,r{a}.xy)"
-                    );
-                    if op == 14 {
-                        format!("UnpackNormalMap({sample}).{channel}")
+                    if op >= 76 {
+                        let channel = op - 76;
+                        format!(
+                            "AntialiasedTextureMask(MaterialTexture{binding},MaterialSampler,r{a}.xy,{y:?},{channel}).xxx"
+                        )
                     } else {
-                        format!("{sample}.{channel}")
+                        let channel = ["rgb", "rrr", "ggg", "bbb", "aaa"][b];
+                        let sample = format!(
+                            "Texture2DSample(MaterialTexture{binding},MaterialSampler,r{a}.xy)"
+                        );
+                        if op == 14 {
+                            format!("UnpackNormalMap({sample}).{channel}")
+                        } else {
+                            format!("{sample}.{channel}")
+                        }
                     }
                 }
                 12 => {
@@ -930,6 +965,16 @@ Out.MRT[2]=Capture.Target2;
             if program.blend != super::EBlendMode::Modulate {
                 return Err("Non-modulating surface in modulation pass".into());
             }
+            let color = program
+                .emissive_output
+                .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));
+            code.push_str(&format!("Out.MRT[0]=float4({color},1);\n"));
+            if !helpers.is_empty() {
+                result.expressions = format!("{helpers}// --- MAIN ---\n{}", result.expressions);
+            }
+            return Ok(Some(result));
+        }
+        if attachment == 9 {
             let color = program
                 .emissive_output
                 .map_or_else(|| "float3(0,0,0)".to_owned(), |r| format!("r{r}"));

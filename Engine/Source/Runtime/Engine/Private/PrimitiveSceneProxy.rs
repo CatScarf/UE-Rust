@@ -5,6 +5,8 @@ pub struct FPrimitiveSceneProxy {
     pub cast_dynamic_shadow: bool,
     pub render_in_main_pass: bool,
     pub max_draw_distance: f32,
+    pub allow_cull_distance_volume: bool,
+    pub static_mobility: bool,
     pub casts_dynamic_indirect_shadow: bool,
     pub dynamic_indirect_shadow_min_visibility: f32,
     pub distance_field_self_shadow_bias: Option<f32>,
@@ -67,6 +69,8 @@ impl From<UPrimitiveComponent> for FPrimitiveSceneProxy {
             } else {
                 f32::MAX
             },
+            allow_cull_distance_volume: source.allow_cull_distance_volume,
+            static_mobility: source.mobility == crate::scene_component::EComponentMobility::Static,
             casts_dynamic_indirect_shadow: source.cast_dynamic_shadow
                 && source.cast_shadow
                 && source.cast_distance_field_indirect_shadow

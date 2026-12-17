@@ -5,9 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use ue_core::transform::FQuat;
 use ue_engine::post_process_volume::{
-    APostProcessVolume, EPostProcessTextureOverride, FPostProcessOverrides, FVolumeBounds,
+    APostProcessVolume, EPostProcessCubeOverride, EPostProcessTextureOverride,
+    FPostProcessOverrides, FVolumeBounds,
 };
-use ue_engine::{EViewModeIndex, FPostProcessSettings, FPostProcessTexture2D, FSceneView};
+use ue_engine::volume::ELevelVolumeKind;
+use ue_engine::volume::{FCullDistanceSizePair, FCullDistanceVolume, FLevelVolume};
+use ue_engine::{
+    EViewModeIndex, FPostProcessSettings, FPostProcessTexture2D, FPostProcessTextureCube,
+    FSceneView,
+};
 
 /// Construct one typed serialized property tag for post-process override decoding tests.
 fn make_tag<'a>(name: &str, ty: &str, flags: u8, data: &'a [u8]) -> FPropertyTag<'a> {
@@ -243,7 +249,155 @@ pub fn controls() -> Result<(), String> {
         .ok_or("Missing eye adaptation parameters after LUT clear")?;
     assert_eq!(cleared.color_correction.grading_lut[0], 0.);
     assert_eq!(cleared.color_correction.white_balance[3], 0.);
+    check_batch5b_controls()?;
     Ok(())
+}
+
+/// Build a minimal valid RGBA16F cubemap contributor for fast unit tests.
+fn fake_pp_cube(digest: u64, color: [f32; 3]) -> (FPostProcessTextureCube, [f32; 3]) {
+    let mips: Vec<Vec<u8>> = (0..6)
+        .flat_map(|_| vec![vec![0u8; 4 * 4 * 8], vec![0u8; 2 * 2 * 8], vec![0u8; 8]])
+        .collect();
+    (
+        FPostProcessTextureCube {
+            digest,
+            size: 4,
+            mips: Arc::from(mips),
+        },
+        color,
+    )
+}
+
+/// Verify ambient cubemaps, lens flare parameters, motion blur settings, and volume culling.
+fn check_batch5b_controls() -> Result<(), String> {
+    check_cubemap_and_lens_flare()?;
+    check_volume_kinds_and_cull();
+    Ok(())
+}
+
+/// Verify ambient cubemap accumulation, lens flare scaling, and motion blur fields.
+fn check_cubemap_and_lens_flare() -> Result<(), String> {
+    let mut settings = FPostProcessSettings::default();
+    let (cube_tex, _) = fake_pp_cube(0x9abc, [1., 1., 1.]);
+    let mut tints = [[1., 1., 1., 0.5]; 8];
+    tints[0] = [1.0, 0.2, 0.1, 0.25];
+    let vol = APostProcessVolume {
+        unbound: true,
+        overrides: FPostProcessOverrides {
+            ambient_cubemap: Some(EPostProcessCubeOverride::Loaded(cube_tex)),
+            ambient_cubemap_intensity: Some(2.5),
+            ambient_cubemap_tint: Some([0.8, 0.6, 0.4]),
+            lens_flare_intensity: Some(1.5),
+            lens_flare_tint: Some([0.9, 0.7, 0.5]),
+            lens_flare_tints: Some(tints),
+            lens_flare_bokeh_size: Some(6.0),
+            lens_flare_threshold: Some(4.0),
+            motion_blur_amount: Some(0.75),
+            motion_blur_max: Some(10.0),
+            motion_blur_target_fps: Some(60),
+            motion_blur_per_object_size: Some(0.5),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    vol.apply([0.; 3], &mut settings);
+    assert_eq!(settings.contributing_cubemaps.len(), 1);
+    assert!((settings.contributing_cubemaps[0].color[0] - 2.0).abs() < 1e-5);
+    assert!((settings.contributing_cubemaps[0].color[1] - 1.5).abs() < 1e-5);
+    assert!((settings.contributing_cubemaps[0].color[2] - 1.0).abs() < 1e-5);
+    let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 1280, 720), 0., 0., 1.);
+    view.mode = EViewModeIndex::Lit;
+    view.post_process = settings.clone();
+    let p = renderer::eye_adaptation::parameters(
+        &view,
+        true,
+        ue_engine::scalability::FQualityLevels::default(),
+    )
+    .ok_or("Missing eye adaptation parameters")?;
+    let lf = p.lens_flares.ok_or("Missing lens flare RHI parameters")?;
+    assert!((lf.intensity - 1.5 * view.post_process.bloom_intensity).abs() < 1e-5);
+    assert!(
+        lf.tints[0]
+            .iter()
+            .zip([1., 0.2, 0.1, 0.25])
+            .all(|(a, b)| (a - b).abs() < 1e-5)
+    );
+    assert_eq!(lf.bokeh_size, 6.0);
+    assert_eq!(lf.threshold, 4.0);
+    assert_eq!(settings.motion_blur_amount, 0.75);
+    assert_eq!(settings.motion_blur_target_fps, 60);
+    Ok(())
+}
+
+/// Verify level volume class mapping and CullDistanceVolume containment lookups.
+fn check_volume_kinds_and_cull() {
+    for (class, expected) in [
+        ("BlockingVolume", ELevelVolumeKind::Blocking),
+        ("CullDistanceVolume", ELevelVolumeKind::CullDistance),
+        (
+            "LightmassImportanceVolume",
+            ELevelVolumeKind::LightmassImportance,
+        ),
+        (
+            "LightmassCharacterIndirectDetailVolume",
+            ELevelVolumeKind::LightmassCharacterIndirectDetail,
+        ),
+        ("PainCausingVolume", ELevelVolumeKind::PainCausing),
+        ("PhysicsVolume", ELevelVolumeKind::Physics),
+        (
+            "PrecomputedVisibilityVolume",
+            ELevelVolumeKind::PrecomputedVisibility,
+        ),
+        (
+            "PrecomputedVisibilityOverrideVolume",
+            ELevelVolumeKind::PrecomputedVisibilityOverride,
+        ),
+    ] {
+        assert_eq!(ELevelVolumeKind::from_class(class), Some(expected));
+    }
+    assert!(ELevelVolumeKind::from_class("PostProcessVolume").is_none());
+    let cull_vol = FLevelVolume {
+        kind: ELevelVolumeKind::CullDistance,
+        label: "CullTest".into(),
+        guid: [1; 4],
+        bounds: Some(FVolumeBounds {
+            center: [0.; 3],
+            orientation: FQuat([0., 0., 0., 1.]),
+            extent: [500.; 3],
+            size: 1e9,
+        }),
+        cull_distance: Some(FCullDistanceVolume {
+            enabled: true,
+            cull_distances: vec![
+                FCullDistanceSizePair {
+                    size: 50.,
+                    cull_distance: 800.,
+                },
+                FCullDistanceSizePair {
+                    size: 300.,
+                    cull_distance: 2400.,
+                },
+            ],
+        }),
+        physics: None,
+    };
+    assert!(
+        cull_vol
+            .cull_distance_for([900., 0., 0.], 20., 0.)
+            .is_none()
+    );
+    assert_eq!(
+        cull_vol.cull_distance_for([10., 0., 0.], 25., 0.),
+        Some(800.)
+    );
+    assert_eq!(
+        cull_vol.cull_distance_for([10., 0., 0.], 160., 3000.),
+        Some(2400.)
+    );
+    assert_eq!(
+        cull_vol.cull_distance_for([10., 0., 0.], 160., 1200.),
+        Some(1200.)
+    );
 }
 
 /// Exercise mounted UE6 white-balance/3D-LUT shader extraction and 2D engine textures.
@@ -301,5 +455,17 @@ pub fn engine_assets() -> Result<(), String> {
     };
     assert_eq!(dirt.extent, [2048, 1024]);
     assert!(dirt.srgb);
+
+    let cube_bytes =
+        std::fs::read(root.join("Content/MapTemplates/Sky/DaylightAmbientCubemap.uasset"))
+            .map_err(|e| format!("Read DaylightAmbientCubemap: {e}"))?;
+    let cube = ue_engine::materials::texture::UTexture2D::half_float_cube_source(&cube_bytes)?;
+    assert_eq!(cube.width, 512);
+    assert!(cube.faces.iter().all(|f| f.len() == 512 * 512));
+    assert_eq!(cube.mip_chain().len(), 60);
+
+    let mut compiler = shader_format_d3d::FMaterialShaderCompiler::default();
+    let pp_vs = compiler.compile_post_process_vertex()?;
+    assert!(pp_vs.starts_with(b"DXBC"));
     Ok(())
 }

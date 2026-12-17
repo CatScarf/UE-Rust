@@ -364,6 +364,38 @@ pub struct FPostProcessTexture2D {
     pub rgba: std::sync::Arc<[u8]>,
 }
 
+/// Immutable R16G16B16A16F cubemap mip chain keyed by content hash for ambient IBL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FPostProcessTextureCube {
+    pub digest: u64,
+    pub size: u32,
+    pub mips: std::sync::Arc<[Vec<u8>]>,
+}
+
+/// Blended ambient cubemap contributor stored after volume evaluation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FAmbientCubemapEntry {
+    pub color: [f32; 3],
+    pub texture: FPostProcessTextureCube,
+}
+
+/// Weighted post-process material pass queued after tone/color setup or before tonemapping.
+#[derive(Clone)]
+pub struct FWeightedBlendable {
+    pub weight: f32,
+    pub program: std::sync::Arc<crate::material_compiler::FMaterialProgram>,
+}
+
+impl std::fmt::Debug for FWeightedBlendable {
+    /// Summarize blendable weight and instruction count for diagnostic formatting.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FWeightedBlendable")
+            .field("weight", &self.weight)
+            .field("instructions", &self.program.instructions.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FPostProcessSettings {
     pub lumen_gi: bool,
@@ -435,6 +467,21 @@ pub struct FPostProcessSettings {
     pub auto_exposure_speed_down: f32,
     pub histogram_log_min: f32,
     pub histogram_log_max: f32,
+    pub ambient_cubemap: Option<FPostProcessTextureCube>,
+    pub ambient_cubemap_intensity: f32,
+    pub ambient_cubemap_tint: [f32; 3],
+    pub contributing_cubemaps: Vec<FAmbientCubemapEntry>,
+    pub lens_flare_intensity: f32,
+    pub lens_flare_tint: [f32; 3],
+    pub lens_flare_tints: [[f32; 4]; 8],
+    pub lens_flare_bokeh_size: f32,
+    pub lens_flare_threshold: f32,
+    pub lens_flare_bokeh_shape: Option<FPostProcessTexture2D>,
+    pub motion_blur_amount: f32,
+    pub motion_blur_max: f32,
+    pub motion_blur_target_fps: i32,
+    pub motion_blur_per_object_size: f32,
+    pub weighted_blendables: Vec<FWeightedBlendable>,
 }
 
 impl Default for FPostProcessSettings {
@@ -510,11 +557,69 @@ impl Default for FPostProcessSettings {
             auto_exposure_speed_down: 1.,
             histogram_log_min: -8.,
             histogram_log_max: 4.,
+            ambient_cubemap: None,
+            ambient_cubemap_intensity: 1.,
+            ambient_cubemap_tint: [1.; 3],
+            contributing_cubemaps: Vec::new(),
+            lens_flare_intensity: 1.,
+            lens_flare_tint: [1.; 3],
+            lens_flare_tints: [
+                [1., 0.8, 0.4, 0.6],
+                [1., 1., 0.6, 0.53],
+                [0.8, 0.8, 1., 0.46],
+                [0.5, 1., 0.4, 0.39],
+                [0.5, 0.8, 1., 0.31],
+                [0.9, 1., 0.8, 0.27],
+                [1., 0.8, 0.4, 0.22],
+                [0.9, 0.7, 0.7, 0.15],
+            ],
+            lens_flare_bokeh_size: 3.,
+            lens_flare_threshold: 8.,
+            lens_flare_bokeh_shape: None,
+            motion_blur_amount: 0.5,
+            motion_blur_max: 5.,
+            motion_blur_target_fps: 30,
+            motion_blur_per_object_size: 0.,
+            weighted_blendables: Vec::new(),
         }
     }
 }
 
 impl FPostProcessSettings {
+    /// Blend an ambient cubemap entry using FFinalPostProcessSettings::UpdateEntry attenuation rules.
+    pub fn update_ambient_cubemap_entry(
+        &mut self,
+        texture: FPostProcessTextureCube,
+        color: [f32; 3],
+        weight: f32,
+    ) {
+        let mut existing = false;
+        let weight = weight.clamp(0., 1.);
+        for entry in &mut self.contributing_cubemaps {
+            if entry.texture.digest == texture.digest {
+                for (dst, &src) in entry.color.iter_mut().zip(&color) {
+                    *dst += (src - *dst) * weight;
+                }
+                existing = true;
+            } else {
+                for dst in &mut entry.color {
+                    *dst *= 1. - weight;
+                }
+            }
+        }
+        self.contributing_cubemaps
+            .retain(|e| e.color.into_iter().any(|c| c.abs() >= 1e-6));
+        if !existing {
+            let scaled = color.map(|c| c * weight);
+            if scaled.into_iter().any(|c| c.abs() >= 1e-6) {
+                self.contributing_cubemaps.push(FAmbientCubemapEntry {
+                    color: scaled,
+                    texture,
+                });
+            }
+        }
+    }
+
     /// Read the project exposure compensation from renderer settings.
     pub fn from_config(config: &ue_core::config::FConfigFile) -> Result<Self, String> {
         let mut settings = Self {

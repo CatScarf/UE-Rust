@@ -82,6 +82,7 @@ impl FInstanceCullingHistory {
 pub struct FPreviousViewInfo {
     pub(crate) origin: [f64; 3],
     pub(crate) axes: [[f64; 3]; 3],
+    pub(crate) matrices: ue_engine::FViewMatrices,
     pub(crate) last_render_time: f32,
 }
 
@@ -91,6 +92,7 @@ impl FPreviousViewInfo {
         Self {
             origin: view.origin.map(f64::from),
             axes: view.view_axes(),
+            matrices: view.history_projection(),
             last_render_time: real_time,
         }
     }

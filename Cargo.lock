@@ -1402,6 +1402,7 @@ dependencies = [
  "mesh-utilities",
  "movie-scene",
  "nanite-builder",
+ "navigation-system",
  "niagara",
  "oodle-data-compression",
  "parking_lot",

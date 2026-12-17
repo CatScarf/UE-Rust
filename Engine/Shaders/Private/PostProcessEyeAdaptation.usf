@@ -330,6 +330,7 @@ void EyeAdaptationCS(uint lane:SV_GroupIndex)
 #include "PostProcessBloom.usf"
 
 Texture2D<float4> BloomDirtMaskTexture : register(t57);
+Texture2D<float4> LensFlareTexture : register(t62);
 
 // Bilinearly sample packed HDR scene color at normalized primary viewport coordinates.
 float3 SampleTonemapSceneColor(float2 uv)
@@ -373,10 +374,16 @@ void TonemapCS(uint3 id:SV_DispatchThreadID)
     }
     float3 bloom=0;
     uint2 bloomSize=BloomExtent(ExposurePercentiles.x);
-    if(all(bloomSize>0))
+    bool hasBloom=all(bloomSize>0);
+    bool hasLensFlares=(ReflectionTraceFlags&2u)!=0;
+    if(hasBloom || hasLensFlares)
     {
-        float3 rawBloom=BloomSample(uv,bloomSize,true,true);
-        if(ReflectionTraceFlags!=0)
+        float3 rawBloom=hasBloom?BloomSample(uv,bloomSize,true,true):0;
+        if(hasLensFlares)
+        {
+            rawBloom+=LensFlareTexture.SampleLevel(RadianceCacheSampler,uv,0).rgb;
+        }
+        if((ReflectionTraceFlags&1u)!=0)
         {
             float3 dirt=BloomDirtMaskTexture.SampleLevel(RadianceCacheSampler,uv,0).rgb;
             rawBloom*=1.0+dirt*float3(ReflectionMaxRoughness,ReflectionFadeLength,ReflectionIntensity);

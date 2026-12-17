@@ -593,7 +593,7 @@ impl ULevel {
             class,
             label,
             relative,
-            editor: None,
+            editor: runtime.clone(),
             runtime,
             parent: [0; 4],
             folder: [0; 4],
@@ -715,6 +715,18 @@ impl ULevel {
                     )
                     .map_err(|e| format!("Volume: {e}"))?,
                 )
+            }
+            "BrushComponent" => {
+                if let Some(volume) = crate::volume::FLevelVolume::read(
+                    bytes,
+                    Some(package),
+                    actor,
+                    world.transforms[i],
+                )
+                .map_err(|e| format!("Level volume {}: {e}", actor.label))?
+                {
+                    world.volumes.push(volume);
+                }
             }
             _ => {}
         }

@@ -292,4 +292,20 @@ impl FD3D12DynamicRHI {
         }
         Ok(())
     }
+
+    /// Emit a global UAV barrier ordering prior unordered writes on the direct command list.
+    pub(super) fn uav_barrier(list: &ID3D12GraphicsCommandList) {
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER::default()),
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Null UAV barriers are unconditionally valid to order prior GPU UAV dispatches.
+        unsafe {
+            list.ResourceBarrier(&[barrier]);
+        }
+    }
 }

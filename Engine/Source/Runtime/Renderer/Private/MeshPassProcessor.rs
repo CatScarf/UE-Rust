@@ -237,8 +237,10 @@ impl FMeshMaterialShader {
             roughness: program.roughness,
         });
         let decal = attachment == 8;
+        let post_process = attachment == 9;
         let vertex_source = if attachment != 6
             && !decal
+            && !post_process
             && let Some(vs) = &program.vertex_shader
             && let Some(source) = vs
                 .hlsl_with_interpolants(graph.separate_color, graph.separate_extra_uv)
@@ -257,6 +259,8 @@ impl FMeshMaterialShader {
         };
         let vertex_code = if decal {
             Some(cache.decal_vertex_bytecode()?)
+        } else if post_process {
+            Some(cache.post_process_vertex_bytecode()?)
         } else {
             vertex_source
                 .map(|source| {
@@ -267,6 +271,7 @@ impl FMeshMaterialShader {
                 .transpose()?
         };
         if !decal
+            && !post_process
             && (graph.uses_uv
                 || (vertex_code.is_some()
                     && program.vertex_shader.as_ref().is_some_and(|v| v.uses_uv())))
@@ -301,6 +306,14 @@ impl FMeshMaterialShader {
                     !program.parameters.is_empty(),
                 )
                 .map_err(|e| format!("Compile decal material: {e}"))?
+        } else if post_process {
+            cache
+                .post_process_bytecode(
+                    graph.expressions,
+                    resources.len(),
+                    !program.parameters.is_empty(),
+                )
+                .map_err(|e| format!("Compile post process material: {e}"))?
         } else {
             cache
                 .bytecode(
@@ -398,6 +411,10 @@ struct FMaterialTextureCache {
     decal_vertex: Option<Arc<Vec<u8>>>,
     #[cfg(windows)]
     dynamic_decal: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
+    #[cfg(windows)]
+    post_process_vertex: Option<Arc<Vec<u8>>>,
+    #[cfg(windows)]
+    dynamic_post_process: std::collections::BTreeMap<(String, usize), Arc<Vec<u8>>>,
     resources: std::collections::BTreeMap<TextureKey, Weak<FRHIGBufferTexture>>,
 }
 
@@ -451,6 +468,44 @@ impl FMaterialTextureCache {
         );
         if dynamic {
             self.dynamic_decal.insert(key, bytes.clone());
+        }
+        Ok(bytes)
+    }
+
+    /// Cache the shared fullscreen post-process material vertex shader bytecode.
+    #[cfg(windows)]
+    fn post_process_vertex_bytecode(&mut self) -> Result<Arc<Vec<u8>>, String> {
+        if let Some(bytes) = &self.post_process_vertex {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile_post_process_vertex()
+                .map_err(|e| format!("Post process vertex bytecode: {e}"))?,
+        );
+        self.post_process_vertex = Some(bytes.clone());
+        Ok(bytes)
+    }
+
+    /// Compile and cache a BeforeTonemapping post-process material pixel shader permutation.
+    #[cfg(windows)]
+    fn post_process_bytecode(
+        &mut self,
+        source: String,
+        textures: usize,
+        dynamic: bool,
+    ) -> Result<Arc<Vec<u8>>, String> {
+        let key = (source, textures);
+        if dynamic && let Some(bytes) = self.dynamic_post_process.get(&key) {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(
+            self.compiler
+                .compile_post_process(&key.0, textures)
+                .map_err(|e| format!("Post process bytecode: {e}"))?,
+        );
+        if dynamic {
+            self.dynamic_post_process.insert(key, bytes.clone());
         }
         Ok(bytes)
     }
@@ -548,6 +603,17 @@ impl FMeshPassProcessor {
         let shader = self
             .permutation(program, 8)
             .map_err(|e| format!("Decal graph: {e}"))?;
+        Ok(shader.and_then(|s| s.pixel_shader))
+    }
+
+    /// Compile and cache a BeforeTonemapping post-process material pixel shader.
+    pub fn post_process_material(
+        &mut self,
+        program: &Arc<FMaterialProgram>,
+    ) -> Result<Option<Arc<rhi::FRHIMaterialShader>>, String> {
+        let shader = self
+            .permutation(program, 9)
+            .map_err(|e| format!("Post process graph: {e}"))?;
         Ok(shader.and_then(|s| s.pixel_shader))
     }
 

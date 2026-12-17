@@ -1,0 +1,62 @@
+// Compute camera-motion velocity blur across depth-aware samples in scene-linear HDR.
+[RootSignature(DEFERRED_ROOT)]
+[numthreads(8, 8, 1)]
+void MotionBlurCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= PrimaryExtent)) return;
+    uint index = id.y * PrimaryExtent.x + id.x;
+    float3 center = DecodePostColor(ReflectionSceneColor[index]);
+    float2 uv = (float2(id.xy) + 0.5) / float2(PrimaryExtent);
+    int3 at = int3(min(uint2(uv * ViewExtent), ViewExtent - 1), 0);
+    float devZ = SceneDepthTexture.Load(at);
+    float2 screenPos = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4x4 clipToPrevClip = float4x4(PreviousEye, PreviousRight, PreviousUp, PreviousForward);
+    float4 prevClip = mul(float4(screenPos, devZ, 1.0), clipToPrevClip);
+    float2 prevScreen = abs(prevClip.w) > 1e-6 ? (prevClip.xy / prevClip.w) : screenPos;
+    float2 ndcVel = screenPos - prevScreen;
+    float amount = ReflectionMaxRoughness;
+    float maxPct = ReflectionFadeLength * 0.01;
+    float timeScale = asfloat(ReflectionTraceFlags);
+    float velScale = timeScale * amount * 0.5;
+    float2 pixelVel = ndcVel * float2(float(PrimaryExtent.x) * 0.5 * velScale, -float(PrimaryExtent.y) * 0.5 * velScale);
+    float speed = length(pixelVel);
+    float maxPx = float(PrimaryExtent.x) * 0.5 * maxPct;
+    if (speed > maxPx && speed > 0)
+    {
+        pixelVel *= maxPx / speed;
+        speed = maxPx;
+    }
+    if (speed < 0.5)
+    {
+        SceneOutput[index] = EncodeSceneColor(center);
+        return;
+    }
+#if UE_EXTERNAL_BRDF
+    float jitter = InterleavedGradientNoise(float2(id.xy), 0.0) - 0.5;
+#else
+    float jitter = frac(52.9829189 * frac(dot(float2(id.xy), float2(0.06711056, 0.00583715)))) - 0.5;
+#endif
+    float centerDepth = SceneViewDepth(at);
+    if (centerDepth <= 0) centerDepth = 1e6;
+    float3 accum = center;
+    float totalWeight = 1.0;
+    const int steps = 4;
+    for (int i = 1; i <= steps; i++)
+    {
+        float tPos = (float(i) + jitter) / float(steps + 0.5);
+        float tNeg = (-float(i) + jitter) / float(steps + 0.5);
+        [unroll] for (int side = 0; side < 2; side++)
+        {
+            float t = (side == 0) ? tPos : tNeg;
+            int2 sp = clamp(int2(round(float2(id.xy) + pixelVel * t)), int2(0, 0), int2(PrimaryExtent) - 1);
+            float2 suv = (float2(sp) + 0.5) / float2(PrimaryExtent);
+            int3 sat = int3(min(uint2(suv * ViewExtent), ViewExtent - 1), 0);
+            float sampleDepth = SceneViewDepth(sat);
+            if (sampleDepth <= 0) sampleDepth = 1e6;
+            float depthWeight = saturate(1.0 - max(sampleDepth - centerDepth, 0.0) / max(centerDepth * 0.1, 1.0));
+            accum += DecodePostColor(ReflectionSceneColor[uint(sp.y) * PrimaryExtent.x + uint(sp.x)]) * depthWeight;
+            totalWeight += depthWeight;
+        }
+    }
+    SceneOutput[index] = EncodeSceneColor(accum / max(totalWeight, 1.0));
+}

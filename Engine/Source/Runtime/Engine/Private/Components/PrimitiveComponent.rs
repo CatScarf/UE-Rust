@@ -43,6 +43,8 @@ pub struct UPrimitiveComponent {
     pub distance_field_self_shadow_bias: f32,
     pub distance_field_indirect_shadow_min_visibility: f32,
     pub cached_max_draw_distance: f32,
+    pub ld_max_draw_distance: f32,
+    pub allow_cull_distance_volume: bool,
     pub cast_static_shadow: bool,
     pub cast_contact_shadow: bool,
     pub cast_far_shadow: bool,
@@ -86,6 +88,8 @@ impl Default for UPrimitiveComponent {
             distance_field_self_shadow_bias: 0.,
             distance_field_indirect_shadow_min_visibility: 0.,
             cached_max_draw_distance: 0.,
+            ld_max_draw_distance: 0.,
+            allow_cull_distance_volume: true,
             cast_static_shadow: true,
             cast_contact_shadow: true,
             cast_far_shadow: false,
@@ -155,6 +159,8 @@ enum EPrimitiveField {
     DistanceFieldSelfShadowBias,
     DistanceFieldIndirectShadowMinVisibility,
     CachedMaxDrawDistance,
+    LDMaxDrawDistance,
+    AllowCullDistanceVolume,
     BoundsScale,
     MinDrawDistance,
     Mobility,
@@ -259,6 +265,8 @@ impl UPrimitiveComponent {
             distance_field_indirect_shadow_min_visibility
         );
         inherit!(CachedMaxDrawDistance, cached_max_draw_distance);
+        inherit!(LDMaxDrawDistance, ld_max_draw_distance);
+        inherit!(AllowCullDistanceVolume, allow_cull_distance_volume);
         inherit!(BoundsScale, bounds_scale);
         inherit!(MinDrawDistance, min_draw_distance);
         inherit!(Mobility, mobility);
@@ -340,6 +348,10 @@ impl UPrimitiveComponent {
                 Field::OverrideDistanceFieldSelfShadowBias,
                 &mut self.override_distance_field_self_shadow_bias,
             ),
+            "bAllowCullDistanceVolume" => (
+                Field::AllowCullDistanceVolume,
+                &mut self.allow_cull_distance_volume,
+            ),
             _ => return Ok(()),
         };
         if tag.types.first().map(String::as_str) != Some("BoolProperty") {
@@ -382,6 +394,7 @@ impl UPrimitiveComponent {
                 "MinDrawDistance"
                 | "BoundsScale"
                 | "CachedMaxDrawDistance"
+                | "LDMaxDrawDistance"
                 | "DistanceFieldSelfShadowBias"
                 | "DistanceFieldIndirectShadowMinVisibility" => {
                     let value = f32::from_le_bytes(
@@ -399,6 +412,9 @@ impl UPrimitiveComponent {
                             Field::CachedMaxDrawDistance,
                             &mut self.cached_max_draw_distance,
                         ),
+                        "LDMaxDrawDistance" => {
+                            (Field::LDMaxDrawDistance, &mut self.ld_max_draw_distance)
+                        }
                         "DistanceFieldSelfShadowBias" => (
                             Field::DistanceFieldSelfShadowBias,
                             &mut self.distance_field_self_shadow_bias,

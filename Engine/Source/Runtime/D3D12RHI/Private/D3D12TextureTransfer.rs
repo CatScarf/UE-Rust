@@ -273,6 +273,92 @@ impl FD3D12DynamicRHI {
         .map_err(|e| format!("Upload half-float slices: {e}"))
     }
 
+    /// Build pitched RGBA16F footprints across six face-major cube mip chains.
+    fn cube_half_float_footprints(
+        size: u32,
+        num_mips: u16,
+        mips: &[Vec<u8>],
+    ) -> Result<(usize, Vec<FFootprint>), String> {
+        let expected = usize::from(num_mips) * 6;
+        if num_mips == 0 || mips.len() != expected {
+            return Err("Invalid half-float cube mip count".into());
+        }
+        let mut total = 0usize;
+        let mut footprints = Vec::with_capacity(expected);
+        for face in 0..6usize {
+            for mip in 0..usize::from(num_mips) {
+                let side = (size >> mip).max(1);
+                let idx = face * usize::from(num_mips) + mip;
+                let expected_bytes = side as usize * side as usize * 8;
+                if mips[idx].len() != expected_bytes {
+                    return Err(format!("Cube face {face} mip {mip} byte mismatch"));
+                }
+                let footprint =
+                    FFootprint::new(total, [side, side], DXGI_FORMAT_R16G16B16A16_FLOAT)
+                        .map_err(|e| format!("Half-float cube footprint: {e}"))?;
+                total = footprint.end;
+                footprints.push(footprint);
+            }
+        }
+        Ok((total, footprints))
+    }
+
+    /// Upload six face-major RGBA16F cubemap mip chains without normalization.
+    pub(super) fn upload_half_float_cube(
+        &mut self,
+        image: &mut FD3D12Texture,
+        size: u32,
+        mips: &[Vec<u8>],
+    ) -> Result<(), String> {
+        image
+            .check_owner(&self.device)
+            .map_err(|e| format!("Half-float cube upload: {e}"))?;
+        let num_mips = image.desc.num_mips;
+        let (total, footprints) = Self::cube_half_float_footprints(size, num_mips, mips)?;
+        let upload = self
+            .buffer(total, D3D12_HEAP_TYPE_UPLOAD)
+            .map_err(|e| format!("Half-float cube staging: {e}"))?;
+        let mut mapped = std::ptr::null_mut();
+        #[allow(unsafe_code)]
+        // SAFETY: Validated face/mip footprints fit disjoint spans of the staging buffer.
+        unsafe {
+            upload
+                .Map(0, Some(&D3D12_RANGE::default()), Some(&mut mapped))
+                .map_err(|e| format!("Map half-float cube upload: {e}"))?;
+            for (src, layout) in mips.iter().zip(&footprints) {
+                let row_bytes = layout.placed.Footprint.Width as usize * 8;
+                for (row, offset) in layout.rows().enumerate() {
+                    let start = row * row_bytes;
+                    std::ptr::copy_nonoverlapping(
+                        src[start..].as_ptr(),
+                        mapped.cast::<u8>().add(offset),
+                        row_bytes,
+                    );
+                }
+            }
+            upload.Unmap(0, None);
+        }
+        self.texture_commands(|list| {
+            for (index, layout) in footprints.iter().enumerate() {
+                let subresource = index as u16;
+                image.barrier(
+                    list,
+                    subresource,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                );
+                layout.record(list, image, subresource, &upload, Some([0, 0]));
+                image.barrier(
+                    list,
+                    subresource,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                );
+            }
+        })
+        .map_err(|e| format!("Upload half-float cube: {e}"))
+    }
+
     /// Return tightly packed RGBA texels after the selected mip reaches the readback heap.
     pub fn read_texture_2d(&mut self, image: &FD3D12Texture, mip: u16) -> Result<Vec<u8>, String> {
         image

@@ -93,6 +93,80 @@ impl FGlobalShader {
         }
     }
 
+    /// Composite an active HDR ambient cubemap additively onto deferred scene color.
+    pub fn ambient_cubemap_composite() -> Self {
+        Self {
+            entry: "AmbientCubemapCompositeCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Downsample half-resolution pre-exposed scene color into a quarter flare buffer.
+    pub fn lens_flare_downsample() -> Self {
+        Self {
+            entry: "LensFlareDownsampleCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Apply depth-aware camera-motion blur to scene-linear HDR lighting.
+    pub fn motion_blur_apply() -> Self {
+        Self {
+            entry: "MotionBlurCS",
+            ..Self::deferred()
+        }
+    }
+
+    /// Emit instanced thresholded bokeh quads for additive lens flare splatting.
+    pub fn lens_flare_blur_vertex() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessLensFlares.usf",
+            entry: "LensFlareBlurVS",
+            profile: "vs_6_0",
+            defines: &["-DLENS_FLARE_GRAPHICS=1"],
+        }
+    }
+
+    /// Multiply each splatted flare quad by the authored bokeh shape texture.
+    pub fn lens_flare_blur_pixel() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessLensFlares.usf",
+            entry: "LensFlareBlurPS",
+            profile: "ps_6_0",
+            defines: &["-DLENS_FLARE_GRAPHICS=1"],
+        }
+    }
+
+    /// Transform centered scaled burst quads for multi-layer lens flare composition.
+    pub fn lens_flare_composite_vertex() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessLensFlares.usf",
+            entry: "LensFlareCompositeVS",
+            profile: "vs_6_0",
+            defines: &["-DLENS_FLARE_GRAPHICS=1"],
+        }
+    }
+
+    /// Tint and radially mask each reflected burst layer onto the flare render target.
+    pub fn lens_flare_composite_pixel() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessLensFlares.usf",
+            entry: "LensFlareCompositePS",
+            profile: "ps_6_0",
+            defines: &["-DLENS_FLARE_GRAPHICS=1"],
+        }
+    }
+
+    /// Blend rendered post-process material output back into scene-linear HDR by weight.
+    pub fn post_process_material_composite() -> Self {
+        Self {
+            source: "/Engine/Private/PostProcessMaterialShaders.usf",
+            entry: "ComposePostProcessMaterialCS",
+            profile: "cs_6_0",
+            defines: &["-DPOST_PROCESS_COMPOSITE=1"],
+        }
+    }
+
     /// Downsample HDR scene color into the packed half-resolution post-process input.
     pub fn scene_half_res() -> Self {
         Self {

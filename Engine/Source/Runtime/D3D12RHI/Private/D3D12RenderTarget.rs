@@ -33,6 +33,7 @@ pub(super) struct FSceneTextures {
     compressed_surface_cache: bool,
     light_tables_key: Option<(bool, bool, Option<u64>)>,
     post_process_textures_key: Option<[Option<(u64, bool)>; 2]>,
+    ambient_cubemaps_key: Option<[Option<u64>; 4]>,
 }
 
 /// Retain seven diffuse polynomial vectors and one average brightness vector.
@@ -244,7 +245,7 @@ impl FSkyLightCapture {
     const FILTER_TABLE: u32 = Self::SETUP_TABLE + 1;
     const FIXUP_TABLE: u32 = Self::FILTER_TABLE + 1;
     const SAMPLE_TABLE: u32 = Self::FIXUP_TABLE + 1;
-    const BASE: u32 = FSceneTextures::BLOOM_DIRT_MASK_SLOT + 1;
+    const BASE: u32 = FSceneTextures::LENS_FLARE_SLOT + 1;
     const GBUFFER_COUNT: u32 = FSceneTextures::SAMPLED.len() as u32 + 1;
     const TABLE_SIZE: u32 = Self::GBUFFER_COUNT + 4 + radiance_cache::FProbeAtlas::DESCRIPTORS;
     const HEAP_SIZE: u32 = Self::BASE + Self::TABLE_SIZE * (Self::SAMPLE_TABLE + 1);
@@ -374,6 +375,8 @@ impl FSceneTextures {
     const IES_ATLAS_SLOT: u32 = Self::LTC_AMP_SLOT + 1;
     const GRADING_LUT_2D_SLOT: u32 = Self::IES_ATLAS_SLOT + 1;
     const BLOOM_DIRT_MASK_SLOT: u32 = Self::GRADING_LUT_2D_SLOT + 1;
+    const AMBIENT_CUBEMAP_SLOT: u32 = Self::BLOOM_DIRT_MASK_SLOT + 1;
+    const LENS_FLARE_SLOT: u32 = Self::AMBIENT_CUBEMAP_SLOT + 4;
 
     /// Publish compute output and shader inputs in the shared deferred descriptor heap.
     fn init_display_views(&self, device: &ID3D12Device) {
@@ -1065,6 +1068,7 @@ impl FSceneTextures {
             compressed_surface_cache: false,
             light_tables_key: None,
             post_process_textures_key: None,
+            ambient_cubemaps_key: None,
             color,
             images,
             depth,
@@ -1094,9 +1098,17 @@ impl FSceneTextures {
         );
         result.prepare_post_process_textures(
             device,
-            rhi.eye.active_texture(rhi.color_grading_lut.as_ref(), true),
-            rhi.eye.active_texture(rhi.bloom_dirt_mask.as_ref(), false),
+            rhi.eye.active_texture(
+                rhi.color_grading_lut.as_ref(),
+                super::texture::EPostProcessTextureSlot::GradingLut,
+            ),
+            rhi.eye.active_texture(
+                rhi.bloom_dirt_mask.as_ref(),
+                super::texture::EPostProcessTextureSlot::BloomDirtMask,
+            ),
         );
+        result.prepare_ambient_cubemaps(device, [None; 4]);
+        result.set_lens_flare_view(device, None);
         result.init_grading_views(device);
         result.init_display_views(device);
         result.init_sky_tables(device);
@@ -1209,6 +1221,73 @@ impl FSceneTextures {
         self.post_process_textures_key = Some(key);
     }
 
+    /// Install or clear up to four HDR ambient cubemap SRVs at t58..t61 when active digests change.
+    pub(super) fn prepare_ambient_cubemaps(
+        &mut self,
+        device: &ID3D12Device,
+        cubes: [Option<(u64, &FD3D12Texture)>; 4],
+    ) {
+        let key = cubes.map(|c| c.map(|(d, _)| d));
+        if self.ambient_cubemaps_key == Some(key) {
+            return;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: Reserved slots t58..t61 remain initialized with valid cube SRVs for Tier 1 binding.
+        unsafe {
+            let base = self.srv.GetCPUDescriptorHandleForHeapStart();
+            let stride = self.srv_stride as usize;
+            for (index, entry) in cubes.iter().enumerate() {
+                let slot = D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: base.ptr + (Self::AMBIENT_CUBEMAP_SLOT as usize + index) * stride,
+                };
+                let mip_levels = entry.map_or(1, |(_, tex)| u32::from(tex.desc().num_mips));
+                let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURECUBE,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        TextureCube: D3D12_TEXCUBE_SRV {
+                            MipLevels: mip_levels,
+                            ..Default::default()
+                        },
+                    },
+                };
+                device.CreateShaderResourceView(
+                    entry.map(|(_, tex)| &tex.resource),
+                    Some(&desc),
+                    slot,
+                );
+            }
+        }
+        self.ambient_cubemaps_key = Some(key);
+    }
+
+    /// Install or clear the composited lens flare texture SRV at t62.
+    pub(super) fn set_lens_flare_view(
+        &self,
+        device: &ID3D12Device,
+        texture: Option<&ID3D12Resource>,
+    ) {
+        let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Reserved slot t62 holds the frame lens flare output or a typed null view.
+        unsafe {
+            let mut slot = self.srv.GetCPUDescriptorHandleForHeapStart();
+            slot.ptr += Self::LENS_FLARE_SLOT as usize * self.srv_stride as usize;
+            device.CreateShaderResourceView(texture, Some(&desc), slot);
+        }
+    }
+
     /// Bind the opaque depth SRV for the sample-frequency editor depth prepass.
     pub(super) fn bind_editor_depth(&self, list: &ID3D12GraphicsCommandList) {
         #[allow(unsafe_code)]
@@ -1237,6 +1316,7 @@ impl FSceneTextures {
         desc
     }
 
+    /// Return a single-mip R32F shader resource view for scene depth.
     pub(super) fn depth_view() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
         D3D12_SHADER_RESOURCE_VIEW_DESC {
             Format: DXGI_FORMAT_R32_FLOAT,

@@ -1,0 +1,27 @@
+#define PP_COMP_ROOT "RootFlags(0), RootConstants(num32BitConstants=4,b0), DescriptorTable(SRV(t0)), UAV(u0)"
+
+cbuffer PostProcessCompositeConstants : register(b0)
+{
+    uint Width;
+    uint Height;
+    float Weight;
+    uint Reserved;
+};
+
+Texture2D<float4> PostProcessOutputTexture : register(t0);
+RWStructuredBuffer<uint2> SceneOutput : register(u0);
+
+// Blend rendered MD_PostProcess output back into un-pre-exposed scene HDR by blendable weight.
+[RootSignature(PP_COMP_ROOT)]
+[numthreads(8, 8, 1)]
+void ComposePostProcessMaterialCS(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= Width || id.y >= Height) return;
+    uint index = id.y * Width + id.x;
+    uint2 bits = SceneOutput[index];
+    float3 dst = f16tof32(uint3(bits.x & 65535u, bits.x >> 16u, bits.y));
+    float3 src = PostProcessOutputTexture.Load(int3(id.xy, 0)).rgb;
+    float3 blended = lerp(dst, src, saturate(Weight));
+    uint3 encoded = f32tof16(clamp(blended, -65504.0, 65504.0));
+    SceneOutput[index] = uint2(encoded.x | (encoded.y << 16u), encoded.z);
+}

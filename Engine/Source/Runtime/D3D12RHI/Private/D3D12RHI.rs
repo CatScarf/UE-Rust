@@ -2,18 +2,11 @@ use application_core::FWindowsWindow;
 use render_core::shader::FShaderMap;
 use rhi::{FDynamicRHI, FRHIFrame};
 use std::mem::ManuallyDrop;
-use windows::{
-    Win32::{
-        Foundation::*,
-        Graphics::{
-            Direct3D::*,
-            Direct3D12::*,
-            Dxgi::{Common::*, *},
-        },
-        System::Threading::*,
-    },
-    core::Interface,
-};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dxgi::{Common::*, *};
+use windows::Win32::Graphics::{Direct3D::*, Direct3D12::*};
+use windows::Win32::System::Threading::*;
+use windows::core::Interface;
 
 #[path = "D3D12Adapter.rs"]
 mod adapter;
@@ -152,6 +145,9 @@ pub struct FD3D12DynamicRHI {
     ies_atlas: Option<(u64, FD3D12Texture, u32)>,
     color_grading_lut: Option<(u64, FD3D12Texture, bool)>,
     bloom_dirt_mask: Option<(u64, FD3D12Texture, bool)>,
+    lens_flare_bokeh: Option<(u64, FD3D12Texture, bool)>,
+    bokeh_fallback: Option<FD3D12Texture>,
+    ambient_cubemaps: Vec<(u64, FD3D12Texture)>,
     atmosphere_luts: [Option<texture::FAtmosphereLut>; 2],
     blue_noise: Option<FD3D12Texture>,
     base_pass: Option<base_pass::FBasePass>,
@@ -423,6 +419,9 @@ impl FD3D12DynamicRHI {
             ies_atlas: None,
             color_grading_lut: None,
             bloom_dirt_mask: None,
+            lens_flare_bokeh: None,
+            bokeh_fallback: None,
+            ambient_cubemaps: Vec::new(),
             atmosphere_luts: [None, None],
             blue_noise: None,
             base_pass,

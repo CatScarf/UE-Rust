@@ -354,13 +354,24 @@ cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
         .map_err(|e| format!("Parse octahedral functions: {e}"))?
         .append(&mut source, &[("UnitVectorToOctahedron", &["float3"])])
         .map_err(|e| format!("Link hair normal encoding: {e}"))?;
-    source.push(b'\n');
-    source.extend_from_slice(
-        FShaderDefinitions::parse(&common)
-            .map_err(|e| format!("Parse normal map: {e}"))?
-            .conditional("UnpackNormalMap", &["MaterialFloat4"])
-            .map_err(|e| format!("Unpack normal: {e}"))?,
-    );
+    let common_defs =
+        FShaderDefinitions::parse(&common).map_err(|e| format!("Parse common helpers: {e}"))?;
+    for (name, params) in [
+        ("UnpackNormalMap", &["MaterialFloat4"][..]),
+        ("DDX", &["float"][..]),
+        ("DDY", &["float"][..]),
+        (
+            "AntialiasedTextureMask",
+            &["Texture2D", "SamplerState", "float2", "float", "int"][..],
+        ),
+    ] {
+        source.push(b'\n');
+        source.extend_from_slice(
+            common_defs
+                .conditional(name, params)
+                .map_err(|e| format!("Link {name}: {e}"))?,
+        );
+    }
     if interface.card_capture {
         link_card(&mut source, mount, &common, &template)
             .map_err(|e| format!("Link Lumen capture: {e}"))?;
@@ -439,6 +450,51 @@ pub fn gbuffer_shader(expressions: &str, textures: usize) -> Result<Vec<u8>, Str
         .compile(expressions, textures)
         .map_err(|e| format!("Standalone GBuffer: {e}"))
 }
+
+const POST_PROCESS_VERTEX_SOURCE: &str = r#"float4 Main(uint VertexId : SV_VertexID) : SV_Position
+{
+    float2 uv = float2((VertexId << 1) & 2, VertexId & 2);
+    return float4(uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
+}
+"#;
+
+const POST_PROCESS_HEADER: &str = r#"cbuffer PostProcessParameters : register(b2)
+{
+    float4 ViewSizeAndInvSize;
+};
+struct FPostProcessPixelParameters
+{
+    float2 UV;
+    float4 ExtraUV;
+    float4 Position;
+    float4 Normal;
+    float4 Color;
+};
+#define FVertexFactoryInterpolantsVSToPS FPostProcessPixelParameters
+SamplerState MaterialSampler : register(s0);
+
+"#;
+
+const POST_PROCESS_PIXEL_ENTRY: &str = r#"void MainPS(
+    in float4 SvPosition : SV_Position,
+    out float4 OutTarget0 : SV_Target0
+)
+{
+    FPixelShaderIn PixelShaderIn = (FPixelShaderIn)0;
+    FPixelShaderOut PixelShaderOut = (FPixelShaderOut)0;
+    PixelShaderIn.SvPosition = SvPosition;
+    PixelShaderIn.bIsFrontFace = true;
+    ResolvedView = ResolveView();
+    FPostProcessPixelParameters Parameters = (FPostProcessPixelParameters)0;
+    Parameters.UV = SvPosition.xy * ViewSizeAndInvSize.zw;
+    Parameters.ExtraUV = float4(Parameters.UV, Parameters.UV);
+    Parameters.Position = float4(SvPositionToResolvedTranslatedWorld(SvPosition) + ResolvedView.Origin, 1.0f);
+    Parameters.Normal = float4(0.0f, 0.0f, 1.0f, 0.0f);
+    Parameters.Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    FPixelShaderInOut_MainPS(Parameters, PixelShaderIn, PixelShaderOut);
+    OutTarget0 = PixelShaderOut.MRT[0];
+}
+"#;
 
 const DECAL_VERTEX_SOURCE: &str = r#"cbuffer DecalParameters : register(b2)
 {
@@ -807,6 +863,73 @@ impl FMaterialShaderCompiler {
         ];
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
         compile_cached_dxil(session, &source, &args, "Decal.dxil")
+    }
+
+    /// Compile a fullscreen vertex shader generating clip positions directly from SV_VertexID.
+    pub fn compile_post_process_vertex(&mut self) -> Result<Vec<u8>, String> {
+        self.compile_vertex(POST_PROCESS_VERTEX_SOURCE)
+            .map_err(|e| format!("Compile post process vertex: {e}"))
+    }
+
+    /// Compile a domain PostProcess material pixel shader without mesh interpolants.
+    pub fn compile_post_process(
+        &mut self,
+        expressions: &str,
+        textures: usize,
+    ) -> Result<Vec<u8>, String> {
+        if self.session.is_none() {
+            self.session =
+                Some(FCompilerSession::new().map_err(|e| format!("Open material compiler: {e}"))?);
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or("No material compiler session")?;
+        let sentinel = format!("{expressions}\n// SvPositionToResolvedTranslatedWorld");
+        let assembled = session
+            .assemble(&sentinel, textures)
+            .map_err(|e| format!("Assemble post process material: {e}"))?;
+        let base = String::from_utf8(assembled)
+            .map_err(|e| format!("Decode post process shader UTF-8: {e}"))?;
+        let struct_start = base
+            .find("\nstruct FVertexFactoryInterpolantsVSToPS {")
+            .ok_or("Missing post process interpolant struct")?;
+        let sampler_marker = "SamplerState MaterialSampler : register(s0);\n\n";
+        let sampler_end = base[struct_start..]
+            .find(sampler_marker)
+            .map(|o| struct_start + o + sampler_marker.len())
+            .ok_or("Missing post process material sampler")?;
+        let body_end = base[sampler_end..]
+            .find("\n}\n")
+            .map(|o| sampler_end + o + 3)
+            .ok_or("Missing post process pixel body end")?;
+        let source = format!(
+            "{}{POST_PROCESS_HEADER}{}{POST_PROCESS_PIXEL_ENTRY}",
+            &base[..struct_start],
+            &base[sampler_end..body_end]
+        );
+        let mut args = vec![
+            "-HV",
+            "2021",
+            "-T",
+            "ps_6_0",
+            "-E",
+            "MainPS",
+            "-Ges",
+            "-WX",
+            "-DPIXELSHADER=1",
+            "-DMaterialFloat4=float4",
+            "-DMaterialFloat3=float3",
+            "-DMaterialFloat2=float2",
+            "-DMaterialFloat=float",
+            "-DMaterialFloat3x3=float3x3",
+            "-DMaterialFloat4x4=float4x4",
+            "-DPIXELSHADEROUTPUT_MRT0=1",
+            "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
+            "-DFIsFrontFace=bool",
+        ];
+        args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
+        compile_cached_dxil(session, &source, &args, "PostProcess.dxil")
     }
     /// Compile a view-dependent SimpleElement-compatible material vertex shader via DXC.
     pub fn compile_vertex(&mut self, source: &str) -> Result<Vec<u8>, String> {

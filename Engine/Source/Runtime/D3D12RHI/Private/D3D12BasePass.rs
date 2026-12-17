@@ -69,6 +69,9 @@ pub(super) struct FBasePass {
     vertex_code: Vec<u8>,
     dynamic_pipelines: Vec<FDynamicPipeline>,
     decal_pipelines: Vec<FDecalCacheEntry>,
+    post_process_pipelines: Vec<FPostProcessMaterialCacheEntry>,
+    post_process_materials: Vec<FPreparedPostProcessMaterial>,
+    post_process_target: Option<FPostProcessMaterialTarget>,
     permutations: Vec<(Weak<rhi::FRHIMaterialShader>, FMaterialPipeline)>,
     geometry_root: ID3D12RootSignature,
     materials: shader_resource_view::FMaterialViews,
@@ -241,6 +244,167 @@ impl FDecalCacheEntry {
                 .as_ref()
                 .is_some_and(|v| self.vertex_code.ptr_eq(&Arc::downgrade(v)))
     }
+}
+
+/// Cache compiled MD_PostProcess graphics pipelines by shader objects and scene SRV flags.
+struct FPostProcessMaterialCacheEntry {
+    vertex_code: Weak<Vec<u8>>,
+    code: Weak<Vec<u8>>,
+    textures: usize,
+    dynamic: bool,
+    scene_depth: bool,
+    sky_light: bool,
+    scene_color: bool,
+    custom_depth: bool,
+    custom_stencil: bool,
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+}
+
+impl FPostProcessMaterialCacheEntry {
+    /// Match immutable MD_PostProcess shader and SRV layout properties.
+    fn matches(&self, shader: &rhi::FRHIMaterialShader) -> bool {
+        let Some(vs) = &shader.vertex_code else {
+            return false;
+        };
+        self.vertex_code.as_ptr() == Arc::as_ptr(vs)
+            && self.code.as_ptr() == Arc::as_ptr(&shader.code)
+            && self.textures == shader.resources.len()
+            && self.dynamic == !shader.uniforms.is_empty()
+            && self.scene_depth == shader.scene_depth
+            && self.sky_light == shader.sky_light
+            && self.scene_color == shader.scene_color
+            && self.custom_depth == shader.custom_depth
+            && self.custom_stencil == shader.custom_stencil
+    }
+}
+
+/// Prepared BeforeTonemapping post-process material draw with bound SRVs and uniforms.
+struct FPreparedPostProcessMaterial {
+    weight: f32,
+    need_depth: bool,
+    need_scene_color: bool,
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+    heap: Option<ID3D12DescriptorHeap>,
+    uniforms: Option<FD3D12UniformBuffer>,
+}
+
+/// Reusable HDR RGBA16F scratch render target and views for MD_PostProcess passes.
+struct FPostProcessMaterialTarget {
+    extent: [u32; 2],
+    texture: ID3D12Resource,
+    rtv: ID3D12DescriptorHeap,
+    srv: ID3D12DescriptorHeap,
+}
+
+impl FPostProcessMaterialTarget {
+    /// Allocate or resize the RGBA16F scratch target, RTV heap, and SRV heap to match the view.
+    fn prepare(
+        current: &mut Option<Self>,
+        device: &ID3D12Device,
+        extent: [u32; 2],
+    ) -> Result<(), String> {
+        if current.as_ref().is_some_and(|t| t.extent == extent) {
+            return Ok(());
+        }
+        let heap_props = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(extent[0].max(1)),
+            Height: extent[1].max(1),
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+            ..Default::default()
+        };
+        let mut texture = None;
+        #[allow(unsafe_code)]
+        // SAFETY: Valid D3D12 descriptors remain live during synchronous committed resource creation.
+        unsafe {
+            device.CreateCommittedResource(
+                &heap_props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                None,
+                &mut texture,
+            )
+        }
+        .map_err(|e| format!("Allocate post-process material RT: {e}"))?;
+        let texture = texture.ok_or("Null post-process material RT")?;
+        let (rtv, srv) = Self::create_views(device, &texture)?;
+        *current = Some(Self {
+            extent,
+            texture,
+            rtv,
+            srv,
+        });
+        Ok(())
+    }
+
+    /// Create dedicated single-slot RTV and shader-visible SRV heaps for the scratch target.
+    fn create_views(
+        device: &ID3D12Device,
+        texture: &ID3D12Resource,
+    ) -> Result<(ID3D12DescriptorHeap, ID3D12DescriptorHeap), String> {
+        let rtv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            NumDescriptors: 1,
+            ..Default::default()
+        };
+        let srv_desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 1,
+            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+            ..Default::default()
+        };
+        #[allow(unsafe_code)]
+        // SAFETY: Newly allocated heaps bind the committed RT resource before returning.
+        unsafe {
+            let rtv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&rtv_desc)
+                .map_err(|e| format!("Create PP material RTV heap: {e}"))?;
+            let srv: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&srv_desc)
+                .map_err(|e| format!("Create PP material SRV heap: {e}"))?;
+            device.CreateRenderTargetView(texture, None, rtv.GetCPUDescriptorHandleForHeapStart());
+            device.CreateShaderResourceView(
+                texture,
+                None,
+                srv.GetCPUDescriptorHandleForHeapStart(),
+            );
+            Ok((rtv, srv))
+        }
+    }
+}
+
+/// Build the fullscreen RGBA16F graphics pipeline state for one MD_PostProcess shader.
+fn create_post_process_pso(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    shader: &rhi::FRHIMaterialShader,
+) -> Result<ID3D12PipelineState, String> {
+    let vs = shader
+        .vertex_code
+        .as_deref()
+        .ok_or("Missing post-process VS")?;
+    FD3D12DynamicRHI::graphics_pipeline(device, root, vs, &shader.code, |desc| {
+        desc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        desc.DepthStencilState.DepthEnable = FALSE;
+        desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    })
 }
 
 /// Convert IEEE float32 scalar to binary16 bits for DecalParameters color packing.
@@ -987,6 +1151,9 @@ impl FBasePass {
             vertex_code: vs.to_vec(),
             dynamic_pipelines: Vec::new(),
             decal_pipelines: Vec::new(),
+            post_process_pipelines: Vec::new(),
+            post_process_materials: Vec::new(),
+            post_process_target: None,
             permutations: Vec::new(),
             materials: Default::default(),
             scalar,
@@ -1231,8 +1398,14 @@ impl FBasePass {
         );
         textures.prepare_post_process_textures(
             &rhi.device,
-            rhi.eye.active_texture(rhi.color_grading_lut.as_ref(), true),
-            rhi.eye.active_texture(rhi.bloom_dirt_mask.as_ref(), false),
+            rhi.eye.active_texture(
+                rhi.color_grading_lut.as_ref(),
+                super::texture::EPostProcessTextureSlot::GradingLut,
+            ),
+            rhi.eye.active_texture(
+                rhi.bloom_dirt_mask.as_ref(),
+                super::texture::EPostProcessTextureSlot::BloomDirtMask,
+            ),
         );
         let sections = self
             .prepare_sections(rhi, pass, &textures, scene_color)
@@ -1292,6 +1465,273 @@ impl FBasePass {
             transform: pass.transform,
             channel: pass.channel,
         })
+    }
+
+    /// Resolve or compile and cache the graphics root signature and PSO for one MD_PostProcess shader.
+    fn resolve_post_process_pipeline(
+        cache: &mut Vec<FPostProcessMaterialCacheEntry>,
+        device: &ID3D12Device,
+        shader: &rhi::FRHIMaterialShader,
+        total_srvs: u32,
+    ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
+        if let Some(entry) = cache.iter().find(|p| p.matches(shader)) {
+            return Ok((entry.root.clone(), entry.state.clone()));
+        }
+        let root = create_decal_signature(device, !shader.uniforms.is_empty(), total_srvs)?;
+        let state = create_post_process_pso(device, &root, shader)?;
+        let vs = shader
+            .vertex_code
+            .as_ref()
+            .ok_or("Missing post-process VS")?;
+        cache.push(FPostProcessMaterialCacheEntry {
+            vertex_code: Arc::downgrade(vs),
+            code: Arc::downgrade(&shader.code),
+            textures: shader.resources.len(),
+            dynamic: !shader.uniforms.is_empty(),
+            scene_depth: shader.scene_depth,
+            sky_light: shader.sky_light,
+            scene_color: shader.scene_color,
+            custom_depth: shader.custom_depth,
+            custom_stencil: shader.custom_stencil,
+            root: root.clone(),
+            state: state.clone(),
+        });
+        Ok((root, state))
+    }
+
+    /// Prepare active ambient cubemaps, lens flare output view, and BeforeTonemapping blendables.
+    pub(super) fn prepare_post_process(
+        &mut self,
+        rhi: &mut FD3D12DynamicRHI,
+        cubes: &[rhi::FRHIPostProcessCube<'_>],
+        draws: &[rhi::FRHIPostProcessMaterialDraw],
+        scene_color: Option<&ID3D12Resource>,
+    ) -> Result<(), String> {
+        self.post_process_materials.clear();
+        self.post_process_pipelines
+            .retain(|p| p.code.strong_count() > 0 && p.vertex_code.strong_count() > 0);
+        let flare_res = rhi.eye.lens_flare_resource();
+        if let Some(view) = self.views.first_mut().and_then(Option::as_mut) {
+            let mut active = [None; 4];
+            for (slot, cube) in cubes.iter().take(4).enumerate() {
+                if let Some((_, tex)) = rhi.ambient_cubemaps.iter().find(|(d, _)| *d == cube.digest)
+                {
+                    active[slot] = Some((cube.digest, tex));
+                }
+            }
+            view.textures.prepare_ambient_cubemaps(&rhi.device, active);
+            view.textures.set_lens_flare_view(&rhi.device, flare_res);
+        }
+        let Some(view) = self.views.first().and_then(Option::as_ref) else {
+            return Ok(());
+        };
+        if !draws.iter().any(|d| d.weight > 0.0) {
+            return Ok(());
+        }
+        FPostProcessMaterialTarget::prepare(
+            &mut self.post_process_target,
+            &rhi.device,
+            [view.rect[2], view.rect[3]],
+        )?;
+        for draw in draws.iter().filter(|d| d.weight > 0.0) {
+            let shader = &draw.shader;
+            if shader.scene_color && scene_color.is_none() {
+                return Err("PostProcess material requires HDR SceneColor".into());
+            }
+            let srvs = shader_resource_view::FMaterialSceneSRVs {
+                depth: shader.scene_depth.then_some(&view.textures.depth),
+                sky_light: shader.sky_light.then_some(view.textures.sky_cubemap()),
+                scene_color: shader.scene_color.then_some(scene_color).flatten(),
+                custom_depth: shader.custom_depth.then_some(&view.textures.custom_depth),
+                custom_stencil: shader.custom_stencil.then_some(&view.textures.custom_depth),
+                primitive_id: None,
+                receives_decals: None,
+            };
+            let total_srvs = (shader.resources.len() + srvs.count()) as u32;
+            let (root, state) = Self::resolve_post_process_pipeline(
+                &mut self.post_process_pipelines,
+                &rhi.device,
+                shader,
+                total_srvs,
+            )?;
+            let heap = self
+                .materials
+                .table(rhi, &shader.resources, srvs)
+                .map_err(|e| format!("Bind post-process SRVs: {e}"))?;
+            let uniforms = FD3D12UniformBuffer::material(rhi, &shader.uniforms)
+                .map_err(|e| format!("Bind post-process constants: {e}"))?;
+            self.post_process_materials
+                .push(FPreparedPostProcessMaterial {
+                    weight: draw.weight,
+                    need_depth: shader.scene_depth,
+                    need_scene_color: shader.scene_color,
+                    root,
+                    state,
+                    heap,
+                    uniforms,
+                });
+        }
+        Ok(())
+    }
+
+    /// Report whether active BeforeTonemapping blendable materials were prepared for this view.
+    pub(super) fn has_post_process_materials(&self) -> bool {
+        !self.post_process_materials.is_empty() && self.post_process_target.is_some()
+    }
+
+    /// Execute prepared MD_PostProcess materials sequentially and blend onto un-pre-exposed SceneColor.
+    pub(super) fn record_post_process_materials(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        scene_color: &ID3D12Resource,
+        comp_root: &ID3D12RootSignature,
+        comp_pso: &ID3D12PipelineState,
+        dump: &mut dump_gpu::FDump,
+    ) -> Result<(), String> {
+        let Some(view) = self.views.first().and_then(Option::as_ref) else {
+            return Ok(());
+        };
+        let Some(target) = self.post_process_target.as_ref() else {
+            return Ok(());
+        };
+        let shared = self.shared.as_ref().ok_or("Missing BasePass shared heap")?;
+        let [w, h] = target.extent;
+        for draw in &self.post_process_materials {
+            dump.begin("PostProcessing/PostProcessMaterial", &["SceneColor"]);
+            Self::draw_post_process_material(list, view, target, draw, scene_color, &shared.srv);
+            Self::compose_post_process_material(
+                list,
+                target,
+                scene_color,
+                comp_root,
+                comp_pso,
+                draw.weight,
+                [w, h],
+            );
+            dump.end();
+        }
+        Ok(())
+    }
+
+    /// Rasterize one fullscreen MD_PostProcess material into the temporary RGBA16F render target.
+    fn draw_post_process_material(
+        list: &ID3D12GraphicsCommandList,
+        view: &FPassView,
+        target: &FPostProcessMaterialTarget,
+        draw: &FPreparedPostProcessMaterial,
+        scene_color: &ID3D12Resource,
+        fallback_srv: &ID3D12DescriptorHeap,
+    ) {
+        let [w, h] = target.extent;
+        let view_size = [
+            w as f32,
+            h as f32,
+            1.0 / w.max(1) as f32,
+            1.0 / h.max(1) as f32,
+        ];
+        let viewport = D3D12_VIEWPORT {
+            Width: w as f32,
+            Height: h as f32,
+            MaxDepth: 1.,
+            ..Default::default()
+        };
+        let scissor = RECT {
+            left: 0,
+            top: 0,
+            right: w as i32,
+            bottom: h as i32,
+        };
+        FD3D12DynamicRHI::transition(
+            list,
+            &target.texture,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        if draw.need_depth {
+            FD3D12DynamicRHI::transition(
+                list,
+                &view.textures.depth,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        if draw.need_scene_color {
+            FD3D12DynamicRHI::transition(
+                list,
+                scene_color,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: Target RT, SRV heaps, and constants remain retained on the frame through execution.
+        unsafe {
+            let rtv = target.rtv.GetCPUDescriptorHandleForHeapStart();
+            let heap = draw.heap.as_ref().unwrap_or(fallback_srv);
+            list.RSSetViewports(&[viewport]);
+            list.RSSetScissorRects(&[scissor]);
+            list.OMSetRenderTargets(1, Some(&rtv), false, None);
+            list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            list.SetGraphicsRootSignature(&draw.root);
+            list.SetPipelineState(&draw.state);
+            list.SetGraphicsRoot32BitConstants(0, 4, view_size.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(2, 25, view.camera.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstant(2, 1.0f32.to_bits(), 25);
+            if let Some(buffer) = &draw.uniforms {
+                buffer.bind(list);
+            }
+            list.SetDescriptorHeaps(&[Some(heap.clone())]);
+            list.SetGraphicsRootDescriptorTable(1, heap.GetGPUDescriptorHandleForHeapStart());
+            list.DrawInstanced(3, 1, 0, 0);
+            list.OMSetRenderTargets(0, None, false, None);
+        }
+        if draw.need_scene_color {
+            FD3D12DynamicRHI::transition(
+                list,
+                scene_color,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            );
+        }
+        if draw.need_depth {
+            FD3D12DynamicRHI::transition(
+                list,
+                &view.textures.depth,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        FD3D12DynamicRHI::transition(
+            list,
+            &target.texture,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+        );
+    }
+
+    /// Composite the rendered post-process target back onto SceneColor using the blendable weight.
+    fn compose_post_process_material(
+        list: &ID3D12GraphicsCommandList,
+        target: &FPostProcessMaterialTarget,
+        scene_color: &ID3D12Resource,
+        comp_root: &ID3D12RootSignature,
+        comp_pso: &ID3D12PipelineState,
+        weight: f32,
+        [w, h]: [u32; 2],
+    ) {
+        let constants = [w, h, weight.to_bits(), 0];
+        #[allow(unsafe_code)]
+        // SAFETY: Scratch SRV heap and SceneColor UAV are live and in compute-readable/writable states.
+        unsafe {
+            list.SetComputeRootSignature(comp_root);
+            list.SetPipelineState(comp_pso);
+            list.SetDescriptorHeaps(&[Some(target.srv.clone())]);
+            list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+            list.SetComputeRootDescriptorTable(1, target.srv.GetGPUDescriptorHandleForHeapStart());
+            list.SetComputeRootUnorderedAccessView(2, scene_color.GetGPUVirtualAddress());
+            list.Dispatch(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        FD3D12DynamicRHI::uav_barrier(list);
     }
 
     /// Upload ReceivesDecalsMask bitset and prepare cached PSOs for all active decals in the view.

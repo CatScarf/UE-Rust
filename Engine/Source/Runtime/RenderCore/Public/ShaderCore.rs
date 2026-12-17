@@ -106,6 +106,14 @@ pub struct FShaderMap {
     pub eye_adaptation: Vec<u8>,
     pub combine_luts: Vec<u8>,
     pub tonemap: Vec<u8>,
+    pub ambient_cubemap_composite: Vec<u8>,
+    pub motion_blur_apply: Vec<u8>,
+    pub lens_flare_downsample: Vec<u8>,
+    pub lens_flare_blur_vertex: Vec<u8>,
+    pub lens_flare_blur_pixel: Vec<u8>,
+    pub lens_flare_composite_vertex: Vec<u8>,
+    pub lens_flare_composite_pixel: Vec<u8>,
+    pub post_process_material_composite: Vec<u8>,
     pub reflections: Vec<u8>,
     pub reflection_world: Vec<u8>,
     pub surface_feedback: Option<[Vec<u8>; 3]>,
@@ -203,6 +211,22 @@ impl FShaderMap {
                 .map_err(|e| format!("Combine LUT shader: {e}"))?,
             tonemap: load(FGlobalShader::tonemap())
                 .map_err(|e| format!("TonemapCS shader: {e}"))?,
+            ambient_cubemap_composite: load(FGlobalShader::ambient_cubemap_composite())
+                .map_err(|e| format!("AmbientCubemapCompositeCS shader: {e}"))?,
+            motion_blur_apply: load(FGlobalShader::motion_blur_apply())
+                .map_err(|e| format!("MotionBlurCS shader: {e}"))?,
+            lens_flare_downsample: load(FGlobalShader::lens_flare_downsample())
+                .map_err(|e| format!("LensFlareDownsampleCS shader: {e}"))?,
+            lens_flare_blur_vertex: load(FGlobalShader::lens_flare_blur_vertex())
+                .map_err(|e| format!("LensFlareBlurVS shader: {e}"))?,
+            lens_flare_blur_pixel: load(FGlobalShader::lens_flare_blur_pixel())
+                .map_err(|e| format!("LensFlareBlurPS shader: {e}"))?,
+            lens_flare_composite_vertex: load(FGlobalShader::lens_flare_composite_vertex())
+                .map_err(|e| format!("LensFlareCompositeVS shader: {e}"))?,
+            lens_flare_composite_pixel: load(FGlobalShader::lens_flare_composite_pixel())
+                .map_err(|e| format!("LensFlareCompositePS shader: {e}"))?,
+            post_process_material_composite: load(FGlobalShader::post_process_material_composite())
+                .map_err(|e| format!("ComposePostProcessMaterialCS shader: {e}"))?,
             screen_trace_history: load(FGlobalShader::screen_trace_history())
                 .map_err(|e| format!("Load screen history shader: {e}"))?,
             reflection_temporal: load(FGlobalShader::reflection_temporal())

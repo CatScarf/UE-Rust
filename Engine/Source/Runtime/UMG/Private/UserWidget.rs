@@ -11,7 +11,11 @@ mod panel;
 mod text_block;
 #[path = "Components/Widget.rs"]
 mod widget;
+#[path = "Components/WidgetComponent.rs"]
+mod widget_component;
 pub use generated::UWidgetBlueprintGeneratedClass;
+pub use widget_component::{EWidgetBlendMode, EWidgetGeometryMode, EWidgetSpace};
+pub use widget_component::{EWidgetTimingPolicy, EWindowVisibility, UWidgetComponent};
 
 struct FWidgetTree<'a> {
     variables: &'a BTreeMap<String, i32>,

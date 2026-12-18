@@ -2,6 +2,7 @@ use std::path::Path;
 use ue_engine::{FSceneView, UWorld};
 
 mod advanced;
+mod audio_ui;
 mod blueprint;
 mod camera;
 mod communication;
@@ -156,6 +157,14 @@ pub(super) fn focused(map: &Path) -> Result<(), String> {
         splines::run(content, &mut world).map_err(|e| format!("Spline components: {e}"))?
     } else if path == paper2d::MAP {
         paper2d::run(content, &world).map_err(|e| format!("Paper2D showcase: {e}"))?
+    } else if matches!(
+        path,
+        audio_ui::AUDIO_MAP
+            | audio_ui::UMG_MAP
+            | audio_ui::SLATE_POST_MAP
+            | audio_ui::COMMON_UI_MAP
+    ) {
+        audio_ui::run(content, &world, path).map_err(|e| format!("Audio/UI showcase: {e}"))?
     }
     check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
     let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
@@ -567,6 +576,11 @@ pub fn run(project: &Path) -> Result<(), String> {
         splines::MAP,
         "/Game/Maps/Material/Material_Instances",
         communication::MAP,
+        paper2d::MAP,
+        audio_ui::AUDIO_MAP,
+        audio_ui::SLATE_POST_MAP,
+        audio_ui::UMG_MAP,
+        audio_ui::COMMON_UI_MAP,
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
@@ -596,6 +610,20 @@ pub fn run(project: &Path) -> Result<(), String> {
         if path == overview::MAP {
             overview::run(&folder.join("Content"), &mut level)
                 .map_err(|e| format!("Overview scripts: {e}"))?;
+        }
+        if path == paper2d::MAP {
+            paper2d::run(&folder.join("Content"), &level)
+                .map_err(|e| format!("Paper2D showcase: {e}"))?;
+        }
+        if matches!(
+            path,
+            audio_ui::AUDIO_MAP
+                | audio_ui::SLATE_POST_MAP
+                | audio_ui::UMG_MAP
+                | audio_ui::COMMON_UI_MAP
+        ) {
+            audio_ui::run(&folder.join("Content"), &level, path)
+                .map_err(|e| format!("Audio/UI showcase: {e}"))?;
         }
         check_bindings(&level, path).map_err(|e| format!("Map bindings: {e}"))?;
         if path == communication::MAP {

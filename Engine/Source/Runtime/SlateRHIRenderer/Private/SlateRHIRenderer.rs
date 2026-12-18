@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 #[path = "SlateRHIRenderingPolicy.rs"]
 mod policy;
+#[path = "FX/SlateRHIPostBufferBlur.rs"]
+pub mod post_buffer_blur;
 #[path = "SlateRHIResourceManager.rs"]
 mod resources;
 

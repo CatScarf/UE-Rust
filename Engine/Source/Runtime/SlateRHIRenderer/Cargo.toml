@@ -14,6 +14,7 @@ doctest = false
 [dependencies]
 rhi = { path = "../RHI" }
 ue-core = { path = "../Core" }
+core-uobject = { path = "../CoreUObject" }
 texture-compressor = { path = "../../Developer/TextureCompressor" }
 image-wrapper = { path = "../ImageWrapper" }
 slate-core = { path = "../SlateCore" }

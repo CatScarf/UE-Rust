@@ -10,6 +10,10 @@ pub mod anim_sync;
 pub mod arrow;
 #[path = "../../Private/Audio.rs"]
 pub mod audio;
+#[path = "../../Private/Components/AudioComponent.rs"]
+pub mod audio_component;
+#[path = "../../Private/AudioVolume.rs"]
+pub mod audio_volume;
 #[path = "../../Private/Components/BillboardComponent.rs"]
 pub mod billboard;
 #[path = "../../Private/Animation/BlendSpace.rs"]
@@ -48,6 +52,8 @@ pub mod skeletal_mesh_model;
 pub mod skeleton;
 #[path = "../../Private/SkinnedMeshCPUSkinning.rs"]
 pub mod skinned_mesh_cpu_skinning;
+#[path = "../../Private/SoundAttenuation.rs"]
+pub mod sound_attenuation;
 #[path = "../../Private/SoundCue.rs"]
 pub mod sound_cue;
 #[path = "../../Private/SoundWave.rs"]

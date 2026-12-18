@@ -14,6 +14,7 @@ pub struct UWorldPartition {
     pub actors: Vec<FWorldPartitionActorDesc>,
     pub folders: BTreeMap<Guid, crate::actor_folder::UActorFolder>,
     pub post_process_volumes: Vec<crate::post_process_volume::APostProcessVolume>,
+    pub audio_volumes: Vec<crate::audio_volume::AAudioVolume>,
     pub volumes: Vec<crate::volume::FLevelVolume>,
     pub sky_lights: Vec<crate::sky_light::USkyLightComponent>,
     pub fogs: Vec<crate::height_fog::UExponentialHeightFogComponent>,

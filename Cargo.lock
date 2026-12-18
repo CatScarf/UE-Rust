@@ -1126,6 +1126,7 @@ dependencies = [
 name = "slate-rhi-renderer"
 version = "0.1.0"
 dependencies = [
+ "core-uobject",
  "image-wrapper",
  "png",
  "rhi",
@@ -1373,6 +1374,7 @@ dependencies = [
  "raw-mesh",
  "render-assets",
  "render-core",
+ "signal-processing",
  "static-mesh-description",
  "texture-compressor",
  "tracing",
@@ -1435,6 +1437,7 @@ dependencies = [
  "ue-core",
  "ue-engine",
  "ue-projects",
+ "umg",
  "windows",
  "zen",
 ]

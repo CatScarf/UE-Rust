@@ -327,6 +327,8 @@ impl<'a> FPropertyTag<'a> {
                     | "PaperFlipbookComponent"
                     | "AudioComponent"
                     | "AudioVolume"
+                    | "WidgetComponent"
+                    | "SlatePostBufferBlur"
             )
     }
 

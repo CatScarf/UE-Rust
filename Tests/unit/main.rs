@@ -4,6 +4,7 @@ mod audio_dsp;
 mod audio_effects;
 mod audio_mixer_io;
 mod audio_submix;
+mod audio_ui;
 mod chaos_broadphase;
 mod chaos_ccd_character;
 mod chaos_cloth_advanced;
@@ -393,6 +394,10 @@ pub fn run() -> Result<(), String> {
     check("paper2d", || paper_result = paper2d::run())
         .map_err(|e| format!("Paper2D bench: {e}"))?;
     paper_result.map_err(|e| format!("Paper2D checks failed: {e}"))?;
+    let mut audio_ui_result = Ok(());
+    check("audio_ui", || audio_ui_result = audio_ui::run())
+        .map_err(|e| format!("Audio/UI bench: {e}"))?;
+    audio_ui_result.map_err(|e| format!("Audio/UI checks failed: {e}"))?;
     let parse = |args: &str| {
         Mode::parse(
             &args

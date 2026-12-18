@@ -19,6 +19,7 @@ pub struct ULevel {
     pub splines: BTreeMap<i32, std::sync::Arc<crate::spline_component::USplineComponent>>,
     pub actor_exports: Vec<i32>,
     pub attached: BTreeMap<usize, Vec<crate::instanced_static_mesh::FLevelMeshComponent>>,
+    pub audio_components: Vec<crate::audio_component::UAudioComponent>,
     pub text: BTreeMap<usize, Vec<crate::text_render::UTextRenderComponent>>,
     pub component_errors: Vec<String>,
     pub meshes: BTreeMap<usize, crate::component::UStaticMeshComponent>,
@@ -178,6 +179,15 @@ impl ULevel {
                         .component_errors
                         .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
                 }
+                continue;
+            }
+            if kind == "AudioComponent" {
+                persistent.register_audio_component(
+                    bytes,
+                    (&package, item, (j + 1) as i32, components[owner].index),
+                    (owner, &result.actors[owner].label, result.transforms[owner]),
+                    &asset_paths,
+                );
                 continue;
             }
             if kind == "SplineComponent" {
@@ -437,6 +447,44 @@ impl ULevel {
             .sort_by(crate::post_process_volume::APostProcessVolume::compare);
         result.persistent_level = Some(persistent);
         Ok(result)
+    }
+
+    /// Decode an AudioComponent export and resolve any referenced SoundAttenuation asset.
+    fn register_audio_component(
+        &mut self,
+        bytes: &[u8],
+        (package, item, id, root): (&FPackage, &FObjectExport, i32, i32),
+        (owner, label, actor): (usize, &str, FTransform),
+        asset_paths: &BTreeMap<&str, &std::path::Path>,
+    ) {
+        let read = || -> Result<_, String> {
+            let tags =
+                FPropertyTag::read(bytes, package, item).map_err(|e| format!("Audio tags: {e}"))?;
+            let (relative, world_transform) = if id == root {
+                (FTransform::identity(), actor)
+            } else {
+                let rel = crate::instanced_static_mesh::FLevelMeshComponent::attachment(
+                    bytes, package, item, root, actor, &tags,
+                )?;
+                (rel, actor.child(rel, [false; 3]))
+            };
+            let mut comp = crate::audio_component::UAudioComponent::from_package(
+                package,
+                owner,
+                world_transform,
+                relative,
+                &tags,
+                Some(item.name.clone()),
+            )?;
+            comp.resolve_attenuation(&|name| Ok(asset_paths.get(name).map(|p| p.to_path_buf())))?;
+            Ok(comp)
+        };
+        match read() {
+            Ok(comp) => self.audio_components.push(comp),
+            Err(e) => self
+                .component_errors
+                .push(format!("{label}.{}: {e}", item.name)),
+        }
     }
 
     /// Attach per-sprite texture parameters to each Paper2D component material slot.
@@ -856,6 +904,20 @@ impl ULevel {
             "CapsuleComponent" if actor.class == "PlayerStart" => world.capsules.push(
                 crate::capsule::UCapsuleComponent::player_start(i, fields)
                     .map_err(|e| format!("Spawn capsule: {e}"))?,
+            ),
+            "BrushComponent" if actor.class == "AudioVolume" => world.audio_volumes.push(
+                crate::audio_volume::AAudioVolume::read(
+                    bytes,
+                    actor,
+                    world.transforms[i],
+                    &|name| {
+                        Ok(assets
+                            .iter()
+                            .find(|a| a.package_name == name)
+                            .map(|a| a.path.clone()))
+                    },
+                )
+                .map_err(|e| format!("AudioVolume: {e}"))?,
             ),
             "BrushComponent" if actor.class == "PostProcessVolume" => {
                 world.post_process_volumes.push(

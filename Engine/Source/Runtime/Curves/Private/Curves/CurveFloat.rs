@@ -1,5 +1,6 @@
 use crate::rich_curve::FRichCurve;
 use core_uobject::{frame::FGeneratedClassData, package::FPackage, property::FPropertyTag};
+use ue_core::archive::FArchive;
 
 #[derive(Clone, Debug, Default)]
 pub struct UCurveFloat {
@@ -75,6 +76,26 @@ impl UCurveFloat {
             );
         }
         Ok(channels)
+    }
+
+    /// Decode an inline FRuntimeFloatCurve tag into a float curve.
+    pub fn from_runtime_tag(
+        package: &FPackage,
+        name: &str,
+        tag: &FPropertyTag<'_>,
+    ) -> Result<Option<Self>, String> {
+        let fields = FPropertyTag::fields(
+            &mut FArchive::new(tag.data),
+            &package.names,
+            package.summary.property_version(),
+        )
+        .map_err(|e| format!("Runtime float curve {name}: {e}"))?;
+        let Some(editor) = fields.iter().find(|t| t.name == "EditorCurveData") else {
+            return Ok(None);
+        };
+        let float_curve = FRichCurve::read(package, name, editor)
+            .map_err(|e| format!("Decode runtime curve {name}: {e}"))?;
+        Ok(Some(Self { float_curve }))
     }
 
     /// Report the last key time for timeline playback.

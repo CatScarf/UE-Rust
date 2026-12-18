@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 curves = { path = "../Curves" }
+signal-processing = { path = "../SignalProcessing" }
 mesh-builder = { path = "../../Developer/MeshBuilder" }
 mesh-utilities = { path = "../../Developer/MeshUtilities" }
 paper2d = { path = "../../../Plugins/2D/Paper2D/Source/Paper2D" }

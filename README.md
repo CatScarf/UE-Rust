@@ -33,16 +33,16 @@ cargo ubt launch editor
 | | `VulkanRHI` | 0.0% | Not started |
 | Renderer & Next-Gen Graphics | `Renderer` (Base Scene & Shadows) | 14.5% | GBuffer, `RectLight`/IES, Decals, `CustomDepth` & full M1.4 PP |
 | | Static/Skeletal Render Geometry & Textures | 5.3% | `StaticMesh`, `Landscape`, `ProceduralMesh` & LongLat cubes |
-| | Material Graph & Material Compilation | 6.6% | `MID` overrides, view-WPO, `Custom` HLSL, Decals & layers |
+| | Material Graph & Material Compilation | 7.1% | `MID` overrides, POM, PivotPainter, Subsurface, Decals & Paper2D |
 | | Virtual Shadow Maps (VSM) / Sky / TSR | 2.4% | `SkyAtmosphere`, auto-exposure & CSM; VSM/TSR pending |
 | | **Nanite** | 3.5% | `MeshSimplifier`, `ClusterDAG`, `GraphPartitioner` & encoding |
 | | **Lumen** | 26.0% | Surface Cache, RDG radiosity, HWRT, GDF & settled reflections |
 | | **MegaLights** | 0.0% | Not started |
-| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` + `UMG` | 15.2% | FreeType2 + NanoSVG UI (`0.06` MAE) & `UMG` |
+| Slate UI & Editor | `SlateCore` + `Slate` + `SlateRHIRenderer` + `UMG` | 15.7% | FreeType2/NanoSVG UI, PostBufferBlur, WidgetComponent & UMG |
 | | `LevelEditor` + `UnrealEd` | 11.9% | Home screen, menus, details, PIE, viewports & Undo |
 | | `SceneOutliner` / `PropertyEditor` / `ContentBrowser` | 13.8% | Details view, Content Drawer, Output Log & Outliner |
 | | Dedicated Asset Editors (Material / Texture / BP / Anim) | 2.9% | `Persona`, `SkeletonEditor` & D3D12 asset previews |
-| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.7% | `Level`/WP actors, Volumes, `PostProcess` & `Curves` |
+| World, Gameplay & Scripting | `Engine` (`World` / `Actor` / `WorldPartition`) | 1.9% | `Level`/WP, Volumes, AudioVolume/Attenuation, Paper2D & Curves |
 | | `Launch` (UnrealGame) | 2.0% | `LaunchEngineLoop` character spawn, input & anim |
 | | **Blueprint VM / Kismet** | 8.3% | Level Blueprints, delegates, events, timelines & timers |
 | | **Verse** | 0.0% | Not started |
@@ -50,5 +50,5 @@ cargo ubt launch editor
 | Physics, Animation, VFX & Audio | **Chaos Physics** | 26.8% | 1:1 GBF/PGS/FEM/Levelset FMM/cloth/softs, BVH, GJK/EPA & CCD |
 | | Animation / `SkeletalMesh` / `ControlRig` | 38.5% | 100% `PBIK`/`RigVM`/`ControlRig` IK, `AnimInstance` & BlendSpace |
 | | Niagara & Cascade (VFX) | 89.0% | 1:1 `VectorVM`, Niagara runtime/25 stateless modules & Cascade |
-| | Audio / MetaSounds | 51.2% | 1:1 `SignalProcessing` + `AudioMixer`/`Quartz`; MetaSounds pending |
-| **Total** | **UE-Rust Overall** | **~15.48%** | **435.8k engine LOC (505.6k total)**; M1.1–1.4 done, M1.5 active |
+| | Audio / MetaSounds | 52.0% | `SignalProcessing`, `AudioMixer`/Quartz & Attenuation/Reverb |
+| **Total** | **UE-Rust Overall** | **~15.66%** | **440.8k engine LOC (511.5k total)**; M1.1–1.5 done, M1.6 active |

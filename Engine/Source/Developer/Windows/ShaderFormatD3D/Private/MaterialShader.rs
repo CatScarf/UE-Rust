@@ -16,8 +16,11 @@ struct FMaterialInterface {
     custom_stencil: bool,
     translated_position: bool,
     tangent_space: bool,
+    rotate_about_axis: bool,
+    mod_helper: bool,
     separate_color: bool,
     separate_extra_uv: bool,
+    extra_uv_regs: u8,
     textures: usize,
 }
 
@@ -66,8 +69,16 @@ impl FCompilerSession {
             custom_stencil: expressions.contains("CustomStencilTex.Load("),
             translated_position: expressions.contains("SvPositionToResolvedTranslatedWorld"),
             tangent_space: expressions.contains("AssembleTangentToWorld("),
+            rotate_about_axis: expressions.contains("RotateAboutAxis("),
+            mod_helper: expressions.contains("Mod("),
             separate_color: expressions.contains("Parameters.Color"),
-            separate_extra_uv: expressions.contains("Parameters.ExtraUV"),
+            separate_extra_uv: expressions.contains("Parameters.ExtraUV.")
+                || expressions.contains("Parameters.ExtraUV "),
+            extra_uv_regs: [1u8, 2, 3]
+                .into_iter()
+                .filter(|n| expressions.contains(&format!("Parameters.ExtraUV{n}")))
+                .max()
+                .unwrap_or(0),
             textures,
         };
         let module = match self.signatures.entry(interface) {
@@ -340,6 +351,14 @@ cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
             )
             .map_err(|e| format!("Link tangent basis: {e}"))?;
     }
+    if interface.rotate_about_axis {
+        source.push(b'\n');
+        source.extend_from_slice(
+            accessors
+                .conditional("RotateAboutAxis", &["float4", "float3", "float3"])
+                .map_err(|e| format!("Link RotateAboutAxis: {e}"))?,
+        );
+    }
     let deferred = read("DeferredShadingCommon").map_err(|e| format!("Deferred functions: {e}"))?;
     FShaderDefinitions::parse(&deferred)
         .map_err(|e| format!("Parse normal helpers: {e}"))?
@@ -371,6 +390,20 @@ cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
                 .conditional(name, params)
                 .map_err(|e| format!("Link {name}: {e}"))?,
         );
+    }
+    if interface.mod_helper {
+        for params in [
+            &["uint", "uint"][..],
+            &["uint2", "uint2"][..],
+            &["uint3", "uint3"][..],
+        ] {
+            source.push(b'\n');
+            source.extend_from_slice(
+                common_defs
+                    .conditional("Mod", params)
+                    .map_err(|e| format!("Link Mod({}): {e}", params.join(", ")))?,
+            );
+        }
     }
     if interface.card_capture {
         link_card(&mut source, mount, &common, &template)
@@ -422,6 +455,11 @@ cbuffer MaterialParameters : register(b1) { float4 MaterialUniforms[1024]; };
     }
     if interface.separate_extra_uv {
         extras.push_str(&format!("    float4 ExtraUV : TEXCOORD{texcoord};\n"));
+        texcoord += 1;
+    }
+    for reg in 1..=interface.extra_uv_regs {
+        extras.push_str(&format!("    float4 ExtraUV{reg} : TEXCOORD{texcoord};\n"));
+        texcoord += 1;
     }
     source.extend_from_slice(
         format!(
@@ -466,6 +504,9 @@ struct FPostProcessPixelParameters
 {
     float2 UV;
     float4 ExtraUV;
+    float4 ExtraUV1;
+    float4 ExtraUV2;
+    float4 ExtraUV3;
     float4 Position;
     float4 Normal;
     float4 Color;
@@ -591,6 +632,9 @@ struct FDecalPixelParameters
 {{
     float2 UV;
     float4 ExtraUV;
+    float4 ExtraUV1;
+    float4 ExtraUV2;
+    float4 ExtraUV3;
     float4 Position;
     float4 Normal;
     float4 Color;
@@ -728,15 +772,37 @@ impl FMaterialShaderCompiler {
             "-DPIXELSHADEROUTPUT_MRT0=1",
             "-DPIXELSHADEROUTPUT_INTERPOLANTS=1",
             "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
-            "-DOPTIONAL_OutDepthConservative=",
-            "-DINPUT_POSITION_QUALIFIERS=",
+            if !expressions.contains("LumenCardBasePass(") && expressions.contains("Out.Depth=") {
+                "-DOUTPUT_PIXEL_DEPTH_OFFSET=1"
+            } else {
+                "-DOUTPUT_PIXEL_DEPTH_OFFSET=0"
+            },
+            if !expressions.contains("LumenCardBasePass(") && expressions.contains("Out.Depth=") {
+                "-DOPTIONAL_OutDepthConservative=, out float OutDepth : SV_DepthLessEqual"
+            } else {
+                "-DOPTIONAL_OutDepthConservative="
+            },
+            if !expressions.contains("LumenCardBasePass(") && expressions.contains("Out.Depth=") {
+                "-DINPUT_POSITION_QUALIFIERS=linear noperspective centroid"
+            } else {
+                "-DINPUT_POSITION_QUALIFIERS="
+            },
             "-DOPTIONAL_IsFrontFace=, in bool bIsFrontFace : SV_IsFrontFace",
             "-DFIsFrontFace=bool",
         ];
         if expressions.contains("LumenCardBasePass(") {
             args.extend(["-DPIXELSHADEROUTPUT_MRT1=1", "-DPIXELSHADEROUTPUT_MRT2=1"]);
             for (model, define) in [
+                ("UNLIT", "-DMATERIAL_SHADINGMODEL_UNLIT=1"),
                 ("SUBSURFACE", "-DMATERIAL_SHADINGMODEL_SUBSURFACE=1"),
+                (
+                    "PREINTEGRATED_SKIN",
+                    "-DMATERIAL_SHADINGMODEL_PREINTEGRATED_SKIN=1",
+                ),
+                (
+                    "SUBSURFACE_PROFILE",
+                    "-DMATERIAL_SHADINGMODEL_SUBSURFACE_PROFILE=1",
+                ),
                 (
                     "TWOSIDED_FOLIAGE",
                     "-DMATERIAL_SHADINGMODEL_TWOSIDED_FOLIAGE=1",
@@ -762,6 +828,7 @@ impl FMaterialShaderCompiler {
                 "-DPIXELSHADEROUTPUT_MRT5=1",
             ]);
         }
+        Self::push_custom_hlsl_flags(expressions, &mut args);
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
         key.append(&source);
         for arg in &args {
@@ -861,6 +928,7 @@ impl FMaterialShaderCompiler {
             "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
             "-DFIsFrontFace=bool",
         ];
+        Self::push_custom_hlsl_flags(expressions, &mut args);
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
         compile_cached_dxil(session, &source, &args, "Decal.dxil")
     }
@@ -928,9 +996,18 @@ impl FMaterialShaderCompiler {
             "-DSUBSTRATE_TOP_LAYER_TYPE=uint",
             "-DFIsFrontFace=bool",
         ];
+        Self::push_custom_hlsl_flags(expressions, &mut args);
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
         compile_cached_dxil(session, &source, &args, "PostProcess.dxil")
     }
+
+    /// Allow legacy FXC implicit vector truncation inside Custom expression HLSL snippets.
+    fn push_custom_hlsl_flags(expressions: &str, args: &mut Vec<&str>) {
+        if expressions.contains("CustomExpression") {
+            args.push("-Wno-conversion");
+        }
+    }
+
     /// Compile a view-dependent SimpleElement-compatible material vertex shader via DXC.
     pub fn compile_vertex(&mut self, source: &str) -> Result<Vec<u8>, String> {
         if self.session.is_none() {

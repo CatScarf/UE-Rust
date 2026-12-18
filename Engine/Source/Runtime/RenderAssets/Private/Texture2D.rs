@@ -92,6 +92,18 @@ struct FRawTextureSource {
 }
 
 impl UTexture2D {
+    /// Read the native texture source dimensions without decoding compressed pixel data.
+    pub fn source_extent(bytes: &[u8]) -> Result<[usize; 2], String> {
+        let package = FPackage::read(bytes).map_err(|e| format!("Texture package: {e}"))?;
+        let asset = package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing texture asset")?;
+        let raw = Self::read_raw_source(bytes, &package, asset, false, false)?;
+        Ok([raw.width, raw.height])
+    }
+
     /// Load a source image without substituting the package browser thumbnail.
     pub fn source(bytes: &[u8]) -> Result<FObjectThumbnail, String> {
         Self::source_with_gamma(bytes)

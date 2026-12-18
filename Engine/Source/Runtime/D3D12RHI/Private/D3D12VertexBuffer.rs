@@ -12,6 +12,8 @@ pub(super) struct FVertexStream {
 struct FBufferLayout {
     vertex_bytes: u32,
     index_bytes: u32,
+    extra_uv_offset: u32,
+    extra_uv_bytes: u32,
     stride: u32,
     short: bool,
 }
@@ -45,9 +47,27 @@ impl FBufferLayout {
                 source.vertices.len()
             ));
         }
+        let (extra_uv_offset, extra_uv_bytes) = if source.extended_uvs.is_empty() {
+            (0, 0)
+        } else {
+            if source.extended_uvs.len() != source.vertices.len() {
+                return Err("Mismatched extended UV vertex stream length".into());
+            }
+            let end = vertex_bytes
+                .checked_add(index_bytes)
+                .and_then(|v| v.checked_add(15))
+                .ok_or("Extended UV offset overflow")?;
+            let bytes = u32::try_from(source.extended_uvs.len())
+                .ok()
+                .and_then(|n| n.checked_mul(48))
+                .ok_or("Extended UV range exceeds D3D12 limits")?;
+            (end & !15, bytes)
+        };
         Ok(Self {
             vertex_bytes,
             index_bytes,
+            extra_uv_offset,
+            extra_uv_bytes,
             stride,
             short,
         })
@@ -55,7 +75,11 @@ impl FBufferLayout {
 
     /// Place the index view immediately after the aligned vertex range.
     fn bytes(self) -> usize {
-        self.vertex_bytes as usize + self.index_bytes as usize
+        if self.extra_uv_bytes > 0 {
+            self.extra_uv_offset as usize + self.extra_uv_bytes as usize
+        } else {
+            self.vertex_bytes as usize + self.index_bytes as usize
+        }
     }
 }
 
@@ -195,7 +219,9 @@ impl FVertexStream {
 
     /// Write packed attributes and indices to the mapped staging buffer.
     fn encode(&self, bytes: &mut [u8]) -> Result<(), String> {
-        let (vertices, indices) = bytes.split_at_mut(self.layout.vertex_bytes as usize);
+        let (head, tail) = bytes
+            .split_at_mut(self.layout.vertex_bytes as usize + self.layout.index_bytes as usize);
+        let (vertices, indices) = head.split_at_mut(self.layout.vertex_bytes as usize);
         for (i, (vertex, dst)) in self
             .geometry
             .vertices
@@ -231,6 +257,36 @@ impl FVertexStream {
                 dst.copy_from_slice(&id.to_le_bytes());
             }
         }
+        self.encode_extended_uvs(tail)
+    }
+
+    /// Write optional extended UV channels into the trailing staging buffer region.
+    fn encode_extended_uvs(&self, tail: &mut [u8]) -> Result<(), String> {
+        if self.geometry.extended_uvs.is_empty() {
+            return Ok(());
+        }
+        let offset = self.layout.extra_uv_offset as usize
+            - (self.layout.vertex_bytes as usize + self.layout.index_bytes as usize);
+        let dst_slice = &mut tail[offset..offset + self.layout.extra_uv_bytes as usize];
+        for (i, (ext, dst)) in self
+            .geometry
+            .extended_uvs
+            .iter()
+            .zip(dst_slice.as_chunks_mut::<48>().0)
+            .enumerate()
+        {
+            if !ext.as_flattened().iter().all(|v| v.is_finite()) {
+                return Err(format!("Non-finite extended UV at vertex {i}"));
+            }
+            for (chunk, &value) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(ext.as_flattened())
+            {
+                chunk.copy_from_slice(&value.to_le_bytes());
+            }
+        }
         Ok(())
     }
 
@@ -263,14 +319,20 @@ impl FVertexStream {
         // SAFETY: Both validated views refer to the allocation retained by this draw stream.
         unsafe {
             let base = self.resource.GetGPUVirtualAddress();
-            list.IASetVertexBuffers(
-                0,
-                Some(&[D3D12_VERTEX_BUFFER_VIEW {
+            let views = [
+                D3D12_VERTEX_BUFFER_VIEW {
                     BufferLocation: base,
                     SizeInBytes: layout.vertex_bytes,
                     StrideInBytes: layout.stride,
-                }]),
-            );
+                },
+                D3D12_VERTEX_BUFFER_VIEW {
+                    BufferLocation: base + u64::from(layout.extra_uv_offset),
+                    SizeInBytes: layout.extra_uv_bytes,
+                    StrideInBytes: 48,
+                },
+            ];
+            let count = if layout.extra_uv_bytes > 0 { 2 } else { 1 };
+            list.IASetVertexBuffers(0, Some(&views[..count]));
             list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: base + u64::from(layout.vertex_bytes),
                 SizeInBytes: layout.index_bytes,

@@ -281,6 +281,7 @@ impl<'a> FPropertyTag<'a> {
                     | "BlueprintGeneratedClass"
                     | "MaterialEditorOnlyData"
                     | "MaterialInstanceConstant"
+                    | "MaterialParameterCollection"
                     | "BodySetup"
                     | "Texture2D"
                     | "TextureLightProfile"

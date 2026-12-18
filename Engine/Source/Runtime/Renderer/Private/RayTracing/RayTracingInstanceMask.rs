@@ -206,7 +206,8 @@ pub(super) fn dynamic_geometry(
                 .triangle(
                     shape.faces()[face],
                     shape.normals().get(face).copied(),
-                    shape.texture_coordinates().get(face).copied(),
+                    shape.tangents().get(face).copied(),
+                    shape.vertex_uvs(face),
                     Some(shape.vertex_colors(face)),
                 )
                 .map_err(|e| format!("Displace ray tracing face {face}: {e}"))

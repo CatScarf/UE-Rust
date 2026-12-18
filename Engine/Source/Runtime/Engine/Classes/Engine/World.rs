@@ -83,6 +83,7 @@ pub mod local_light;
 pub mod material_compiler;
 #[path = "../../Private/Materials/MaterialExpressionIO.rs"]
 pub mod material_input;
+pub use render_assets::material_parameter_collection;
 #[path = "../../Private/PrimitiveDrawingUtils.rs"]
 pub mod primitive_drawing;
 #[path = "../../Private/Components/RectLightComponent.rs"]

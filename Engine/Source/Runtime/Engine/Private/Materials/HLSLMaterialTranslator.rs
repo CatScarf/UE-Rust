@@ -8,7 +8,7 @@ pub struct FHLSLMaterialTranslator {
     pub vertex_color: bool,
     pub separate_color: bool,
     pub separate_extra_uv: bool,
-    pub extra_uv: [u8; 2],
+    pub extra_uv: [u8; 7],
     pub object_bounds: bool,
     pub sky_light: bool,
     pub scene_depth: bool,
@@ -28,7 +28,22 @@ struct FMaterialSlots {
     local_to_world: Option<usize>,
 }
 
+struct FCustomHlslContext<'a> {
+    helpers: &'a mut String,
+    emitted: &'a mut std::collections::BTreeSet<usize>,
+    textures: &'a mut Vec<usize>,
+    vec4_expr: &'a [bool],
+    first_vec4: &'a mut std::collections::BTreeMap<usize, usize>,
+}
+
 impl FHLSLMaterialTranslator {
+    /// Return the count of 4-float extended UV interpolant slots required beyond ExtraUV.
+    pub fn extra_uv_regs(&self) -> u8 {
+        u8::from(self.extra_uv[2] != 0)
+            + u8::from(self.extra_uv[4] != 0)
+            + u8::from(self.extra_uv[6] != 0)
+    }
+
     /// Detect standalone `View.` references without matching `ResolvedView.`.
     fn custom_uses_view(code: &str) -> bool {
         code.match_indices("View.").any(|(idx, _)| {
@@ -41,10 +56,7 @@ impl FHLSLMaterialTranslator {
     /// Emit a standalone CustomExpression helper function once and return its call snippet.
     fn emit_custom_hlsl(
         program: &FMaterialProgram,
-        helpers: &mut String,
-        emitted: &mut std::collections::BTreeSet<usize>,
-        vec4_expr: &[bool],
-        first_vec4: &mut std::collections::BTreeMap<usize, usize>,
+        ctx: &mut FCustomHlslContext<'_>,
         target: [usize; 3],
     ) -> Result<(String, Option<String>), String> {
         let [reg, id, out_pin] = target;
@@ -58,9 +70,20 @@ impl FHLSLMaterialTranslator {
             "MaterialFloat3",
             "MaterialFloat4",
         ];
+        let mut tex_bindings = Vec::with_capacity(custom.texture_inputs.len());
+        for (_, index) in &custom.texture_inputs {
+            let binding = if let Some(existing) = ctx.textures.iter().position(|&t| t == *index) {
+                existing
+            } else {
+                let id = ctx.textures.len();
+                ctx.textures.push(*index);
+                id
+            };
+            tex_bindings.push(binding);
+        }
         let uses_params = custom.code.contains("Parameters");
         let uses_view = Self::custom_uses_view(&custom.code);
-        if emitted.insert(id) {
+        if ctx.emitted.insert(id) {
             let ret = types[(custom.output_type as usize).saturating_sub(1).min(3)];
             let mut params = Vec::new();
             if uses_params {
@@ -73,7 +96,11 @@ impl FHLSLMaterialTranslator {
                 let ty = types[(*w as usize).saturating_sub(1).min(3)];
                 params.push(format!("{ty} {name}"));
             }
-            helpers.push_str(&format!(
+            for (name, _) in &custom.texture_inputs {
+                params.push(format!("Texture2D {name}"));
+                params.push(format!("SamplerState {name}Sampler"));
+            }
+            ctx.helpers.push_str(&format!(
                 "{ret} CustomExpression{id}({}) {{\n{}\n}}\n",
                 params.join(", "),
                 custom.code
@@ -90,16 +117,20 @@ impl FHLSLMaterialTranslator {
             args.push(match w {
                 1 => format!("r{r}.x"),
                 2 => format!("r{r}.xy"),
-                4 if vec4_expr.get(*r).copied().unwrap_or(false) => format!("r4_{r}"),
+                4 if ctx.vec4_expr.get(*r).copied().unwrap_or(false) => format!("r4_{r}"),
                 4 => format!("float4(r{r},0)"),
                 _ => format!("r{r}"),
             });
+        }
+        for binding in tex_bindings {
+            args.push(format!("MaterialTexture{binding}"));
+            args.push("MaterialSampler".to_owned());
         }
         let call = format!("CustomExpression{id}({})", args.join(","));
         if out_pin == 4 {
             let val = if custom.output_type != 4 {
                 "float3(0,0,0)".to_owned()
-            } else if let Some(&prev) = first_vec4.get(&id) {
+            } else if let Some(&prev) = ctx.first_vec4.get(&id) {
                 format!("r4_{prev}.www")
             } else {
                 format!("{call}.www")
@@ -110,7 +141,7 @@ impl FHLSLMaterialTranslator {
             1 => Ok((format!("{call}.xxx"), None)),
             2 => Ok((format!("float3({call},0)"), None)),
             4 => {
-                first_vec4.entry(id).or_insert(reg);
+                ctx.first_vec4.entry(id).or_insert(reg);
                 Ok((String::new(), Some(call)))
             }
             _ => Ok((call, None)),
@@ -474,6 +505,7 @@ Out.MRT[2]=Capture.Target2;
                     program.roughness_output,
                     program.metallic_output,
                     program.specular_output,
+                    program.pixel_depth_offset,
                 ]
                 .into_iter()
                 .flatten()
@@ -481,7 +513,11 @@ Out.MRT[2]=Capture.Target2;
                     live[output] = true;
                 }
             }
-            5 => {}
+            5 => {
+                if let Some(pdo) = program.pixel_depth_offset {
+                    live[pdo] = true;
+                }
+            }
             4 | 7 | 9 => {
                 if let Some(emission) = program.emissive_output {
                     live[emission] = true;
@@ -544,7 +580,7 @@ Out.MRT[2]=Capture.Target2;
             uses_uv: false,
             separate_color: false,
             separate_extra_uv: false,
-            extra_uv: [0; 2],
+            extra_uv: [0; 7],
             scene_depth: matches!(attachment, 4 | 9)
                 && any_live(&|op, row| op == 49 || op == 66 || (op == 68 && row[2] == 1.)),
             scene_color: matches!(attachment, 4 | 9)
@@ -564,14 +600,15 @@ Out.MRT[2]=Capture.Target2;
                                 .code
                                 .contains("BufferSizeAndInvSize")))
             }),
-            world_to_clip: any_live(&|op, row| {
-                op == 63
-                    && program.custom_expressions[row[1] as usize]
-                        .code
-                        .contains("WorldToClip")
-            }),
+            world_to_clip: (matches!(attachment, 3 | 5) && program.pixel_depth_offset.is_some())
+                || any_live(&|op, row| {
+                    op == 63
+                        && program.custom_expressions[row[1] as usize]
+                            .code
+                            .contains("WorldToClip")
+                }),
             world_to_local: any_live(&|op, row| op == 69 && row[3] == 0.),
-            local_to_world: any_live(&|op, row| op == 69 && row[2] == 0.),
+            local_to_world: any_live(&|op, row| (op == 69 && row[2] == 0.) || op == 59),
             sky_light: !matches!(attachment, 5 | 6)
                 && shader
                     .expressions
@@ -582,20 +619,17 @@ Out.MRT[2]=Capture.Target2;
                 .expressions
                 .iter()
                 .zip(&live)
-                .any(|((op, _), used)| *used && matches!(op, 52 | 53)),
+                .any(|((op, _), used)| *used && matches!(op, 52 | 53 | 85 | 86)),
             vertex_color: shader
                 .expressions
                 .iter()
                 .zip(&live)
                 .any(|((op, _), used)| *used && *op == 51),
-            tangent_space: shader
-                .expressions
-                .iter()
-                .zip(&live)
-                .any(|((op, _), used)| *used && *op == 48)
-                || matches!(attachment, 0 | 3 | 6)
-                    && program.normal_output.is_some()
-                    && !program.world_space_normal,
+            tangent_space: shader.expressions.iter().zip(&live).any(|((op, _), used)| {
+                *used && (matches!(op, 48 | 83) || (*op == 42 && !program.world_space_normal))
+            }) || matches!(attachment, 0 | 3 | 6)
+                && program.normal_output.is_some()
+                && !program.world_space_normal,
         };
         for (row, used) in program.instructions.iter().zip(&live) {
             if !used || row[0] != 12. || row[3] == 0. {
@@ -617,7 +651,8 @@ Out.MRT[2]=Capture.Target2;
         }
         result.separate_color =
             result.vertex_color && (result.tangent_space || result.extra_uv[0] != 0);
-        result.separate_extra_uv = result.extra_uv[0] != 0 && result.tangent_space;
+        result.separate_extra_uv =
+            result.extra_uv[0] != 0 && (result.tangent_space || result.extra_uv[2] != 0);
         let mut slot = program.parameters.len();
         let slots = FMaterialSlots {
             bounds: result.object_bounds.then(|| {
@@ -752,18 +787,24 @@ Out.MRT[2]=Capture.Target2;
                     }
                 }
                 12 => {
-                    let src = if result.separate_extra_uv {
-                        "Parameters.ExtraUV"
-                    } else {
-                        "Parameters.Position"
-                    };
                     let uv = if z == 0. {
                         result.uses_uv = true;
                         "Parameters.UV".to_owned()
-                    } else if z as u8 == result.extra_uv[0] {
-                        format!("{src}.xy")
                     } else {
-                        format!("{src}.zw")
+                        let src = if result.separate_extra_uv {
+                            "Parameters.ExtraUV"
+                        } else {
+                            "Parameters.Position"
+                        };
+                        match result.extra_uv.iter().position(|&c| c == z as u8) {
+                            Some(0) => format!("{src}.xy"),
+                            Some(1) => format!("{src}.zw"),
+                            Some(2) => "Parameters.ExtraUV1.xy".to_owned(),
+                            Some(3) => "Parameters.ExtraUV1.zw".to_owned(),
+                            Some(4) => "Parameters.ExtraUV2.xy".to_owned(),
+                            Some(5) => "Parameters.ExtraUV2.zw".to_owned(),
+                            _ => "Parameters.ExtraUV3.xy".to_owned(),
+                        }
                     };
                     format!("float3({uv}*float2({x:?},{y:?}),0)")
                 }
@@ -820,15 +861,60 @@ Out.MRT[2]=Capture.Target2;
                 33 => format!("pow(max(r{a},0.0),r{b})"),
                 28 => format!("dot(r{a},r{b}).xxx"),
                 27 => format!("min(max(r{a},r{b}),r{t})"),
+                42 => {
+                    if !result.tangent_space || program.world_space_normal {
+                        format!("normalize(r{a})")
+                    } else {
+                        format!(
+                            "normalize(mul(r{a}, AssembleTangentToWorld(Parameters.Position.xyz, float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w))))"
+                        )
+                    }
+                }
+                46 => "normalize(DecodeNormal(Parameters.Normal.xyz))".to_owned(),
+                59 => {
+                    let slot = slots.local_to_world.ok_or("Missing LocalToWorld slot")?;
+                    format!(
+                        "float3(dot(MaterialUniforms[{slot}],float4(r{a},0)),dot(MaterialUniforms[{s1}],float4(r{a},0)),dot(MaterialUniforms[{s2}],float4(r{a},0)))",
+                        s1 = slot + 1,
+                        s2 = slot + 2
+                    )
+                }
+                80 => format!(
+                    "RotateAboutAxis({},r{b},r{t})",
+                    if vec4_expr.get(a).copied().unwrap_or(false) {
+                        format!("r4_{a}")
+                    } else {
+                        format!("float4(r{a},0)")
+                    }
+                ),
+                81 => format!("ddx(r{a})"),
+                82 => format!("ddy(r{a})"),
+                83 => {
+                    let vec = if y != 0. {
+                        format!("float3(0,0,r{a}.x)")
+                    } else {
+                        format!("r{a}")
+                    };
+                    format!(
+                        "mul({vec},AssembleTangentToWorld(Parameters.Position.xyz,float4(DecodeNormal(Parameters.Normal.xyz),Parameters.Position.w)))"
+                    )
+                }
+                84 => "float(ResolvedView.StateFrameIndexMod8).xxx".to_owned(),
+                85 | 86 => {
+                    let b = slots.bounds.ok_or("Missing object bounds slot")?;
+                    let sign = if op == 85 { "-" } else { "+" };
+                    format!("(MaterialUniforms[{b}].xyz{sign}MaterialUniforms[{b}].w)")
+                }
                 63 => {
-                    let (val, vec4) = Self::emit_custom_hlsl(
-                        program,
-                        &mut helpers,
-                        &mut emitted_helpers,
-                        &vec4_expr,
-                        &mut first_vec4,
-                        [i, x as usize, y as usize],
-                    )?;
+                    let mut ctx = FCustomHlslContext {
+                        helpers: &mut helpers,
+                        emitted: &mut emitted_helpers,
+                        textures: &mut result.textures,
+                        vec4_expr: &vec4_expr,
+                        first_vec4: &mut first_vec4,
+                    };
+                    let (val, vec4) =
+                        Self::emit_custom_hlsl(program, &mut ctx, [i, x as usize, y as usize])?;
                     if let Some(rhs) = vec4 {
                         vec4_expr[i] = true;
                         result
@@ -1026,6 +1112,13 @@ Out.MRT[2]=Capture.Target2;
                 code.push_str(&format!("if(r{r}.x<=0)discard;\n"));
             }
             code.push_str("Out.MRT[0]=float4(In.SvPosition.z,0,0,0);\n");
+            if let Some(pdo) = program.pixel_depth_offset {
+                code.push_str(&format!(
+                    "float3 pdoPos=SvPositionToResolvedTranslatedWorld(In.SvPosition)+ResolvedView.Origin+normalize(SvPositionToResolvedTranslatedWorld(In.SvPosition))*max(0.0,r{pdo}.x);\n\
+                    float4 pdoClip=mul(float4(pdoPos,1.0),ResolvedView.WorldToClip);\n\
+                    Out.Depth=min(saturate(pdoClip.z/max(pdoClip.w,1e-4)),In.SvPosition.z);\n"
+                ));
+            }
         }
         if matches!(attachment, 0 | 3 | 6) {
             let normal = program.normal_output.map_or_else(
@@ -1114,6 +1207,13 @@ Out.MRT[2]=Capture.Target2;
                 ));
             } else {
                 code.push_str("Out.MRT[4]=0;\n")
+            }
+            if let Some(pdo) = program.pixel_depth_offset {
+                code.push_str(&format!(
+                    "float3 pdoPos=SvPositionToResolvedTranslatedWorld(In.SvPosition)+ResolvedView.Origin+normalize(SvPositionToResolvedTranslatedWorld(In.SvPosition))*max(0.0,r{pdo}.x);\n\
+                    float4 pdoClip=mul(float4(pdoPos,1.0),ResolvedView.WorldToClip);\n\
+                    Out.Depth=min(saturate(pdoClip.z/max(pdoClip.w,1e-4)),In.SvPosition.z);\n"
+                ));
             }
         }
         if !helpers.is_empty() {

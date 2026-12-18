@@ -94,6 +94,7 @@ struct FDynamicPipeline {
     attachment: usize,
     textures: usize,
     extra_uv: bool,
+    extra_uv_regs: u8,
     vertex_color: bool,
     separate_color: bool,
     separate_extra_uv: bool,
@@ -104,6 +105,13 @@ struct FDynamicPipeline {
 }
 
 impl FDynamicPipeline {
+    /// Count 4-float extra UV attributes required on input slot 1 beyond the ExtraUV pair.
+    fn extra_uv_regs(shader: &rhi::FRHIMaterialShader) -> u8 {
+        u8::from(shader.extra_uv[2] != 0)
+            + u8::from(shader.extra_uv[4] != 0)
+            + u8::from(shader.extra_uv[6] != 0)
+    }
+
     /// Separate immutable shader permutations from per-instance CBV and texture tables.
     fn matches(
         &self,
@@ -115,6 +123,7 @@ impl FDynamicPipeline {
             && self.custom_target == custom_target
             && self.attachment == shader.attachment
             && self.extra_uv == (shader.extra_uv[0] != 0)
+            && self.extra_uv_regs == Self::extra_uv_regs(shader)
             && self.vertex_color == shader.vertex_color
             && self.separate_color == shader.separate_color
             && self.separate_extra_uv == shader.separate_extra_uv
@@ -1904,12 +1913,24 @@ impl FBasePass {
             };
         layout[4].Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         layout[4].AlignedByteOffset = 16;
+        let extra_uv_regs = FDynamicPipeline::extra_uv_regs(code);
         if code.separate_extra_uv {
             layout.push(D3D12_INPUT_ELEMENT_DESC {
                 SemanticName: windows::core::s!("ATTRIBUTE"),
                 SemanticIndex: 5,
                 Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
                 AlignedByteOffset: if deferred_stream { 60 } else { 84 },
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                ..Default::default()
+            });
+        }
+        for reg in 0..extra_uv_regs {
+            layout.push(D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: windows::core::s!("ATTRIBUTE"),
+                SemanticIndex: 6 + u32::from(reg),
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 1,
+                AlignedByteOffset: u32::from(reg) * 16,
                 InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
                 ..Default::default()
             });
@@ -1931,6 +1952,7 @@ impl FBasePass {
                         && existing.custom_target == bindings.custom_target
                         && shader.attachment == code.attachment
                         && (shader.extra_uv[0] != 0) == (code.extra_uv[0] != 0)
+                        && FDynamicPipeline::extra_uv_regs(&shader) == extra_uv_regs
                         && shader.vertex_color == code.vertex_color
                         && shader.separate_color == code.separate_color
                         && shader.separate_extra_uv == code.separate_extra_uv
@@ -2075,6 +2097,7 @@ impl FBasePass {
                 attachment: code.attachment,
                 textures: code.resources.len(),
                 extra_uv: code.extra_uv[0] != 0,
+                extra_uv_regs,
                 vertex_color: code.vertex_color,
                 separate_color: code.separate_color,
                 separate_extra_uv: code.separate_extra_uv,

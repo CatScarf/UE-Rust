@@ -125,9 +125,12 @@ pub enum EBlendMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EMaterialShadingModel {
+    Unlit,
     #[default]
     DefaultLit,
     Subsurface,
+    PreintegratedSkin,
+    SubsurfaceProfile,
     TwoSidedFoliage,
     Hair,
     Cloth,
@@ -137,7 +140,10 @@ impl EMaterialShadingModel {
     /// Resolve the legacy property spelling as well as the current shading model name.
     pub(super) fn from_name(name: Option<&str>) -> Self {
         match name {
+            Some("MSM_Unlit" | "MLM_Unlit") => Self::Unlit,
             Some("MSM_Subsurface" | "MLM_Subsurface") => Self::Subsurface,
+            Some("MSM_PreintegratedSkin" | "MLM_PreintegratedSkin") => Self::PreintegratedSkin,
+            Some("MSM_SubsurfaceProfile") => Self::SubsurfaceProfile,
             Some("MSM_TwoSidedFoliage") => Self::TwoSidedFoliage,
             Some("MSM_Hair") => Self::Hair,
             Some("MSM_Cloth") => Self::Cloth,
@@ -148,8 +154,11 @@ impl EMaterialShadingModel {
     /// Map the material model to the deferred shading ID used by the packed GBuffer.
     pub(super) fn gbuffer_id(self) -> u8 {
         match self {
+            Self::Unlit => 0,
             Self::DefaultLit => 1,
             Self::Subsurface => 2,
+            Self::PreintegratedSkin => 3,
+            Self::SubsurfaceProfile => 5,
             Self::TwoSidedFoliage => 6,
             Self::Hair => 7,
             Self::Cloth => 8,
@@ -158,14 +167,24 @@ impl EMaterialShadingModel {
 
     /// Determine which models store a color in the custom data attachment.
     pub(super) fn has_subsurface_color(self) -> bool {
-        matches!(self, Self::Subsurface | Self::TwoSidedFoliage | Self::Cloth)
+        matches!(
+            self,
+            Self::Subsurface
+                | Self::PreintegratedSkin
+                | Self::SubsurfaceProfile
+                | Self::TwoSidedFoliage
+                | Self::Cloth
+        )
     }
 
     /// Resolve the Lumen capture permutation independently of the GBuffer channel.
     pub(super) fn shader_id(self) -> &'static str {
         match self {
+            Self::Unlit => "SHADINGMODELID_UNLIT",
             Self::DefaultLit => "SHADINGMODELID_DEFAULT_LIT",
             Self::Subsurface => "SHADINGMODELID_SUBSURFACE",
+            Self::PreintegratedSkin => "SHADINGMODELID_PREINTEGRATED_SKIN",
+            Self::SubsurfaceProfile => "SHADINGMODELID_SUBSURFACE_PROFILE",
             Self::TwoSidedFoliage => "SHADINGMODELID_TWOSIDED_FOLIAGE",
             Self::Hair => "SHADINGMODELID_HAIR",
             Self::Cloth => "SHADINGMODELID_CLOTH",

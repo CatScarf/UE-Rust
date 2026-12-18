@@ -166,7 +166,7 @@ pub struct FRHIGBufferTexture {
 
 #[derive(Clone, Default)]
 pub struct FRHIMaterialShader {
-    pub extra_uv: [u8; 2],
+    pub extra_uv: [u8; 7],
     pub object_bounds: bool,
     pub scene_depth: bool,
     pub sky_light: bool,
@@ -342,6 +342,7 @@ pub struct FRHIDynamicGeometry {
 pub struct FRHIIndexedGeometry {
     pub vertices: Vec<FGBufferVertex>,
     pub indices: Vec<u32>,
+    pub extended_uvs: Vec<[[f32; 4]; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

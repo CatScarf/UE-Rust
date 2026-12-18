@@ -148,6 +148,55 @@ impl FMaterialCompiler<'_> {
         Ok(result)
     }
 
+    /// Resolve attribute branch pins for FeatureLevelSwitch, QualitySwitch, and StaticSwitch nodes.
+    fn attribute_switch_pin(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        kind: &str,
+        depth: usize,
+    ) -> Result<Pin, String> {
+        let p = scope.package;
+        let pick = |name: &str, index: usize| -> Result<Pin, String> {
+            let default =
+                Self::pin(p, fields, "Default").map_err(|e| format!("{kind} default: {e}"))?;
+            if let Some(tag) = fields.iter().find(|t| t.name == *name && t.index == index) {
+                let candidate = Pin::from_package(p, tag.data, None)
+                    .map_err(|e| format!("{kind} branch: {e}"))?;
+                if candidate.expression != 0 {
+                    return Ok(candidate);
+                }
+            }
+            Ok(default)
+        };
+        match kind {
+            "MaterialExpressionFeatureLevelSwitch" => pick("Inputs", 4),
+            "MaterialExpressionQualitySwitch" => pick("Inputs", 1),
+            _ => {
+                let default_on = fields
+                    .iter()
+                    .any(|t| t.name == "DefaultValue" && t.flags & 16 != 0);
+                let enabled = if let Some(tag) = fields.iter().find(|t| t.name == "Value") {
+                    let cond = Pin::from_package(p, tag.data, None)
+                        .map_err(|e| format!("StaticSwitch.Value: {e}"))?;
+                    if cond.expression != 0 {
+                        let reg = self.emit(scope, cond, depth)?;
+                        let row = self.program.instructions[reg];
+                        if row[0] != 0. {
+                            return Err("Non-constant attribute static switch".into());
+                        }
+                        row[1] != 0.
+                    } else {
+                        default_on
+                    }
+                } else {
+                    default_on
+                };
+                Self::pin(p, fields, if enabled { "A" } else { "B" })
+            }
+        }
+    }
+
     /// Resolve a struct-valued expression directly without checking the scope cache.
     fn attributes_uncached(
         &mut self,
@@ -193,16 +242,30 @@ impl FMaterialCompiler<'_> {
             "MaterialExpressionBlendMaterialAttributes" => self
                 .blend_attributes(scope, &fields, depth)
                 .map_err(|e| format!("Layer blend: {e}")),
+            "MaterialExpressionFeatureLevelSwitch"
+            | "MaterialExpressionQualitySwitch"
+            | "MaterialExpressionStaticSwitch" => {
+                let class = p.object(export.class).unwrap_or_default().to_owned();
+                let branch = self.attribute_switch_pin(scope, &fields, &class, depth)?;
+                self.attributes(scope, branch, depth)
+            }
             "MaterialExpressionMakeMaterialAttributes" => {
                 let mut values = FMaterialAttributes::default();
-                for (name, _, _) in FIELDS {
-                    if let Some(field) = fields.iter().find(|t| t.name == name) {
+                let ordered = FIELDS
+                    .iter()
+                    .filter(|(n, _, _)| *n == "Normal")
+                    .chain(FIELDS.iter().filter(|(n, _, _)| *n != "Normal"));
+                for (name, _, _) in ordered {
+                    if let Some(field) = fields.iter().find(|t| t.name == *name) {
                         let input = Pin::from_package(p, field.data, None)
                             .map_err(|e| format!("Read {name}: {e}"))?;
                         if input.expression != 0 {
                             let reg = self
                                 .emit(scope, input, depth)
                                 .map_err(|e| format!("Make {name}: {e}"))?;
+                            if *name == "Normal" && self.program.normal_output.is_none() {
+                                self.program.normal_output = Some(reg);
+                            }
                             values.0.insert(name, reg);
                         }
                     }

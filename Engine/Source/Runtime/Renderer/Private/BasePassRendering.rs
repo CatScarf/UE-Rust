@@ -17,7 +17,7 @@ struct FDrawKey {
     vertex_clock: Option<[u32; 2]>,
     primitive: u32,
     inputs: [u32; 6],
-    extra_uv: [u8; 2],
+    extra_uv: [u8; 7],
     vertex_color: bool,
     two_sided: bool,
     tangent: bool,
@@ -526,7 +526,16 @@ pub(super) fn opaque(
                 };
                 target.push(FDrawKey {
                     mesh: shape.render_id(),
-                    vertex_clock: batch.vertex_time_key(clock),
+                    vertex_clock: batch
+                        .has_dynamic_displacement()
+                        .then(|| {
+                            batch.vertex_view_key(
+                                clock,
+                                view.origin,
+                                [view.right, view.up, view.forward],
+                            )
+                        })
+                        .flatten(),
                     revision: if transient {
                         shape.position_revision()
                     } else {
@@ -545,7 +554,7 @@ pub(super) fn opaque(
                     extra_uv: material
                         .pixel_shader
                         .as_ref()
-                        .map_or([0; 2], |s| s.extra_uv),
+                        .map_or([0; 7], |s| s.extra_uv),
                     vertex_color: material
                         .pixel_shader
                         .as_ref()
@@ -762,6 +771,8 @@ pub(super) fn opaque(
         let two_sided = batch.resource().is_some_and(|surface| surface.two_sided);
         let mut vertex_factory =
             batch.dynamic_vertices(view.origin, [view.right, view.up, view.forward], clock);
+        let mut dynamic_uvs =
+            batch.dynamic_customized_uvs(view.origin, [view.right, view.up, view.forward], clock);
         let mut push_face = |vertices: &mut mesh_draw_commands::FMeshDrawCommandBuilder,
                              material: &mut super::mesh_pass::FMeshMaterialShader,
                              face: ue_engine::mesh::Triangle,
@@ -769,7 +780,8 @@ pub(super) fn opaque(
                              uv0: Option<[[f32; 2]; 3]>,
                              frame: Option<ue_engine::mesh::FTangentTriangle>,
                              colors: Option<[[u8; 4]; 3]>,
-                             extra: Option<[[f32; 4]; 3]>|
+                             extra: Option<[[f32; 4]; 3]>,
+                             extended: Option<[[[f32; 4]; 3]; 3]>|
          -> Result<Option<u32>, String> {
             let Some(flat) = geometric_normal(face) else {
                 return Ok(None);
@@ -808,52 +820,89 @@ pub(super) fn opaque(
             }
             let first = vertices.len() as u32;
             for (corner, (position, normal)) in face.into_iter().zip(normals).enumerate() {
-                vertices.push(rhi::FGBufferVertex {
-                    primitive,
-                    coordinates: resolved_coords[corner],
-                    position: std::array::from_fn(|axis| position[axis] - origin[axis]),
-                    normal,
-                    // Translated material passes reuse the property slot for the primary attribute.
-                    properties: interpolants.map_or(properties, |basis| basis[corner]),
-                    base_color: inputs.base_color,
-                    vertex_color: colors.map_or([255; 4], |rgba| rgba[corner]),
-                    extra_uv: extra.map_or([0.; 4], |uvs| uvs[corner]),
-                });
+                vertices.push_extended(
+                    rhi::FGBufferVertex {
+                        primitive,
+                        coordinates: resolved_coords[corner],
+                        position: std::array::from_fn(|axis| position[axis] - origin[axis]),
+                        normal,
+                        // Translated material passes reuse the property slot for the primary attribute.
+                        properties: interpolants.map_or(properties, |basis| basis[corner]),
+                        base_color: inputs.base_color,
+                        vertex_color: colors.map_or([255; 4], |rgba| rgba[corner]),
+                        extra_uv: extra.map_or([0.; 4], |uvs| uvs[corner]),
+                    },
+                    extended.map(|uvs| uvs[corner]),
+                );
             }
             Ok(Some(first))
         };
         for triangle in batch.triangles() {
+            let corner_uvs = (!vertex_factory.is_none() || !dynamic_uvs.is_empty())
+                .then(|| shape.vertex_uvs(triangle));
+            let base_face = shape.faces()[triangle];
+            let raw_normals = shape.normals().get(triangle).copied();
+            let raw_tangents = shape.tangents().get(triangle).copied();
+            let raw_colors = shape.vertex_colors(triangle);
             let face = if let Some(factory) = vertex_factory.as_mut() {
                 factory
                     .triangle(
-                        shape.faces()[triangle],
-                        shape.normals().get(triangle).copied(),
-                        shape.texture_coordinates().get(triangle).copied(),
-                        Some(shape.vertex_colors(triangle)),
+                        base_face,
+                        raw_normals,
+                        raw_tangents,
+                        corner_uvs.unwrap_or_default(),
+                        Some(raw_colors),
                     )
                     .map_err(|e| format!("Displace primitive {i} triangle {triangle}: {e}"))?
             } else {
                 shape.render_faces()[triangle]
             };
-            let uv0 = shape.texture_coordinates().get(triangle).copied();
-            let extra = material
+            let mut resolve_channel = |index: u8| -> Result<Option<[[f32; 2]; 3]>, String> {
+                if let Some((_, uv_factory)) = dynamic_uvs.iter_mut().find(|(ch, _)| *ch == index) {
+                    let uv = uv_factory
+                        .uv_triangle(
+                            base_face,
+                            raw_normals,
+                            raw_tangents,
+                            corner_uvs.unwrap_or_default(),
+                            Some(raw_colors),
+                        )
+                        .map_err(|e| {
+                            format!("Dynamic UV {index} primitive {i} triangle {triangle}: {e}")
+                        })?;
+                    return Ok(Some(uv));
+                }
+                Ok(shape.texture_channel(index).get(triangle).copied())
+            };
+            let uv0 = resolve_channel(0)?;
+            let mut extra = None;
+            let mut extended = None;
+            if let Some(channels) = material
                 .pixel_shader
                 .as_ref()
                 .filter(|s| s.extra_uv[0] != 0)
-                .map(|shader| {
-                    let [a, b] = shader.extra_uv.map(|index| {
-                        if index == 0 {
-                            [[0.; 2]; 3]
-                        } else {
-                            shape
-                                .texture_channel(index)
-                                .get(triangle)
-                                .copied()
-                                .unwrap_or_default()
-                        }
-                    });
-                    std::array::from_fn(|k| [a[k][0], a[k][1], b[k][0], b[k][1]])
-                });
+                .map(|s| s.extra_uv)
+            {
+                let mut pairs = [[[0.; 2]; 3]; 7];
+                for (slot, ch) in channels.into_iter().enumerate() {
+                    if ch != 0 {
+                        pairs[slot] = resolve_channel(ch)?.unwrap_or_default();
+                    }
+                }
+                let pack = |s: usize| {
+                    std::array::from_fn(|k| {
+                        let (a, b) = (pairs[s][k], pairs[s + 1][k]);
+                        [a[0], a[1], b[0], b[1]]
+                    })
+                };
+                extra = Some(pack(0));
+                if channels[2] != 0 {
+                    let (r1, r2) = (pack(2), pack(4));
+                    let r3: [[f32; 4]; 3] =
+                        std::array::from_fn(|k| [pairs[6][k][0], pairs[6][k][1], 0., 0.]);
+                    extended = Some(std::array::from_fn(|k| [r1[k], r2[k], r3[k]]));
+                }
+            }
             let colors = vertex_color.then(|| shape.vertex_colors(triangle));
             let frame = tangent_space
                 .then(|| shape.tangent_frame(triangle))
@@ -867,6 +916,7 @@ pub(super) fn opaque(
                 frame,
                 colors,
                 extra,
+                extended,
             ) {
                 Ok(v) => v,
                 Err(_) => return Ok(None),
@@ -948,6 +998,7 @@ pub(super) fn opaque(
                     None,
                     vertex_color.then_some([[255; 4]; 3]),
                     fallback_extra,
+                    None,
                 ) else {
                     continue;
                 };

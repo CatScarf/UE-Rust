@@ -171,7 +171,7 @@ pub(super) fn dot(a: Color, b: Color) -> f32 {
 #[derive(Clone)]
 pub(super) enum FExpression {
     Constant(Color),
-    TexCoord([f32; 2]),
+    TexCoord([f32; 2], u8),
     Mask(usize, [usize; 3]),
     Arithmetic(u8, usize, usize),
     Quantize(u8, usize),
@@ -189,10 +189,12 @@ pub(super) enum FExpression {
     Max(usize, usize),
     Cross(usize, usize),
     Distance(usize, usize),
+    Sqrt(usize),
     Sign(usize),
     Length(usize),
     AlphaW(usize),
     Pack4(usize, usize, u8),
+    RotateAboutAxis(usize, usize, usize),
     Sample {
         texture: usize,
         uv: usize,
@@ -234,17 +236,19 @@ impl FExpression {
             57 if a < cursor && b < cursor => Self::Max(a, b),
             58 if a < cursor && b < cursor => Self::Cross(a, b),
             45 if a < cursor && b < cursor => Self::Distance(a, b),
+            50 if a < cursor => Self::Sqrt(a),
             61 if a < cursor => Self::Sign(a),
             62 if a < cursor => Self::Length(a),
             70 if a < cursor => Self::AlphaW(a),
             71 if a < cursor && b < cursor && c <= 2 => Self::Pack4(a, b, c as u8),
+            80 if a < cursor && b < cursor && c < cursor => Self::RotateAboutAxis(a, b, c),
             11 | 14 if a < cursor && b <= 4 && c < images => Self::Sample {
                 texture: c,
                 uv: a,
                 output: b,
                 normal: index == 14,
             },
-            12 => Self::TexCoord([x, y]),
+            12 if c < 8 => Self::TexCoord([x, y], c as u8),
             1 | 2 | 13 => return Err(format!("Expression {cursor} varies with the view or pose")),
             _ => return Err(format!("Invalid register reference in expression {cursor}")),
         };
@@ -262,6 +266,34 @@ impl FExpression {
     }
 
     /// Evaluate one validated row in dependency order while retaining a fourth vector channel.
+    /// Return the offset to `pos` when rotating around `axis` through `pivot` by `angle` radians.
+    fn eval_rotate_about_axis(axis: Color, angle: f32, pivot: Color, pos: Color) -> Color {
+        let rel = [pos[0] - pivot[0], pos[1] - pivot[1], pos[2] - pivot[2]];
+        let along = dot(axis, rel);
+        let closest = [
+            pivot[0] + axis[0] * along,
+            pivot[1] + axis[1] * along,
+            pivot[2] + axis[2] * along,
+        ];
+        let u = [
+            pos[0] - closest[0],
+            pos[1] - closest[1],
+            pos[2] - closest[2],
+        ];
+        let v = [
+            axis[1] * u[2] - axis[2] * u[1],
+            axis[2] * u[0] - axis[0] * u[2],
+            axis[0] * u[1] - axis[1] * u[0],
+        ];
+        let (s, c) = angle.sin_cos();
+        [
+            closest[0] + u[0] * c + v[0] * s - pos[0],
+            closest[1] + u[1] * c + v[1] * s - pos[1],
+            closest[2] + u[2] * c + v[2] * s - pos[2],
+        ]
+    }
+
+    /// Evaluate the scalar W channel for a single uniform expression register.
     pub(super) fn evaluate_w(
         &self,
         r: &[Color],
@@ -269,6 +301,10 @@ impl FExpression {
         images: &[FSourceTexture],
         uv: [f32; 2],
     ) -> [f32; 4] {
+        if let Self::RotateAboutAxis(a, b, c) = *self {
+            let [x, y, z] = Self::eval_rotate_about_axis(r[a], w[a], r[b], r[c]);
+            return [x, y, z, 0.];
+        }
         let [x, y, z] = self.evaluate(r, images, uv);
         let alpha = match *self {
             Self::AlphaW(a) => return [w[a]; 4],
@@ -289,6 +325,7 @@ impl FExpression {
             Self::Min(a, b) => w[a].min(w[b]),
             Self::Max(a, b) => w[a].max(w[b]),
             Self::Quantize(op, a) => quantize(op, [w[a]; 3])[0],
+            Self::Sqrt(a) => w[a].max(0.).sqrt(),
             Self::SelectPositive(c, a, b) => {
                 if r[c][0] > 0. {
                     w[a]
@@ -320,7 +357,13 @@ impl FExpression {
     pub(super) fn evaluate(&self, r: &[Color], images: &[FSourceTexture], uv: [f32; 2]) -> Color {
         match *self {
             Self::Constant(value) => value,
-            Self::TexCoord([u, v]) => [uv[0] * u, uv[1] * v, 0.],
+            Self::TexCoord([u, v], ch) => {
+                if ch == 0 {
+                    [uv[0] * u, uv[1] * v, 0.]
+                } else {
+                    [0.; 3]
+                }
+            }
             Self::Mask(a, mask) => mask.map(|i| r[a][i]),
             Self::Arithmetic(op, a, b) => std::array::from_fn(|i| {
                 let x = r[a][i];
@@ -364,6 +407,7 @@ impl FExpression {
                     .hypot(r[a][1] - r[b][1])
                     .hypot(r[a][2] - r[b][2]); 3]
             }
+            Self::Sqrt(a) => r[a].map(|x| x.max(0.).sqrt()),
             Self::Sign(a) => r[a].map(|x| {
                 if x > 0. {
                     1.
@@ -388,6 +432,7 @@ impl FExpression {
                 1 => [r[a][0], r[a][1], r[b][0]],
                 _ => [r[a][0], r[b][0], r[b][1]],
             },
+            Self::RotateAboutAxis(a, b, c) => Self::eval_rotate_about_axis(r[a], 0., r[b], r[c]),
             Self::Sample {
                 texture,
                 uv,
@@ -442,6 +487,7 @@ impl FExpression {
             Self::Min(a, b) if is4(a) || is4(b) => Some(format!("min({},{})", arg(a), arg(b))),
             Self::Max(a, b) if is4(a) || is4(b) => Some(format!("max({},{})", arg(a), arg(b))),
             Self::Sign(a) if is4(a) => Some(format!("sign(r4_{a})")),
+            Self::Sqrt(a) if is4(a) => Some(format!("sqrt(max(r4_{a},0.0))")),
             _ => None,
         }
     }
@@ -457,7 +503,10 @@ impl FExpression {
                 }
             }
             Self::Constant([x, y, z]) => format!("float3({x:?},{y:?},{z:?})"),
-            Self::TexCoord([u, v]) => format!("float3(UV*float2({u:?},{v:?}),0)"),
+            Self::TexCoord([u, v], 0) => format!("float3(UV*float2({u:?},{v:?}),0)"),
+            Self::TexCoord(..) => {
+                return Err("Extra UV channel in view-dependent vertex shader".into());
+            }
             Self::Mask(a, [c0, c1, c2]) => format!("float3(r{a}[{c0}],r{a}[{c1}],r{a}[{c2}])"),
             Self::Arithmetic(4, a, b) => format!("r{a}+r{b}"),
             Self::Arithmetic(5, a, b) => format!("r{a}-r{b}"),
@@ -486,7 +535,16 @@ impl FExpression {
             Self::Distance(a, b) => format!("length(r{a}-r{b}).xxx"),
             Self::Sign(a) => format!("sign(r{a})"),
             Self::Length(a) => format!("length(r{a}).xxx"),
+            Self::Sqrt(a) => format!("sqrt(max(r{a},0.0))"),
             Self::Cross(a, b) => format!("cross(r{a},r{b})"),
+            Self::RotateAboutAxis(a, b, c) => {
+                let axis = if vec4.get(a).copied().unwrap_or(false) {
+                    format!("r4_{a}")
+                } else {
+                    format!("float4(r{a},0)")
+                };
+                format!("RotateAboutAxis({axis},r{b},r{c})")
+            }
             Self::Pack4(..) | Self::Sample { .. } => {
                 return Err("Texture sample in view-dependent vertex shader".into());
             }
@@ -592,7 +650,7 @@ impl FMaterialVertexColors {
         }
         for op in &self.code {
             if let FExpression::Sample { uv, .. } = op
-                && !matches!(self.code[*uv], FExpression::TexCoord([1., 1.]))
+                && !matches!(self.code[*uv], FExpression::TexCoord([1., 1.], 0))
             {
                 return Ok(None);
             }

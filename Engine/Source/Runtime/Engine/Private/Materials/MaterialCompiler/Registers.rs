@@ -23,6 +23,7 @@ impl FMaterialRegisters {
             program.normal_output,
             program.emissive_output,
             program.subsurface_output,
+            program.pixel_depth_offset,
             program.opacity_output,
             program.refraction_output,
             program.ambient_occlusion,

@@ -51,6 +51,7 @@ pub use dynamic::{EMaterialParameterSource, FMaterialParameterBinding};
 pub struct FCustomExpression {
     pub output_type: u8,
     pub inputs: Vec<(String, Register, u8)>,
+    pub texture_inputs: Vec<(String, usize)>,
     pub code: String,
 }
 
@@ -79,9 +80,11 @@ pub struct FMaterialProgram {
     pub custom_data0: Option<Register>,
     pub blend: EBlendMode,
     pub opacity_output: Option<Register>,
+    pub pixel_depth_offset: Option<Register>,
     pub refraction_output: Option<Register>,
     pub ambient_occlusion: Option<Register>,
     pub vertex_shader: Option<std::sync::Arc<FMaterialVertexShader>>,
+    pub customized_uvs: Vec<(u8, std::sync::Arc<FMaterialVertexShader>)>,
     pub world_space_normal: bool,
     pub custom_expressions: Vec<FCustomExpression>,
     pub dims: Vec<u8>,
@@ -185,6 +188,7 @@ pub struct FMaterialShader {
     normal: Option<Register>,
     emissive: Option<Register>,
     subsurface: Option<Register>,
+    pixel_depth_offset: Option<Register>,
     opacity: Option<Register>,
     refraction: Option<Register>,
     occlusion: Option<Register>,
@@ -247,7 +251,7 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op, 0..=14 | 21..=36 | 41 | 43 | 45 | 47..=79) || f32::from(op) != row[0] {
+            if !matches!(op, 0..=14 | 21..=36 | 41..=43 | 45..=86) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
             }
             let mut inputs = [0; 3];
@@ -275,7 +279,13 @@ impl FMaterialShader {
                     .custom_expressions
                     .get(id)
                     .ok_or_else(|| format!("Invalid custom expression {id} at {index}"))?;
-                if row[1] != id as f32 || custom.inputs.iter().any(|(_, r, _)| *r >= index) {
+                if row[1] != id as f32
+                    || custom.inputs.iter().any(|(_, r, _)| *r >= index)
+                    || custom
+                        .texture_inputs
+                        .iter()
+                        .any(|(_, t)| *t >= program.textures.len())
+                {
                     return Err(format!("Invalid custom inputs at expression {index}"));
                 }
             }
@@ -297,6 +307,7 @@ impl FMaterialShader {
             normal: program.normal_output,
             emissive: program.emissive_output,
             subsurface: program.subsurface_output,
+            pixel_depth_offset: program.pixel_depth_offset,
             opacity: program.opacity_output,
             refraction: program.refraction_output,
             occlusion: program.ambient_occlusion,
@@ -498,6 +509,10 @@ pub struct FMaterialCompiler<'a> {
     reg_memo: BTreeMap<PinKey, Register>,
     reg_widths: BTreeMap<PinKey, u8>,
     custom_memo: BTreeMap<(usize, i32), usize>,
+    collections: BTreeMap<
+        String,
+        render_assets::material_parameter_collection::UMaterialParameterCollection,
+    >,
     last_width: u8,
     attr_memo: BTreeMap<PinKey, attributes::FMaterialAttributes>,
     next_scope: usize,
@@ -527,6 +542,7 @@ impl<'a> FMaterialCompiler<'a> {
             reg_memo: BTreeMap::new(),
             reg_widths: BTreeMap::new(),
             custom_memo: BTreeMap::new(),
+            collections: BTreeMap::new(),
             last_width: 3,
             attr_memo: BTreeMap::new(),
             next_scope: 1,
@@ -730,6 +746,9 @@ impl<'a> FMaterialCompiler<'a> {
                 .finish(None)
                 .map_err(|e| format!("Link layer shader: {e}"));
         }
+        compiler
+            .bind_pre_inputs(&scope, &fields)
+            .map_err(|e| format!("Pre-bind normal: {e}"))?;
         let mut color = compiler
             .backwards_compatibility_input_conversion(&scope, &fields, unlit)
             .map_err(|e| format!("Convert legacy inputs: {e}"))?;
@@ -811,7 +830,8 @@ impl<'a> FMaterialCompiler<'a> {
                         _ => compiler.emit(&scope, pin, 0),
                     }
                     .map_err(|e| format!("Emissive color: {e}"))?;
-                    if compiler.program.instructions[reg] != [0.; 4]
+                    if model == EMaterialShadingModel::Unlit
+                        || compiler.program.instructions[reg] != [0.; 4]
                         || compiler.program.parameter_slot(reg).is_some()
                     {
                         compiler.program.emissive_output = Some(reg);
@@ -832,10 +852,18 @@ impl<'a> FMaterialCompiler<'a> {
                             compiler
                                 .bind_vertex_shader(&scope, pin, None)
                                 .map_err(|e| format!("Tagged offset: {e}"))?;
-                        } else if pin.expression != 0 && key == "Normal" {
+                        } else if key == "Normal" {
+                        } else if key == "CustomizedUVs" && pin.expression != 0 {
+                            let channel = u8::try_from(field.index).map_err(|_| {
+                                format!("Invalid CustomizedUVs index {}", field.index)
+                            })?;
                             compiler
-                                .bind_normal(&scope, pin, None)
-                                .map_err(|e| format!("Tagged normal: {e}"))?;
+                                .bind_customized_uv(&scope, channel, pin, None)
+                                .map_err(|e| format!("Tagged customized UV {channel}: {e}"))?;
+                        } else if pin.expression != 0 && key == "PixelDepthOffset" {
+                            compiler
+                                .bind_pixel_depth_offset(&scope, pin, None)
+                                .map_err(|e| format!("Tagged pixel depth offset: {e}"))?;
                         } else if pin.expression != 0 {
                             return Err(format!("Unsupported connected input {key}"));
                         }
@@ -858,13 +886,29 @@ impl<'a> FMaterialCompiler<'a> {
                         continue;
                     }
                     if key == "Normal" && (pin.expression != 0 || constant) {
+                        continue;
+                    }
+                    if key == "CustomizedUVs" && (pin.expression != 0 || constant) {
+                        let channel = u8::try_from(field.index)
+                            .map_err(|_| format!("Invalid CustomizedUVs index {}", field.index))?;
                         compiler
-                            .bind_normal(
+                            .bind_customized_uv(
+                                &scope,
+                                channel,
+                                pin,
+                                constant.then_some(&field.data[ar.position..]),
+                            )
+                            .map_err(|e| format!("Native customized UV {channel}: {e}"))?;
+                        continue;
+                    }
+                    if key == "PixelDepthOffset" && (pin.expression != 0 || constant) {
+                        compiler
+                            .bind_pixel_depth_offset(
                                 &scope,
                                 pin,
                                 constant.then_some(&field.data[ar.position..]),
                             )
-                            .map_err(|e| format!("Native normal: {e}"))?;
+                            .map_err(|e| format!("Native pixel depth offset: {e}"))?;
                         continue;
                     }
                     if pin.expression != 0
@@ -976,6 +1020,58 @@ impl<'a> FMaterialCompiler<'a> {
         fs::read(&file).map_err(|e| format!("Read {} failed: {e}", file.display()))
     }
 
+    /// Pre-compile Normal before BaseColor/Emissive inputs so PixelNormalWS sees bound normal_output.
+    fn bind_pre_inputs(&mut self, scope: &Scope<'_>, fields: &[Tag<'_>]) -> Result<(), String> {
+        let p = scope.package;
+        let Some(field) = fields.iter().find(|f| f.name == "Normal") else {
+            return Ok(());
+        };
+        if !field
+            .types
+            .get(1)
+            .is_some_and(|t| t.ends_with("MaterialInput"))
+        {
+            return Ok(());
+        }
+        if Pin::tagged(p) {
+            let pin = Pin::from_package(p, field.data, None)
+                .map_err(|e| format!("Legacy Normal: {e}"))?;
+            if pin.expression != 0 {
+                self.bind_normal(scope, pin, None)?;
+            }
+            return Ok(());
+        }
+        let mut ar = FArchive::new(field.data);
+        let pin = Pin::package_header(p, &mut ar).map_err(|e| format!("Normal header: {e}"))?;
+        let constant = ar.boolean().map_err(|e| format!("Normal flag: {e}"))?;
+        if pin.expression != 0 || constant {
+            self.bind_normal(scope, pin, constant.then_some(&field.data[ar.position..]))?;
+        }
+        Ok(())
+    }
+
+    /// Compile scalar PixelDepthOffset into the fragment shader program when non-zero.
+    fn bind_pixel_depth_offset(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        data: Option<&[u8]>,
+    ) -> Result<(), String> {
+        let pdo = if let Some(data) = data {
+            let value = Value::components::<1>(data).map_err(|e| format!("PDO constant: {e}"))?[0];
+            if value == 0. {
+                return Ok(());
+            }
+            self.push(0, [value; 3])?
+        } else {
+            self.emit(scope, pin, 0)?
+        };
+        if self.program.instructions[pdo] != [0.; 4] || self.program.parameter_slot(pdo).is_some() {
+            self.program.pixel_depth_offset = Some(pdo);
+        }
+        Ok(())
+    }
+
     /// Resolve normal space on the owning material for both tagged and native graph pins.
     fn bind_normal(
         &mut self,
@@ -1013,9 +1109,9 @@ impl<'a> FMaterialCompiler<'a> {
         match op as u8 {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
             4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
-            66..=70 | 75..=79 => 1,
+            66..=70 | 75..=79 | 81..=83 => 1,
             71 => 2,
-            10 | 26 | 27 | 34 | 55 => 3,
+            10 | 26 | 27 | 34 | 55 | 80 => 3,
             _ => 0,
         }
     }
@@ -1073,6 +1169,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.normal_output,
             self.program.emissive_output,
             self.program.subsurface_output,
+            self.program.pixel_depth_offset,
             self.program.custom_data0,
             self.program.opacity_output,
             self.program.refraction_output,
@@ -1115,40 +1212,35 @@ impl<'a> FMaterialCompiler<'a> {
                 *operand = registers[*operand as usize] as f32;
             }
             if matches!(row[0] as u8, 11 | 14 | 76..=79) {
-                let path = paths
-                    .get(&(row[3] as usize))
-                    .ok_or("Missing material texture binding")?;
-                row[3] = if let Some(images) = images.as_deref_mut() {
-                    if let Some(&id) = image_indices.get(path) {
-                        id
-                    } else {
-                        let id = images.len();
-                        let bytes = self
-                            .load(path)
-                            .map_err(|e| format!("Vertex texture {path}: {e}"))?;
-                        let image =
-                            uniform::FSourceTexture::read_image(path, &bytes, self.sprite_pixel)
-                                .map_err(|e| format!("Source {path}: {e}"))?;
-                        images.push(image);
-                        image_indices.insert(path, id);
-                        id
-                    }
-                } else {
-                    self.texture(path)
-                        .map_err(|e| format!("Bind live texture {path}: {e}"))?
-                } as f32;
+                row[3] = self.resolve_finish_texture(
+                    &paths,
+                    row[3] as usize,
+                    &mut image_indices,
+                    images.as_deref_mut(),
+                )? as f32;
             }
             self.program.instructions.push(row);
         }
-        for (custom, active) in self.program.custom_expressions.iter_mut().zip(live_custom) {
+        let mut custom_list = std::mem::take(&mut self.program.custom_expressions);
+        for (custom, active) in custom_list.iter_mut().zip(live_custom) {
             if active {
                 for (_, r, _) in &mut custom.inputs {
                     *r = registers[*r];
                 }
+                for (_, tex_id) in &mut custom.texture_inputs {
+                    *tex_id = self.resolve_finish_texture(
+                        &paths,
+                        *tex_id,
+                        &mut image_indices,
+                        images.as_deref_mut(),
+                    )?;
+                }
             } else {
                 custom.inputs.clear();
+                custom.texture_inputs.clear();
             }
         }
+        self.program.custom_expressions = custom_list;
         self.program.parameters.retain_mut(|parameter| {
             if !live[parameter.register] {
                 return false;
@@ -1157,6 +1249,7 @@ impl<'a> FMaterialCompiler<'a> {
             true
         });
         self.program.ambient_occlusion = self.program.ambient_occlusion.map(|r| registers[r]);
+        self.program.pixel_depth_offset = self.program.pixel_depth_offset.map(|r| registers[r]);
         self.program.opacity_output = self.program.opacity_output.map(|r| registers[r]);
         self.program.refraction_output = self.program.refraction_output.map(|r| registers[r]);
         self.program.emissive_output = self.program.emissive_output.map(|r| registers[r]);
@@ -1418,6 +1511,36 @@ impl<'a> FMaterialCompiler<'a> {
         Err(format!("Unknown output {id:x?} on {path}"))
     }
 
+    /// Resolve one recorded texture table slot into either the GPU material table or CPU images.
+    fn resolve_finish_texture<'s>(
+        &mut self,
+        paths: &'s BTreeMap<usize, String>,
+        slot: usize,
+        image_indices: &mut BTreeMap<&'s str, usize>,
+        images: Option<&mut Vec<uniform::FSourceTexture>>,
+    ) -> Result<usize, String> {
+        let path = paths
+            .get(&slot)
+            .ok_or("Missing material texture binding")?
+            .as_str();
+        if let Some(images) = images {
+            if let Some(&id) = image_indices.get(path) {
+                return Ok(id);
+            }
+            let id = images.len();
+            let bytes = self
+                .load(path)
+                .map_err(|e| format!("Vertex texture {path}: {e}"))?;
+            let image = uniform::FSourceTexture::read_image(path, &bytes, self.sprite_pixel)
+                .map_err(|e| format!("Source {path}: {e}"))?;
+            images.push(image);
+            image_indices.insert(path, id);
+            return Ok(id);
+        }
+        self.texture(path)
+            .map_err(|e| format!("Bind live texture {path}: {e}"))
+    }
+
     /// Pack four BGRA texels per row for the existing scene upload.
     fn texture(&mut self, path: &str) -> Result<usize, String> {
         if let Some((name, source, _)) = &self.font
@@ -1620,6 +1743,7 @@ impl<'a> FMaterialCompiler<'a> {
             | "MaterialExpressionTextureSample"
             | "MaterialExpressionTextureSampleParameter2D"
             | "MaterialExpressionVectorParameter"
+            | "MaterialExpressionCollectionParameter"
             | "MaterialExpressionVertexColor"
             | "MaterialExpressionParticleColor" => {
                 pin.output = 4;
@@ -1777,22 +1901,37 @@ impl<'a> FMaterialCompiler<'a> {
             Vec::new()
         };
         let mut inputs = Vec::new();
+        let mut texture_inputs = Vec::new();
         for row in rows {
-            let name = Self::field(&row, "InputName")
-                .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)))
-                .map_err(|e| format!("Custom input name: {e}"))?;
-            if name != "None" {
-                let pin =
-                    Self::pin(p, &row, "Input").map_err(|e| format!("Custom input {name}: {e}"))?;
-                let (reg, width) = if pin.expression == 0 {
-                    (self.push(0, [0.; 3])?, 1)
-                } else {
-                    let r = self
-                        .emit(scope, pin, depth)
-                        .map_err(|e| format!("Custom {name}: {e}"))?;
-                    (r, self.last_width)
-                };
-                inputs.push((name, reg, width));
+            let name = match Self::field(&row, "InputName") {
+                Ok(t) if t.types.first().map(String::as_str) == Some("StrProperty") => {
+                    FArchive::new(t.data)
+                        .string()
+                        .map(|s| s.trim_end_matches('\0').to_owned())
+                }
+                Ok(t) => p.names.resolve(&mut FArchive::new(t.data)),
+                Err(_) => Ok(String::new()),
+            }
+            .map_err(|e| format!("Custom input name: {e}"))?;
+            if name.is_empty() || name == "None" {
+                continue;
+            }
+            let pin =
+                Self::pin(p, &row, "Input").map_err(|e| format!("Custom input {name}: {e}"))?;
+            if pin.expression == 0 {
+                inputs.push((name, self.push(0, [0.; 3])?, 1));
+            } else if let Some(tex) = self
+                .texture_object(scope, &pin, depth)
+                .map_err(|e| format!("Custom texture {name}: {e}"))?
+            {
+                let next = self.textures.len();
+                let id = *self.textures.entry(tex.path).or_insert(next);
+                texture_inputs.push((name, id));
+            } else {
+                let r = self
+                    .emit(scope, pin, depth)
+                    .map_err(|e| format!("Custom {name}: {e}"))?;
+                inputs.push((name, r, self.last_width));
             }
         }
         match (compact.as_str(), inputs.as_slice()) {
@@ -1803,6 +1942,14 @@ impl<'a> FMaterialCompiler<'a> {
             ("sign(x)" | "return sign(x);", [(n, x, w)]) if n == "x" => {
                 self.last_width = *w;
                 return self.push(if self.spatial { 16 } else { 61 }, [*x as f32, 0., 0.]);
+            }
+            ("GetPrimitiveData(Parameters).LocalObjectBoundsMin.xyz", []) => {
+                self.last_width = 3;
+                return self.push(85, [0.; 3]);
+            }
+            ("GetPrimitiveData(Parameters).LocalObjectBoundsMax.xyz", []) => {
+                self.last_width = 3;
+                return self.push(86, [0.; 3]);
             }
             _ => {}
         }
@@ -1824,6 +1971,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.program.custom_expressions.push(FCustomExpression {
                 output_type,
                 inputs,
+                texture_inputs,
                 code: normalized,
             });
             self.custom_memo.insert((scope.id, export_index), index);
@@ -1836,7 +1984,7 @@ impl<'a> FMaterialCompiler<'a> {
     /// Parse ECustomMaterialOutputType to vector channel count 1..=4.
     fn custom_output_type(package: &FPackage, tags: &[Tag<'_>]) -> Result<u8, String> {
         let Some(tag) = tags.iter().find(|t| t.name == "OutputType") else {
-            return Ok(1);
+            return Ok(3);
         };
         if let [byte] = tag.data {
             return Ok(byte.saturating_add(1).min(4));
@@ -2007,16 +2155,23 @@ impl<'a> FMaterialCompiler<'a> {
                 return Ok(0);
             };
             if let [byte] = tag.data {
-                return (*byte <= 2)
-                    .then_some(*byte)
-                    .ok_or_else(|| format!("Unsupported position space ordinal {byte}"));
+                return match *byte {
+                    0 | 6 | 7 => Ok(0),
+                    1 => Ok(1),
+                    2 => Ok(2),
+                    _ => Err(format!("Unsupported position space ordinal {byte}")),
+                };
             }
             let name = p
                 .names
                 .resolve(&mut FArchive::new(tag.data))
                 .map_err(|e| format!("Read {key}: {e}"))?;
             match name.rsplit("::").next() {
-                Some("TRANSFORMPOSSOURCE_Local") => Ok(0),
+                Some(
+                    "TRANSFORMPOSSOURCE_Local"
+                    | "TRANSFORMPOSSOURCE_Instance"
+                    | "TRANSFORMPOSSOURCE_Particle",
+                ) => Ok(0),
                 Some("TRANSFORMPOSSOURCE_World") => Ok(1),
                 Some("TRANSFORMPOSSOURCE_TranslatedWorld") => Ok(2),
                 _ => Err(format!("Unsupported position space {name}")),
@@ -2035,6 +2190,123 @@ impl<'a> FMaterialCompiler<'a> {
             return Ok(reg);
         }
         self.push(69, [reg as f32, f32::from(src), f32::from(dst)])
+    }
+
+    /// Compile MaterialExpressionViewProperty into View buffer uniforms or constants.
+    fn emit_view_property(
+        &mut self,
+        package: &FPackage,
+        tags: &[Tag<'_>],
+        output: usize,
+    ) -> Result<Register, String> {
+        let property = match tags.iter().find(|t| t.name == "Property") {
+            Some(t) if t.data.len() == 1 => match t.data[0] {
+                0 => "MEVP_BufferSize",
+                1 => "MEVP_FieldOfView",
+                2 => "MEVP_TanHalfFieldOfView",
+                3 => "MEVP_ViewSize",
+                4 => "MEVP_WorldSpaceViewPosition",
+                5 => "MEVP_WorldSpaceCameraPosition",
+                6 => "MEVP_ViewportOffset",
+                7 => "MEVP_TemporalSampleCount",
+                8 => "MEVP_TemporalSampleIndex",
+                9 => "MEVP_TemporalSampleOffset",
+                12 => "MEVP_PreExposure",
+                14 => "MEVP_ResolutionFraction",
+                19 => "MEVP_NearPlane",
+                other => return Err(format!("Unsupported view property ordinal {other}")),
+            }
+            .to_owned(),
+            Some(t) => package
+                .names
+                .resolve(&mut FArchive::new(t.data))
+                .map_err(|e| format!("ViewProperty.Property: {e}"))?,
+            None => "MEVP_FieldOfView".to_owned(),
+        };
+        match property.rsplit("::").next() {
+            Some("MEVP_BufferSize" | "MEVP_ViewSize") => {
+                self.program.view_size = true;
+                self.last_width = 2;
+                self.push(65, [f32::from(output == 1), 0., 0.])
+            }
+            Some("MEVP_WorldSpaceViewPosition" | "MEVP_WorldSpaceCameraPosition") => {
+                self.last_width = 3;
+                self.push(47, [0.; 3])
+            }
+            Some("MEVP_TemporalSampleCount") => {
+                self.last_width = 1;
+                self.push(0, [8.; 3])
+            }
+            Some("MEVP_TemporalSampleIndex") => {
+                self.last_width = 1;
+                self.push(84, [0.; 3])
+            }
+            Some("MEVP_TemporalSampleOffset" | "MEVP_ViewportOffset") => {
+                self.last_width = 2;
+                self.push(0, [0.; 3])
+            }
+            Some("MEVP_PreExposure" | "MEVP_ResolutionFraction") => {
+                self.last_width = 1;
+                self.push(0, [1.; 3])
+            }
+            Some("MEVP_NearPlane") => {
+                self.last_width = 1;
+                self.push(0, [10.; 3])
+            }
+            Some("MEVP_FieldOfView") => {
+                self.last_width = 2;
+                self.push(0, [std::f32::consts::FRAC_PI_2; 3])
+            }
+            Some("MEVP_TanHalfFieldOfView") => {
+                self.last_width = 2;
+                self.push(0, [1.; 3])
+            }
+            _ => Err(format!("Unsupported view property {property}")),
+        }
+    }
+
+    /// Resolve a vector transform space enum from either legacy byte ordinals or FName tags.
+    fn vector_space(
+        package: &FPackage,
+        tags: &[Tag<'_>],
+        key: &str,
+        default: &str,
+    ) -> Result<String, String> {
+        let Some(tag) = tags.iter().find(|field| field.name == key) else {
+            return Ok(default.to_owned());
+        };
+        if let [byte] = tag.data {
+            let names = if key == "TransformSourceType" {
+                [
+                    "TRANSFORMSOURCE_Tangent",
+                    "TRANSFORMSOURCE_Local",
+                    "TRANSFORMSOURCE_World",
+                    "TRANSFORMSOURCE_View",
+                    "TRANSFORMSOURCE_Camera",
+                    "TRANSFORMSOURCE_ParticleWorld",
+                    "TRANSFORMSOURCE_Instance",
+                ]
+            } else {
+                [
+                    "TRANSFORM_Tangent",
+                    "TRANSFORM_Local",
+                    "TRANSFORM_World",
+                    "TRANSFORM_View",
+                    "TRANSFORM_Camera",
+                    "TRANSFORM_ParticleWorld",
+                    "TRANSFORM_Instance",
+                ]
+            };
+            return names
+                .get(usize::from(*byte))
+                .map(|s| (*s).to_owned())
+                .ok_or_else(|| format!("Unsupported transform {key} ordinal {byte}"));
+        }
+        package
+            .names
+            .resolve(&mut FArchive::new(tag.data))
+            .map(|s| s.rsplit("::").next().unwrap_or(&s).to_owned())
+            .map_err(|e| format!("Transform {key}: {e}"))
     }
 
     /// Resolve texture binding and UV register for 2D sampling and antialiased mask nodes.
@@ -2187,6 +2459,7 @@ impl<'a> FMaterialCompiler<'a> {
                     | "DynamicParameter"
                     | "VertexColor"
                     | "VectorParameter"
+                    | "CollectionParameter"
             )
         {
             return Err(format!("Unsupported {kind} output {output}"));
@@ -2217,10 +2490,22 @@ impl<'a> FMaterialCompiler<'a> {
             "FunctionInput" => {
                 let alpha = pin.mask == [1, 0, 0, 0, 1];
                 let key = Self::guid(&tags, "Id").map_err(|e| format!("Input ID failed: {e}"))?;
+                let declared_width = if alpha {
+                    Some(1u8)
+                } else {
+                    tags.iter()
+                        .find(|t| t.name == "InputType")
+                        .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)).ok())
+                        .and_then(|s| match s.rsplit("::").next() {
+                            Some("FunctionInput_Scalar") => Some(1u8),
+                            Some("FunctionInput_Vector2") => Some(2u8),
+                            Some("FunctionInput_Vector4") => Some(4u8),
+                            _ => None,
+                        })
+                };
                 if let Some(arg) = scope.args.get(&key) {
-                    return match arg {
+                    let reg = match arg {
                         FMaterialArgument::Value { alpha: a, .. } if alpha => {
-                            self.last_width = 1;
                             a.ok_or_else(|| "Missing function alpha argument".into())
                         }
                         FMaterialArgument::Value { rgb, .. } => Ok(*rgb),
@@ -2247,7 +2532,11 @@ impl<'a> FMaterialCompiler<'a> {
                             self.emit(caller, target, depth)
                                 .map_err(|e| format!("Argument failed: {e}"))
                         }
-                    };
+                    }?;
+                    if let Some(width) = declared_width {
+                        self.last_width = width;
+                    }
+                    return Ok(reg);
                 }
                 if flag("bUsePreviewValueAsDefault") {
                     if tags.iter().any(|t| t.name == "Preview") {
@@ -2260,27 +2549,18 @@ impl<'a> FMaterialCompiler<'a> {
                             } else {
                                 preview
                             };
-                            return self
+                            let reg = self
                                 .emit(scope, target, depth)
-                                .map_err(|e| format!("Preview link: {e}"));
+                                .map_err(|e| format!("Preview link: {e}"))?;
+                            if let Some(width) = declared_width {
+                                self.last_width = width;
+                            }
+                            return Ok(reg);
                         }
                     }
                     let [r, g, b, w] = Self::preview_constant(p, &tags)
                         .map_err(|e| format!("Function preview: {e}"))?;
-                    let kind_tag = tags
-                        .iter()
-                        .find(|t| t.name == "InputType")
-                        .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)).ok());
-                    self.last_width = if alpha {
-                        1
-                    } else {
-                        match kind_tag.as_deref().and_then(|s| s.rsplit("::").next()) {
-                            Some("FunctionInput_Scalar") => 1,
-                            Some("FunctionInput_Vector2") => 2,
-                            Some("FunctionInput_Vector4") => 4,
-                            _ => 3,
-                        }
-                    };
+                    self.last_width = declared_width.unwrap_or(3);
                     return self
                         .push(0, if alpha { [w; 3] } else { [r, g, b] })
                         .map_err(|e| format!("Preview literal: {e}"));
@@ -2288,13 +2568,31 @@ impl<'a> FMaterialCompiler<'a> {
                 Err(format!("Unbound argument {key:x?}"))
             }
             "StaticBool" => self.push(0, [f32::from(flag("Value")); 3]),
+            "StaticBoolParameter" => {
+                let name = tags
+                    .iter()
+                    .find(|t| t.name == "ParameterName")
+                    .map(|t| p.names.resolve(&mut FArchive::new(t.data)))
+                    .transpose()
+                    .map_err(|e| format!("StaticBoolParameter name: {e}"))?
+                    .unwrap_or_default();
+                let enabled =
+                    Pin::static_switch_override(self.instances, &name, flag("DefaultValue"));
+                self.push(0, [f32::from(enabled); 3])
+            }
             "StaticSwitch" => {
-                let condition = input(self, "Value").map_err(|e| format!("Switch failed: {e}"))?;
-                let reg = self.program.instructions[condition];
-                if reg[0] != 0. {
-                    return Err("Non-constant static switch".into());
-                }
-                input(self, if reg[1] != 0. { "A" } else { "B" })
+                let enabled = if connected("Value")? {
+                    let condition =
+                        input(self, "Value").map_err(|e| format!("Switch failed: {e}"))?;
+                    let reg = self.program.instructions[condition];
+                    if reg[0] != 0. {
+                        return Err("Non-constant static switch".into());
+                    }
+                    reg[1] != 0.
+                } else {
+                    flag("DefaultValue")
+                };
+                input(self, if enabled { "A" } else { "B" })
                     .map_err(|e| format!("Switch branch failed: {e}"))
             }
             "ScalarParameter" | "VectorParameter"
@@ -2568,11 +2866,10 @@ impl<'a> FMaterialCompiler<'a> {
                 };
                 self.push(op, [a as f32, 0., 0.])
             }
-            "ObjectRadius" if self.spatial => self.push(32, [0.; 3]),
+            "ObjectRadius" if self.spatial || !self.sprite_pixel => self.push(53, [0.; 3]),
             "ObjectPositionWS" | "ActorPositionWS" if !self.spatial && !self.sprite_pixel => {
                 self.push(52, [0.; 3])
             }
-            "ObjectRadius" if !self.spatial && !self.sprite_pixel => self.push(53, [0.; 3]),
             "ObjectPositionWS" | "ActorPositionWS" if self.spatial => self.push(17, [0.; 3]),
             "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
             "WorldPosition" if self.spatial => {
@@ -2609,10 +2906,7 @@ impl<'a> FMaterialCompiler<'a> {
                 let difference = self
                     .push(5, [a as f32, b as f32, 0.])
                     .map_err(|e| format!("Sphere offset: {e}"))?;
-                self.push(
-                    if self.spatial { 20 } else { 34 },
-                    [difference as f32, radius as f32, hardness as f32],
-                )
+                self.push(34, [difference as f32, radius as f32, hardness as f32])
             }
             "PerInstanceCustomData" | "PerInstanceCustomData3Vector" => {
                 let vector = kind.ends_with("3Vector");
@@ -2920,15 +3214,21 @@ impl<'a> FMaterialCompiler<'a> {
                         Some(other) => return Err(format!("Unsupported clamp mode {other}")),
                     } {
                         let x = input(self, "Input").map_err(|e| format!("Compile Input: {e}"))?;
+                        let wx = self.last_width;
+                        let mut wb = 1u8;
                         let bound =
                             if connected(op.1).map_err(|e| format!("Clamp input {}: {e}", op.1))? {
-                                input(self, op.1).map_err(|e| format!("Compile {}: {e}", op.1))?
+                                let out = input(self, op.1)
+                                    .map_err(|e| format!("Compile {}: {e}", op.1))?;
+                                wb = self.last_width;
+                                out
                             } else {
                                 let val = scalar(op.2, op.3)
                                     .map_err(|e| format!("Clamp {}: {e}", op.2))?;
                                 self.push(0, [val; 3])
                                     .map_err(|e| format!("Constant {}: {e}", op.1))?
                             };
+                        self.last_width = wx.max(wb);
                         return self.push(op.0, [x as f32, bound as f32, 0.]);
                     }
                     (
@@ -2938,9 +3238,12 @@ impl<'a> FMaterialCompiler<'a> {
                     )
                 };
                 let mut args = [0.; 3];
+                let mut width = 1u8;
                 for (slot, key) in keys.into_iter().enumerate() {
                     let arg = if connected(key).map_err(|e| format!("{kind} input {key}: {e}"))? {
-                        input(self, key).map_err(|e| format!("Compile {key}: {e}"))?
+                        let out = input(self, key).map_err(|e| format!("Compile {key}: {e}"))?;
+                        width = width.max(self.last_width);
+                        out
                     } else if slot == 0 {
                         if !fresnel {
                             return Err("Missing clamp value".into());
@@ -2955,19 +3258,26 @@ impl<'a> FMaterialCompiler<'a> {
                     };
                     args[slot] = arg as f32;
                 }
+                self.last_width = if fresnel { 1 } else { width };
                 self.push(if fresnel { 26 } else { 27 }, args)
             }
             "Min" | "Max" | "CrossProduct" => {
+                let mut wa = 1u8;
                 let a = if connected("A").map_err(|e| format!("{kind}.A check: {e}"))? {
-                    input(self, "A").map_err(|e| format!("{kind}.A: {e}"))?
+                    let out = input(self, "A").map_err(|e| format!("{kind}.A: {e}"))?;
+                    wa = self.last_width;
+                    out
                 } else if kind != "CrossProduct" {
                     let v = scalar("ConstA", 0.)?;
                     self.push(0, [v; 3])?
                 } else {
                     return Err("Missing CrossProduct.A".into());
                 };
+                let mut wb = 1u8;
                 let b = if connected("B").map_err(|e| format!("{kind}.B check: {e}"))? {
-                    input(self, "B").map_err(|e| format!("{kind}.B: {e}"))?
+                    let out = input(self, "B").map_err(|e| format!("{kind}.B: {e}"))?;
+                    wb = self.last_width;
+                    out
                 } else if kind != "CrossProduct" {
                     let v = scalar("ConstB", 1.)?;
                     self.push(0, [v; 3])?
@@ -2982,7 +3292,7 @@ impl<'a> FMaterialCompiler<'a> {
                 self.last_width = if kind == "CrossProduct" {
                     3
                 } else {
-                    self.last_width.max(1)
+                    wa.max(wb)
                 };
                 self.push(op, [a as f32, b as f32, 0.])
             }
@@ -3038,7 +3348,7 @@ impl<'a> FMaterialCompiler<'a> {
                 self.last_width = 1;
                 self.push(75, [size as f32, 0., 0.])
             }
-            "PixelNormalWS" if self.sprite_pixel => {
+            "PixelNormalWS" if !self.spatial => {
                 if let Some(index) = self.program.normal_output {
                     self.push(42, [index as f32, 0., 0.])
                 } else {
@@ -3066,6 +3376,20 @@ impl<'a> FMaterialCompiler<'a> {
                 let b = input(self, "B").map_err(|e| format!("Distance B: {e}"))?;
                 self.last_width = 1;
                 self.push(45, [a as f32, b as f32, 0.])
+            }
+            "DeriveNormalZ" => {
+                let xy = input(self, "InXY").map_err(|e| format!("DeriveNormalZ.InXY: {e}"))?;
+                let mask_xy = self.push(0, [1., 1., 0.])?;
+                let masked = self.push(6, [xy as f32, mask_xy as f32, 0.])?;
+                let len_sq = self.push(28, [masked as f32, masked as f32, 0.])?;
+                let one = self.push(0, [1.; 3])?;
+                let one_minus = self.push(5, [one as f32, len_sq as f32, 0.])?;
+                let clamped = self.push(9, [one_minus as f32, 0., 0.])?;
+                let z = self.push(50, [clamped as f32, 0., 0.])?;
+                let bz = self.push(0, [0., 0., 1.])?;
+                let vz = self.push(6, [z as f32, bz as f32, 0.])?;
+                self.last_width = 3;
+                self.push(4, [masked as f32, vz as f32, 0.])
             }
             "SkyLightEnvMapSample" if !self.spatial && !self.sprite_pixel => {
                 let dir = if connected("Direction").map_err(|e| format!("Sky dir link: {e}"))? {
@@ -3095,6 +3419,7 @@ impl<'a> FMaterialCompiler<'a> {
                 let inv = kind == "SceneTexelSize";
                 self.push(65, [f32::from(inv), 0., 0.])
             }
+            "ViewProperty" if !self.sprite_pixel => self.emit_view_property(p, &tags, output),
             "SceneDepth" if !self.sprite_pixel && !self.spatial => {
                 self.emit_scene_sample(scope, &tags, false, output, depth)
             }
@@ -3104,7 +3429,7 @@ impl<'a> FMaterialCompiler<'a> {
             "SceneTexture" if !self.sprite_pixel && !self.spatial => {
                 self.emit_scene_texture(scope, &tags, output, depth)
             }
-            "TransformPosition" if !self.sprite_pixel && !self.spatial => {
+            "TransformPosition" if !self.sprite_pixel => {
                 self.emit_transform_position(scope, &tags, depth)
             }
             "LocalPosition" if !self.sprite_pixel && !self.spatial => {
@@ -3126,27 +3451,38 @@ impl<'a> FMaterialCompiler<'a> {
             "ParticlePositionWS" if !self.particle => self.push(36, [0.; 3]),
             "ParticleSpeed" if !self.particle => self.push(0, [0.; 3]),
             "Transform" => {
-                let space = |key: &str, default: &str| -> Result<String, String> {
-                    tags.iter()
-                        .find(|field| field.name == key)
-                        .map(|field| p.names.resolve(&mut FArchive::new(field.data)))
-                        .transpose()
-                        .map(|name| name.unwrap_or_else(|| default.to_owned()))
-                        .map_err(|e| format!("Transform {key}: {e}"))
-                };
-                let source = space("TransformSourceType", "TRANSFORMSOURCE_Tangent")
-                    .map_err(|e| format!("Vector source: {e}"))?;
-                let target = space("TransformType", "TRANSFORM_World")
+                let source =
+                    Self::vector_space(p, &tags, "TransformSourceType", "TRANSFORMSOURCE_Tangent")
+                        .map_err(|e| format!("Vector source: {e}"))?;
+                let target = Self::vector_space(p, &tags, "TransformType", "TRANSFORM_World")
                     .map_err(|e| format!("Vector target: {e}"))?;
                 let vector = input(self, "Input").map_err(|e| format!("Transform input: {e}"))?;
+                let scalar_tangent = self.last_width == 1;
                 match (source.as_str(), target.as_str()) {
-                    ("TRANSFORMSOURCE_World", "TRANSFORM_Tangent") if !self.spatial => {
+                    ("TRANSFORMSOURCE_Tangent", "TRANSFORM_Tangent")
+                    | ("TRANSFORMSOURCE_Local", "TRANSFORM_Local")
+                    | ("TRANSFORMSOURCE_World", "TRANSFORM_World")
+                    | ("TRANSFORMSOURCE_View", "TRANSFORM_View")
+                    | ("TRANSFORMSOURCE_Instance", "TRANSFORM_Instance") => Ok(vector),
+                    ("TRANSFORMSOURCE_World", "TRANSFORM_Tangent") => {
+                        self.last_width = 3;
                         self.push(48, [vector as f32, 0., 0.])
                     }
+                    ("TRANSFORMSOURCE_Tangent", "TRANSFORM_World") if !self.spatial => {
+                        self.last_width = 3;
+                        self.push(83, [vector as f32, f32::from(scalar_tangent), 0.])
+                    }
                     ("TRANSFORMSOURCE_View", "TRANSFORM_World") => {
+                        self.last_width = 3;
                         self.push(35, [vector as f32, 0., 0.])
                     }
-                    ("TRANSFORMSOURCE_Local", "TRANSFORM_World") if self.spatial => {
+                    (
+                        "TRANSFORMSOURCE_Local"
+                        | "TRANSFORMSOURCE_Instance"
+                        | "TRANSFORMSOURCE_ParticleWorld",
+                        "TRANSFORM_World",
+                    ) => {
+                        self.last_width = 3;
                         self.push(59, [vector as f32, 0., 0.])
                     }
                     _ => Err(format!("Unsupported transform {source} to {target}")),
@@ -3202,6 +3538,7 @@ impl<'a> FMaterialCompiler<'a> {
                 )?;
                 let next = self.textures.len();
                 let id = *self.textures.entry(path).or_insert(next);
+                self.last_width = if output == 0 { 3 } else { 1 };
                 self.push(
                     if normal { 14 } else { 11 },
                     [uv as f32, output as f32, id as f32],
@@ -3217,7 +3554,110 @@ impl<'a> FMaterialCompiler<'a> {
                 self.last_width = 1;
                 self.push(76 + channel, [uv as f32, threshold, id as f32])
             }
+            "CollectionParameter" if output <= 4 => {
+                self.emit_collection_parameter(scope, &tags, output)
+            }
+            "RotateAboutAxis" => {
+                let axis = input(self, "NormalizedRotationAxis")?;
+                let angle = input(self, "RotationAngle")?;
+                let pivot = input(self, "PivotPoint")?;
+                let pos = input(self, "Position")?;
+                let period = scalar("Period", 1.0)?.max(1e-6);
+                let scale = self.push(0, [std::f32::consts::TAU / period; 3])?;
+                let radians = self.push(6, [angle as f32, scale as f32, 0.])?;
+                let axis_angle = self.push(71, [axis as f32, radians as f32, 0.])?;
+                self.last_width = 3;
+                self.push(80, [axis_angle as f32, pivot as f32, pos as f32])
+            }
+            "DDX" | "DDY" => {
+                let value = input(self, "Value")?;
+                let width = self.last_width;
+                let reg = self.push(if kind == "DDX" { 81 } else { 82 }, [value as f32, 0., 0.])?;
+                self.last_width = width;
+                Ok(reg)
+            }
+            "LightVector" if !self.spatial => self.push(0, [0., 0., 1.]),
+            "PreviousFrameSwitch" => input(self, "CurrentFrame"),
+            "TextureProperty" => self.emit_texture_property(scope, &tags, depth),
             _ => Err(format!("Unsupported material expression {kind}")),
         }
+    }
+
+    /// Resolve a MaterialParameterCollection scalar or vector parameter constant into registers.
+    fn emit_collection_parameter(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        output: usize,
+    ) -> Result<Register, String> {
+        let path = Self::import(scope.package, tags, "Collection")
+            .map_err(|e| format!("Collection reference: {e}"))?;
+        if !self.collections.contains_key(path) {
+            let (bytes, pkg) = self.load_function(path)?;
+            let mpc =
+                render_assets::material_parameter_collection::UMaterialParameterCollection::read(
+                    &bytes, &pkg,
+                )?;
+            self.collections.insert(path.to_owned(), mpc);
+        }
+        let id = Self::guid(tags, "ParameterId").unwrap_or([0; 4]);
+        let name = tags
+            .iter()
+            .find(|t| t.name == "ParameterName")
+            .map(|t| scope.package.names.resolve(&mut FArchive::new(t.data)))
+            .transpose()
+            .map_err(|e| format!("CollectionParameter name: {e}"))?
+            .unwrap_or_default();
+        match self.collections[path].value(id, &name)? {
+            Value::Scalar(v) => {
+                self.last_width = 1;
+                self.push(0, [v; 3])
+            }
+            Value::Vector([r, g, b, a]) => {
+                if output == 0 {
+                    let rgb = self.push(0, [r, g, b])?;
+                    let alpha = self.push(0, [a; 3])?;
+                    self.last_width = 4;
+                    self.push(71, [rgb as f32, alpha as f32, 0.])
+                } else {
+                    self.last_width = 1;
+                    self.push(0, [[r, g, b, a][output - 1]; 3])
+                }
+            }
+            _ => Err(format!("Invalid collection value for {name}")),
+        }
+    }
+
+    /// Resolve texture extent or texel size from a bound TextureObject pin.
+    fn emit_texture_property(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let pin = Self::pin(scope.package, tags, "TextureObject")
+            .map_err(|e| format!("TextureProperty.TextureObject: {e}"))?;
+        let obj = self
+            .texture_object(scope, &pin, depth)?
+            .ok_or("TextureProperty requires a TextureObject input")?;
+        let bytes = self.load(&obj.path)?;
+        let [w, h] = UTexture2D::source_extent(&bytes)?;
+        let texel_size = match tags.iter().find(|t| t.name == "Property") {
+            Some(t) if t.data.len() == 1 => t.data[0] == 1,
+            Some(t) => scope
+                .package
+                .names
+                .resolve(&mut FArchive::new(t.data))
+                .map(|n| n.rsplit("::").next() == Some("TMTM_TexelSize"))
+                .unwrap_or(false),
+            None => false,
+        };
+        let (x, y) = if texel_size {
+            (1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32)
+        } else {
+            (w as f32, h as f32)
+        };
+        self.last_width = 2;
+        self.push(0, [x, y, 0.])
     }
 }

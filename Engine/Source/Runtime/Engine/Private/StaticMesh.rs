@@ -401,6 +401,7 @@ pub struct FStaticMeshInstance {
     positions: std::sync::OnceLock<Result<FPositionVertexBuffer, String>>,
     packed: std::sync::OnceLock<render_core::FShaderParameters>,
     vertex_colors: Vec<[[u8; 4]; 3]>,
+    local_bounds: [[f32; 3]; 2],
     extra_uvs: Vec<Vec<[[f32; 2]; 3]>>,
     uv0: Vec<[[f32; 2]; 3]>,
     transform: FTransform,
@@ -493,6 +494,9 @@ impl FStaticMeshInstance {
 
     /// Resolve a vertex factory texture coordinate stream by its material channel.
     pub fn texture_channel(&self, channel: u8) -> &[[[f32; 2]; 3]] {
+        if let Some(stream) = self.customized_uv(channel) {
+            return stream;
+        }
         if channel == 0 {
             &self.uv0
         } else {
@@ -500,6 +504,11 @@ impl FStaticMeshInstance {
                 .get(usize::from(channel) - 1)
                 .map_or(&[], Vec::as_slice)
         }
+    }
+
+    /// Assemble raw mesh UV0..UV7 corner coordinates for vertex shader evaluation.
+    pub fn vertex_uvs(&self, triangle: usize) -> [[[f32; 2]; 8]; 3] {
+        scene_proxy::FDynamicMeshVertexFactory::corner_uvs(&self.uv0, &self.extra_uvs, triangle)
     }
 
     /// Fetch per-corner RGBA values with the default white stream for unpainted triangles.
@@ -549,6 +558,11 @@ impl FStaticMeshInstance {
     /// Read the world-space corner normals in source triangle order.
     pub fn normals(&self) -> &[Triangle] {
         &self.normals
+    }
+
+    /// Read the world-space corner tangent frames in source triangle order.
+    pub fn tangents(&self) -> &[FTangentTriangle] {
+        &self.tangents
     }
 
     /// Count the packed hierarchy and per-triangle rows without materializing an upload.
@@ -728,10 +742,13 @@ impl FStaticMeshInstance {
                 sections: &self.sections,
                 faces: &faces,
                 normals: &normals,
+                tangents: &self.tangents,
                 uv: &self.uv0,
+                extra_uvs: &self.extra_uvs,
                 colors: &self.vertex_colors,
                 center,
                 size,
+                local_bounds: self.local_bounds,
                 transform: next,
             },
             None,
@@ -802,14 +819,25 @@ impl FStaticMeshInstance {
         }
         let mut low = [f32::INFINITY; 3];
         let mut high = [f32::NEG_INFINITY; 3];
+        let mut local_low = [f32::INFINITY; 3];
+        let mut local_high = [f32::NEG_INFINITY; 3];
         let mut points = Vec::with_capacity(mesh.positions.len());
         for p in &mesh.positions {
+            for k in 0..3 {
+                local_low[k] = local_low[k].min(p[k]);
+                local_high[k] = local_high[k].max(p[k]);
+            }
             let v = t.position(p.map(f64::from)).map(|x| x as f32);
             if !v.iter().all(|x| x.is_finite()) {
                 return Err(format!("Source position overflow in {package}"));
             }
             points.push(v);
         }
+        let local_bounds = if mesh.positions.is_empty() {
+            [[0.; 3]; 2]
+        } else {
+            [local_low, local_high]
+        };
         let mut faces = Vec::with_capacity(mesh.triangles.len());
         for &face in &mesh.triangles {
             if face.iter().any(|&i| i >= points.len()) {
@@ -871,6 +899,7 @@ impl FStaticMeshInstance {
             tangents: Self::world_tangents(&mesh.tangents, t),
             normals: Self::world_normals(&mesh.normals, t),
             vertex_colors: mesh.colors.clone(),
+            local_bounds,
             uv0: mesh.uv0.clone(),
             transform: t,
             extra_uvs: mesh.extra_uvs.clone(),
@@ -957,6 +986,7 @@ impl FStaticMeshInstance {
             tangents: Vec::new(),
             normals: Vec::new(),
             vertex_colors: Vec::new(),
+            local_bounds: [low, high],
             uv0: Vec::new(),
             transform: FTransform::identity(),
             extra_uvs: Vec::new(),

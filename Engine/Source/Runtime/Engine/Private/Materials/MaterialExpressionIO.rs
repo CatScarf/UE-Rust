@@ -296,21 +296,7 @@ impl FExpressionInput {
                     .iter()
                     .find(|p| p.name == "DefaultValue")
                     .is_some_and(|p| p.flags & 16 != 0);
-                let enabled = instances
-                    .iter()
-                    .flat_map(|i| &i.parameters)
-                    .find_map(|p| {
-                        if p.info.name.eq_ignore_ascii_case(&name)
-                            && p.info.association == "GlobalParameter"
-                            && p.info.index == -1
-                            && let Value::StaticSwitch(v) = p.value
-                        {
-                            Some(v)
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(default);
+                let enabled = Self::static_switch_override(instances, &name, default);
                 if enabled { "A" } else { "B" }
             } else {
                 "Input"
@@ -323,6 +309,29 @@ impl FExpressionInput {
             }
         }
         Ok(pin)
+    }
+
+    /// Resolve a static boolean or switch parameter against child-first instance overrides.
+    pub(crate) fn static_switch_override(
+        instances: &[UMaterialInstance],
+        name: &str,
+        default: bool,
+    ) -> bool {
+        instances
+            .iter()
+            .flat_map(|i| &i.parameters)
+            .find_map(|p| {
+                if p.info.name.eq_ignore_ascii_case(name)
+                    && p.info.association == "GlobalParameter"
+                    && p.info.index == -1
+                    && let Value::StaticSwitch(v) = p.value
+                {
+                    Some(v)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(default)
     }
 
     /// Resolve the selected parameter link against child-first material instances.
@@ -534,13 +543,17 @@ impl FMaterialInputs {
         let mut connected = false;
         for f in fields {
             let kind = f.name.as_str();
-            if !matches!(kind, "BaseColor" | "Roughness" | "Metallic" | "Specular") {
+            if !matches!(
+                kind,
+                "BaseColor" | "EmissiveColor" | "Roughness" | "Metallic" | "Specular"
+            ) {
                 if f.types.get(1).is_some_and(|s| s.ends_with("MaterialInput")) {
                     return Err(format!("Unsupported graph input {kind}"));
                 }
                 continue;
             }
-            let input = FExpressionInput::from_package(package, f.data, Some(kind == "BaseColor"))
+            let color = matches!(kind, "BaseColor" | "EmissiveColor");
+            let input = FExpressionInput::from_package(package, f.data, Some(color))
                 .map_err(|e| format!("{kind} input failed: {e}"))?;
             let Some(value) = input
                 .routed(bytes, package, instances)
@@ -551,7 +564,7 @@ impl FMaterialInputs {
                 continue;
             };
             match (kind, value) {
-                ("BaseColor", Value::Vector([r, g, b, _])) => {
+                ("BaseColor" | "EmissiveColor", Value::Vector([r, g, b, _])) => {
                     output.base_color = [r, g, b];
                     connected = true;
                 }

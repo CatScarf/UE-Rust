@@ -149,7 +149,7 @@ FDeferredSurface LoadDeferredSurface(int3 at,float3 position,float4 normalId,flo
     surface.roughness=parameters.z;
     surface.shadingModel=(uint)round(parameters.w*255)&15;
     surface.transmission=0;
-    if(surface.shadingModel==2 || surface.shadingModel==3 || surface.shadingModel==6 || surface.shadingModel==7 || surface.shadingModel==8)
+    if(surface.shadingModel==2 || surface.shadingModel==3 || surface.shadingModel==5 || surface.shadingModel==6 || surface.shadingModel==7 || surface.shadingModel==8)
     {
         float4 customData=GBufferD.Load(at);
         surface.transmission=surface.shadingModel==7?customData:float4(customData.rgb*customData.rgb,customData.a);
@@ -185,7 +185,7 @@ float3 GatherDiffuseColor(FDeferredSurface s)
 {
     float3 color=s.base*(1-s.metallic);
     if(s.shadingModel==6)color+=s.transmission.rgb*(1.0/3.141592653589793);
-    if(s.shadingModel==2 || s.shadingModel==3)color+=s.transmission.rgb;
+    if(s.shadingModel==2 || s.shadingModel==3 || s.shadingModel==5)color+=s.transmission.rgb;
     if(s.shadingModel==8)color+=s.transmission.rgb*s.transmission.a;
     return color;
 }
@@ -384,6 +384,11 @@ float3 DeferredScene(uint2 coord,float2 pixel,out float3 specular)
     {
         depth=SceneViewDepth(at)/max(1e-6,dot(ray,Scene[3].xyz));
         FDeferredSurface surface=LoadDeferredSurface(at,Scene[0].xyz+ray*depth,normalId,hdr.rgb);
+        if(surface.shadingModel==0)
+        {
+            if(DeferredPassMode==4)return 0;
+            return surface.emission;
+        }
         if(dot(surface.normal,ray)>0)surface.normal=-surface.normal;
         if(DeferredPassMode==4)return DeferredDirect(surface,-ray,lights,localStart,first,primary,bins);
         color=DeferredIndirect(surface,pixel,depth,-ray,film,environment>=9,specular);

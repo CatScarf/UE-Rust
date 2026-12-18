@@ -9,8 +9,12 @@ enum Operation {
     Normal,
     Center,
     Radius,
+    LocalBoundsMin,
+    LocalBoundsMax,
     VertexColor(usize),
+    WorldToTangentVector(usize),
     LocalToWorldVector(usize),
+    TransformPosition { source: usize, src: u8, dst: u8 },
     CameraPosition,
     ViewToWorldVector(usize),
     Time { real: bool, period: f32 },
@@ -29,36 +33,46 @@ pub struct FMaterialVertexShader {
 pub struct FMaterialVertexParameters {
     pub position: Vector,
     pub normal: Vector,
-    pub uv: [f32; 2],
+    pub tangent: [f32; 4],
+    pub uvs: [[f32; 2]; 8],
     pub color: [f32; 4],
     pub transform: FTransform,
     pub camera_origin: Vector,
     pub view_axes: [Vector; 3],
     pub center: Vector,
     pub radius: f32,
+    pub local_bounds: [Vector; 2],
 }
 
 impl FMaterialCompiler<'_> {
-    /// Lower position offsets independently of fragment registers and their texture residency.
-    pub(super) fn bind_vertex_shader(
-        &mut self,
+    /// Decode one spatial vertex-stage program into an evaluated vertex shader.
+    fn compile_vertex_program(
+        &self,
         scope: &Scope<'_>,
         pin: Pin,
         constant: Option<&[u8]>,
-    ) -> Result<(), String> {
+        uv2_constant: bool,
+        skip_zero: bool,
+        label: &str,
+    ) -> Result<Option<FMaterialVertexShader>, String> {
         let mut vertex = Self::new(self.instances, self.resolve);
         vertex.custom = self.custom;
         vertex.spatial = true;
         let root = if let Some(bytes) = constant {
-            let delta =
-                Value::components(bytes).map_err(|e| format!("Constant vertex offset: {e}"))?;
+            let delta = if uv2_constant {
+                let [u, v] =
+                    Value::components::<2>(bytes).map_err(|e| format!("Constant {label}: {e}"))?;
+                [u, v, 0.]
+            } else {
+                Value::components(bytes).map_err(|e| format!("Constant {label}: {e}"))?
+            };
             vertex.push(0, delta)
         } else {
             vertex.emit(scope, pin, 0)
         }
-        .map_err(|e| format!("Compile vertex offset: {e}"))?;
-        if vertex.program.instructions[root] == [0.; 4] {
-            return Ok(());
+        .map_err(|e| format!("Compile {label}: {e}"))?;
+        if skip_zero && vertex.program.instructions[root] == [0.; 4] {
+            return Ok(None);
         }
         vertex.program.color = root;
         let mut images = Vec::new();
@@ -68,37 +82,108 @@ impl FMaterialCompiler<'_> {
         let mut clocks = [false; 2];
         let mut code = Vec::with_capacity(program.instructions.len());
         for (index, &row) in program.instructions.iter().enumerate() {
-            code.push(match row[0] {
-                1. => Operation::Position,
-                2. => Operation::Normal,
-                17. => Operation::Center,
-                32. => Operation::Radius,
-                47. => Operation::CameraPosition,
-                35. if (row[1] as usize) < index => Operation::ViewToWorldVector(row[1] as usize),
-                51. if (row[1] as usize) <= 4 => Operation::VertexColor(row[1] as usize),
-                59. if (row[1] as usize) < index => Operation::LocalToWorldVector(row[1] as usize),
-                29. if matches!(row[1], 0. | 1.) && row[2].is_finite() => {
-                    let real = row[1] != 0.;
-                    clocks[usize::from(real)] = true;
-                    Operation::Time {
-                        real,
-                        period: row[2],
-                    }
-                }
-                30. if (row[1] as usize) < index => Operation::Sine(row[1] as usize),
-                31. if (row[1] as usize) < index => Operation::Cosine(row[1] as usize),
-                _ => Operation::Expression(
-                    FExpression::link(row, index, images.len())
-                        .map_err(|e| format!("Vertex operation {} at {index}: {e}", row[0]))?,
-                ),
-            });
+            code.push(Self::decode_vertex_op(
+                row,
+                index,
+                images.len(),
+                &mut clocks,
+            )?);
         }
-        self.program.vertex_shader = Some(std::sync::Arc::new(FMaterialVertexShader {
+        Ok(Some(FMaterialVertexShader {
             code,
             images,
             result: program.color,
             clocks,
-        }));
+        }))
+    }
+
+    /// Translate one vertex instruction row into a vertex operation.
+    fn decode_vertex_op(
+        row: [f32; 4],
+        index: usize,
+        images: usize,
+        clocks: &mut [bool; 2],
+    ) -> Result<Operation, String> {
+        Ok(match row[0] {
+            1. => Operation::Position,
+            2. => Operation::Normal,
+            17. => Operation::Center,
+            53. => Operation::Radius,
+            85. => Operation::LocalBoundsMin,
+            86. => Operation::LocalBoundsMax,
+            47. => Operation::CameraPosition,
+            35. if (row[1] as usize) < index => Operation::ViewToWorldVector(row[1] as usize),
+            48. if (row[1] as usize) < index => Operation::WorldToTangentVector(row[1] as usize),
+            51. if (row[1] as usize) <= 4 => Operation::VertexColor(row[1] as usize),
+            59. if (row[1] as usize) < index => Operation::LocalToWorldVector(row[1] as usize),
+            69. if (row[1] as usize) < index
+                && matches!(row[2], 0. | 1. | 2.)
+                && matches!(row[3], 0. | 1. | 2.) =>
+            {
+                Operation::TransformPosition {
+                    source: row[1] as usize,
+                    src: row[2] as u8,
+                    dst: row[3] as u8,
+                }
+            }
+            29. if matches!(row[1], 0. | 1.) && row[2].is_finite() => {
+                let real = row[1] != 0.;
+                clocks[usize::from(real)] = true;
+                Operation::Time {
+                    real,
+                    period: row[2],
+                }
+            }
+            30. if (row[1] as usize) < index => Operation::Sine(row[1] as usize),
+            31. if (row[1] as usize) < index => Operation::Cosine(row[1] as usize),
+            _ => Operation::Expression(
+                FExpression::link(row, index, images)
+                    .map_err(|e| format!("Vertex operation {} at {index}: {e}", row[0]))?,
+            ),
+        })
+    }
+
+    /// Lower position offsets independently of fragment registers and their texture residency.
+    pub(super) fn bind_vertex_shader(
+        &mut self,
+        scope: &Scope<'_>,
+        pin: Pin,
+        constant: Option<&[u8]>,
+    ) -> Result<(), String> {
+        if let Some(shader) =
+            self.compile_vertex_program(scope, pin, constant, false, true, "vertex offset")?
+        {
+            self.program.vertex_shader = Some(std::sync::Arc::new(shader));
+        }
+        Ok(())
+    }
+
+    /// Lower one CustomizedUVs vertex output channel for interpolant evaluation.
+    pub(super) fn bind_customized_uv(
+        &mut self,
+        scope: &Scope<'_>,
+        channel: u8,
+        pin: Pin,
+        constant: Option<&[u8]>,
+    ) -> Result<(), String> {
+        if channel >= 8 {
+            return Err(format!("CustomizedUVs channel {channel} out of range"));
+        }
+        if let Some(shader) =
+            self.compile_vertex_program(scope, pin, constant, true, false, "customized UV")?
+        {
+            let shader = std::sync::Arc::new(shader);
+            if let Some(slot) = self
+                .program
+                .customized_uvs
+                .iter_mut()
+                .find(|(ch, _)| *ch == channel)
+            {
+                slot.1 = shader;
+            } else {
+                self.program.customized_uvs.push((channel, shader));
+            }
+        }
         Ok(())
     }
 }
@@ -114,16 +199,43 @@ impl FMaterialVertexShader {
         self.code.iter().any(|op| {
             matches!(
                 op,
-                Operation::CameraPosition | Operation::ViewToWorldVector(_)
+                Operation::CameraPosition
+                    | Operation::ViewToWorldVector(_)
+                    | Operation::TransformPosition { src: 2, .. }
+                    | Operation::TransformPosition { dst: 2, .. }
             )
         })
+    }
+
+    /// Report whether this operation can run inside the view-dependent GPU vertex shader.
+    fn supports_gpu(op: &Operation) -> bool {
+        match op {
+            Operation::Expression(FExpression::TexCoord(_, ch)) => *ch == 0,
+            Operation::Expression(FExpression::Sample { .. })
+            | Operation::VertexColor(_)
+            | Operation::WorldToTangentVector(_)
+            | Operation::LocalToWorldVector(_)
+            | Operation::TransformPosition { .. }
+            | Operation::Time { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// Report whether this shader lowers onto the GPU vertex stage rather than CPU evaluation.
+    pub fn uses_gpu_vertex_shader(&self) -> bool {
+        self.view_dependent() && !self.is_dynamic() && self.code.iter().all(Self::supports_gpu)
+    }
+
+    /// Report whether this shader must evaluate on the CPU per frame or per camera view.
+    pub fn uses_cpu_dynamic_evaluation(&self) -> bool {
+        self.is_dynamic() || (self.view_dependent() && !self.uses_gpu_vertex_shader())
     }
 
     /// Report whether vertex displacement reads mesh texture coordinate channel zero.
     pub fn uses_uv(&self) -> bool {
         self.code
             .iter()
-            .any(|op| matches!(op, Operation::Expression(FExpression::TexCoord(_))))
+            .any(|op| matches!(op, Operation::Expression(FExpression::TexCoord(..))))
     }
 
     /// Mask unused clocks so static and GPU-view-dependent sections remain cached on GPU.
@@ -151,6 +263,8 @@ impl FMaterialVertexShader {
             Operation::Normal => "Normal".to_owned(),
             Operation::Center => "ObjectCenter".to_owned(),
             Operation::Radius => "ObjectRadius.xxx".to_owned(),
+            Operation::LocalBoundsMin => "(-ObjectRadius.xxx)".to_owned(),
+            Operation::LocalBoundsMax => "ObjectRadius.xxx".to_owned(),
             Operation::CameraPosition => "CameraPosition".to_owned(),
             Operation::ViewToWorldVector(s) => {
                 format!("(r{s}.x*ViewRight+r{s}.y*ViewUp+r{s}.z*ViewForward)")
@@ -159,7 +273,9 @@ impl FMaterialVertexShader {
             Operation::Cosine(s) => format!("cos(r{s})"),
             Operation::Expression(e) => e.hlsl(vec4)?,
             Operation::VertexColor(_)
+            | Operation::WorldToTangentVector(_)
             | Operation::LocalToWorldVector(_)
+            | Operation::TransformPosition { .. }
             | Operation::Time { .. } => {
                 return Err("Unsupported node in view-dependent GPU vertex shader".into());
             }
@@ -168,7 +284,12 @@ impl FMaterialVertexShader {
     }
 
     /// Emit the SimpleElement-compatible Main vertex entry header and output forwarding.
-    fn vertex_shell(separate_color: bool, separate_extra_uv: bool, body: &str) -> String {
+    fn vertex_shell_regs(
+        separate_color: bool,
+        separate_extra_uv: bool,
+        extra_uv_regs: u8,
+        body: &str,
+    ) -> String {
         let mut extra_in = String::new();
         let mut extra_out = String::new();
         let mut extra_assign = String::new();
@@ -182,6 +303,14 @@ impl FMaterialVertexShader {
             extra_in.push_str(",in float4 InExtraUV:ATTRIBUTE5");
             extra_out.push_str(&format!(",out float4 OutExtraUV:TEXCOORD{texcoord}"));
             extra_assign.push_str("OutExtraUV=InExtraUV;\n");
+            texcoord += 1;
+        }
+        for reg in 1..=extra_uv_regs {
+            let attr = 5 + usize::from(reg);
+            extra_in.push_str(&format!(",in float4 InExtraUV{reg}:ATTRIBUTE{attr}"));
+            extra_out.push_str(&format!(",out float4 OutExtraUV{reg}:TEXCOORD{texcoord}"));
+            extra_assign.push_str(&format!("OutExtraUV{reg}=InExtraUV{reg};\n"));
+            texcoord += 1;
         }
         format!(
             "float4x4 Transform[2];\nvoid Main(in float4 InPositionHigh:ATTRIBUTE0,in float4 InPositionLow:ATTRIBUTE1,\n\
@@ -194,9 +323,19 @@ impl FMaterialVertexShader {
 
     /// Generate a static pass-through vertex shader exposing extra per-vertex interpolants.
     pub fn passthrough_hlsl(separate_color: bool, separate_extra_uv: bool) -> String {
-        Self::vertex_shell(
+        Self::passthrough_hlsl_regs(separate_color, separate_extra_uv, 0)
+    }
+
+    /// Generate a static pass-through vertex shader exposing optional extended UV registers.
+    pub fn passthrough_hlsl_regs(
+        separate_color: bool,
+        separate_extra_uv: bool,
+        extra_uv_regs: u8,
+    ) -> String {
+        Self::vertex_shell_regs(
             separate_color,
             separate_extra_uv,
+            extra_uv_regs,
             "OutPosition=mul(InPositionHigh,Transform[0]);\n",
         )
     }
@@ -212,17 +351,41 @@ impl FMaterialVertexShader {
         separate_color: bool,
         separate_extra_uv: bool,
     ) -> Result<Option<String>, String> {
-        if !self.view_dependent() || self.is_dynamic() {
+        self.hlsl_with_interpolant_regs(separate_color, separate_extra_uv, 0)
+    }
+
+    /// Generate the HLSL SimpleElement-compatible vertex shader with extended UV registers.
+    pub fn hlsl_with_interpolant_regs(
+        &self,
+        separate_color: bool,
+        separate_extra_uv: bool,
+        extra_uv_regs: u8,
+    ) -> Result<Option<String>, String> {
+        if !self.uses_gpu_vertex_shader() {
             return Ok(None);
         }
-        let mut body = String::from(
-            "float3 CameraPosition=Transform[1][0].xyz;\nfloat ObjectRadius=Transform[1][0].w;\n\
+        let rotate_helper = if self
+            .code
+            .iter()
+            .any(|op| matches!(op, Operation::Expression(FExpression::RotateAboutAxis(..))))
+        {
+            "float3 RotateAboutAxis(float4 NormalizedRotationAxisAndAngle,float3 PositionOnAxis,float3 Position){\n\
+            float3 ClosestPointOnAxis=PositionOnAxis+NormalizedRotationAxisAndAngle.xyz*dot(NormalizedRotationAxisAndAngle.xyz,Position-PositionOnAxis);\n\
+            float3 UAxis=Position-ClosestPointOnAxis;\n\
+            float3 VAxis=cross(NormalizedRotationAxisAndAngle.xyz,UAxis);\n\
+            float CosAngle,SinAngle;\nsincos(NormalizedRotationAxisAndAngle.w,SinAngle,CosAngle);\n\
+            return (ClosestPointOnAxis+UAxis*CosAngle+VAxis*SinAngle)-Position;\n}\n"
+        } else {
+            ""
+        };
+        let mut body = format!(
+            "{rotate_helper}float3 CameraPosition=Transform[1][0].xyz;\nfloat ObjectRadius=Transform[1][0].w;\n\
             float3 ViewRight=Transform[1][1].xyz;\nfloat3 ViewUp=Transform[1][2].xyz;\n\
             float3 ViewForward=Transform[1][3].xyz;\n\
             float3 ObjectCenter=float3(Transform[1][1].w,Transform[1][2].w,Transform[1][3].w);\n\
             float3 NormalRaw=InHitProxyId.xyz*2.0-1.0;\n\
             float3 Normal=dot(NormalRaw,NormalRaw)>0.0?normalize(NormalRaw):float3(0,0,1);\n\
-            float2 UV=InTextureCoordinate;\n",
+            float2 UV=InTextureCoordinate;\n"
         );
         let mut vec4 = vec![false; self.code.len()];
         for (i, op) in self.code.iter().enumerate() {
@@ -238,9 +401,10 @@ impl FMaterialVertexShader {
             "float3 Displaced=InPositionHigh.xyz+r{};\nOutPosition=mul(float4(Displaced,1.0),Transform[0]);\n",
             self.result
         ));
-        Ok(Some(Self::vertex_shell(
+        Ok(Some(Self::vertex_shell_regs(
             separate_color,
             separate_extra_uv,
+            extra_uv_regs,
             &body,
         )))
     }
@@ -277,12 +441,12 @@ impl FMaterialVertexShader {
     }
 
     /// Allocate one scratch register file per draw, reused by all triangle corners.
-    pub(crate) fn registers(&self) -> Vec<Vector> {
+    pub fn registers(&self) -> Vec<Vector> {
         vec![[0.; 3]; self.code.len()]
     }
 
     /// Evaluate a world-space displacement without changing the collision mesh.
-    pub(crate) fn position(
+    pub fn position(
         &self,
         input: FMaterialVertexParameters,
         values: &mut [Vector],
@@ -299,6 +463,8 @@ impl FMaterialVertexShader {
                 Operation::Normal => input.normal,
                 Operation::Center => input.center,
                 Operation::Radius => [input.radius; 3],
+                Operation::LocalBoundsMin => input.local_bounds[0],
+                Operation::LocalBoundsMax => input.local_bounds[1],
                 Operation::VertexColor(ch) => {
                     if *ch == 0 {
                         w = input.color[3];
@@ -316,11 +482,67 @@ impl FMaterialVertexShader {
                         v[0] * right[axis] + v[1] * up[axis] + v[2] * forward[axis]
                     })
                 }
+                Operation::WorldToTangentVector(source) => {
+                    let v = values[*source];
+                    let [tx, ty, tz, sign] = input.tangent;
+                    let [nx, ny, nz] = input.normal;
+                    let (t, b, n) = if sign != 0. && tx.hypot(ty).hypot(tz) > 1e-6 {
+                        let b = [
+                            (ny * tz - nz * ty) * sign,
+                            (nz * tx - nx * tz) * sign,
+                            (nx * ty - ny * tx) * sign,
+                        ];
+                        ([tx, ty, tz], b, [nx, ny, nz])
+                    } else {
+                        let up = if nz.abs() < 0.999 {
+                            [0., 0., 1.]
+                        } else {
+                            [1., 0., 0.]
+                        };
+                        let raw = [
+                            ny * up[2] - nz * up[1],
+                            nz * up[0] - nx * up[2],
+                            nx * up[1] - ny * up[0],
+                        ];
+                        let len = raw[0].hypot(raw[1]).hypot(raw[2]).max(1e-6);
+                        let t = raw.map(|c| c / len);
+                        let b = [
+                            ny * t[2] - nz * t[1],
+                            nz * t[0] - nx * t[2],
+                            nx * t[1] - ny * t[0],
+                        ];
+                        (t, b, [nx, ny, nz])
+                    };
+                    [
+                        t[0] * v[0] + t[1] * v[1] + t[2] * v[2],
+                        b[0] * v[0] + b[1] * v[1] + b[2] * v[2],
+                        n[0] * v[0] + n[1] * v[1] + n[2] * v[2],
+                    ]
+                }
                 Operation::LocalToWorldVector(source) => {
                     let v = values[*source];
                     let t = input.transform;
                     let scaled = std::array::from_fn(|axis| t.scale[axis] * f64::from(v[axis]));
                     t.rotation.rotate(scaled).map(|c| c as f32)
+                }
+                Operation::TransformPosition { source, src, dst } => {
+                    let v = values[*source];
+                    let v64 = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+                    let world = match src {
+                        0 => input.transform.position(v64),
+                        1 => v64,
+                        _ => std::array::from_fn(|axis| {
+                            v64[axis] + f64::from(input.camera_origin[axis])
+                        }),
+                    };
+                    let out = match dst {
+                        0 => input.transform.inverse_position(world),
+                        1 => world,
+                        _ => std::array::from_fn(|axis| {
+                            world[axis] - f64::from(input.camera_origin[axis])
+                        }),
+                    };
+                    out.map(|c| c as f32)
                 }
                 Operation::Time { real, period } => {
                     let value = clock[usize::from(*real)];
@@ -338,9 +560,17 @@ impl FMaterialVertexShader {
                     w = w_values[*source].cos();
                     values[*source].map(f32::cos)
                 }
+                Operation::Expression(FExpression::TexCoord([u, v], ch)) => {
+                    let coord = input.uvs[usize::from(*ch)];
+                    [coord[0] * u, coord[1] * v, 0.]
+                }
                 Operation::Expression(expression) => {
-                    let [x, y, z, alpha] =
-                        expression.evaluate_w(&values[..i], &w_values[..i], &self.images, input.uv);
+                    let [x, y, z, alpha] = expression.evaluate_w(
+                        &values[..i],
+                        &w_values[..i],
+                        &self.images,
+                        input.uvs[0],
+                    );
                     w = alpha;
                     [x, y, z]
                 }

@@ -188,10 +188,26 @@ impl FMeshDrawCommandBuilder {
 
     /// Keep the two most recent attribute variants while preserving triangle order.
     pub(super) fn push(&mut self, vertex: FGBufferVertex) {
+        self.push_extended(vertex, None);
+    }
+
+    /// Append a vertex with optional extended UV channels beyond the primary ExtraUV pair.
+    pub(super) fn push_extended(
+        &mut self,
+        vertex: FGBufferVertex,
+        extended: Option<[[f32; 4]; 3]>,
+    ) {
         let pair = &mut self.cache[Self::slot(vertex.position)];
         let vertices = &mut self.geometry.vertices;
+        let ext_uvs = &mut self.geometry.extended_uvs;
+        if extended.is_some() && ext_uvs.len() < vertices.len() {
+            ext_uvs.resize(vertices.len(), [[0.; 4]; 3]);
+        }
+        let ext_val = extended.unwrap_or_default();
         for i in 0..2 {
-            if vertices.get(pair[i] as usize) == Some(&vertex) {
+            let matches_base = vertices.get(pair[i] as usize) == Some(&vertex);
+            let matches_ext = ext_uvs.is_empty() || ext_uvs.get(pair[i] as usize) == Some(&ext_val);
+            if matches_base && matches_ext {
                 self.geometry.indices.push(pair[i]);
                 if i != 0 {
                     pair.swap(0, 1);
@@ -201,6 +217,9 @@ impl FMeshDrawCommandBuilder {
         }
         let index = vertices.len() as u32;
         vertices.push(vertex);
+        if !ext_uvs.is_empty() {
+            ext_uvs.push(ext_val);
+        }
         *pair = [index, pair[0]];
         self.geometry.indices.push(index);
     }

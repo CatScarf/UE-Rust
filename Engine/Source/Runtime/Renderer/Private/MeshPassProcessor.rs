@@ -238,20 +238,26 @@ impl FMeshMaterialShader {
         });
         let decal = attachment == 8;
         let post_process = attachment == 9;
+        let extra_uv_regs = graph.extra_uv_regs();
         let vertex_source = if attachment != 6
             && !decal
             && !post_process
             && let Some(vs) = &program.vertex_shader
             && let Some(source) = vs
-                .hlsl_with_interpolants(graph.separate_color, graph.separate_extra_uv)
+                .hlsl_with_interpolant_regs(
+                    graph.separate_color,
+                    graph.separate_extra_uv,
+                    extra_uv_regs,
+                )
                 .map_err(|e| format!("Translate view vertex shader: {e}"))?
         {
             Some(source)
-        } else if graph.separate_color || graph.separate_extra_uv {
+        } else if graph.separate_color || graph.separate_extra_uv || extra_uv_regs > 0 {
             Some(
-                ue_engine::material_compiler::FMaterialVertexShader::passthrough_hlsl(
+                ue_engine::material_compiler::FMaterialVertexShader::passthrough_hlsl_regs(
                     graph.separate_color,
                     graph.separate_extra_uv,
+                    extra_uv_regs,
                 ),
             )
         } else {
@@ -371,7 +377,7 @@ impl FMeshMaterialShader {
             && program
                 .vertex_shader
                 .as_ref()
-                .is_some_and(|v| v.view_dependent() && !v.is_dynamic());
+                .is_some_and(|v| v.uses_gpu_vertex_shader());
         let Some((inputs, bindings)) = (!view_wpo)
             .then(|| Self::lower(program, attachment))
             .flatten()
@@ -748,7 +754,7 @@ impl FMeshPassProcessor {
                 || source
                     .vertex_shader
                     .as_ref()
-                    .is_some_and(|v| v.view_dependent() && !v.is_dynamic()))
+                    .is_some_and(|v| v.uses_gpu_vertex_shader()))
         {
             return self
                 .permutation(source, 5)

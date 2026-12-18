@@ -1,9 +1,13 @@
 use core_uobject::package::{FPackage, FPackageFileSummary, Table};
 use core_uobject::resource::{FNameMap, FObjectExport, FObjectImport};
-use ue_engine::material_compiler::FMaterialVertexShader;
 use ue_engine::material_compiler::{
     EBlendMode, FCustomExpression, FHLSLMaterialTranslator, FMaterialCompiler, FMaterialProgram,
 };
+use ue_engine::material_compiler::{FMaterialVertexParameters, FMaterialVertexShader};
+use ue_engine::material_parameter_collection::{
+    FCollectionScalarParameter, FCollectionVectorParameter, UMaterialParameterCollection,
+};
+use ue_engine::materials::FMaterialParameterValue;
 
 /// Emit one modern UAsset property tag for synthetic material compilation tests.
 fn prop_tag(name: u32, types: &[(u32, u32)], value: &[u8]) -> Vec<u8> {
@@ -229,6 +233,7 @@ fn interpolants_and_custom_hlsl() -> Result<(), String> {
         view_size: true,
         custom_expressions: vec![FCustomExpression {
             output_type: 4,
+            texture_inputs: Vec::new(),
             inputs: vec![
                 ("Tint".into(), 1, 4),
                 ("UV1".into(), 2, 2),
@@ -342,10 +347,155 @@ fn wpo_pack4_and_dce() -> Result<(), String> {
     Ok(())
 }
 
+/// Verify 7 extended UV interpolants, custom defaults, and RenderAssets MPC resolution.
+fn extended_uvs_and_mpc() -> Result<(), String> {
+    let mut instructions = vec![[12., 1., 1., 0.]];
+    let mut dims = vec![2u8];
+    let mut acc = 0usize;
+    for ch in 1..=7 {
+        let reg = instructions.len();
+        instructions.push([12., 1., 1., ch as f32]);
+        dims.push(2);
+        let sum = instructions.len();
+        instructions.push([4., acc as f32, reg as f32, 0.]);
+        dims.push(2);
+        acc = sum;
+    }
+    let program = FMaterialProgram {
+        blend: EBlendMode::Opaque,
+        world_space_normal: false,
+        instructions,
+        dims,
+        color: acc,
+        ..Default::default()
+    };
+    let graph = FHLSLMaterialTranslator::gbuffer(&program, 3)?.ok_or("Missing GBuffer graph")?;
+    assert_eq!(graph.extra_uv, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(graph.extra_uv_regs(), 3);
+    assert!(graph.separate_extra_uv);
+    for tok in [
+        "Parameters.ExtraUV.xy",
+        "Parameters.ExtraUV.zw",
+        "Parameters.ExtraUV1.xy",
+        "Parameters.ExtraUV1.zw",
+        "Parameters.ExtraUV2.xy",
+        "Parameters.ExtraUV2.zw",
+        "Parameters.ExtraUV3.xy",
+    ] {
+        assert!(graph.expressions.contains(tok), "Missing {tok}");
+    }
+    let vs = FMaterialVertexShader::passthrough_hlsl_regs(false, true, 3);
+    for tok in [
+        "ATTRIBUTE6",
+        "ATTRIBUTE7",
+        "ATTRIBUTE8",
+        "OutExtraUV3:TEXCOORD6",
+    ] {
+        assert!(vs.contains(tok), "Missing {tok}");
+    }
+    Ok(())
+}
+
+/// Verify RenderAssets MaterialParameterCollection GUID and case-insensitive lookup.
+fn mpc_lookup_defaults() -> Result<(), String> {
+    let mpc = UMaterialParameterCollection {
+        scalars: vec![FCollectionScalarParameter {
+            name: "WindIntensity".into(),
+            default_value: 2.5,
+            id: [1, 2, 3, 4],
+        }],
+        vectors: vec![FCollectionVectorParameter {
+            name: "WindDirection".into(),
+            default_value: [0., 1., 0., 1.],
+            id: [5, 6, 7, 8],
+        }],
+    };
+    assert_eq!(
+        mpc.value([1, 2, 3, 4], "")?,
+        FMaterialParameterValue::Scalar(2.5)
+    );
+    assert_eq!(
+        mpc.value([0; 4], "winddirection")?,
+        FMaterialParameterValue::Vector([0., 1., 0., 1.])
+    );
+    assert!(mpc.value([0; 4], "Missing").is_err());
+    Ok(())
+}
+
+/// Verify view-dependent WPO reading extra UVs falls back cleanly to CPU evaluation.
+fn view_wpo_extra_uv_cpu_fallback() -> Result<(), String> {
+    let mut pkg = wpo_package();
+    let base = pkg.names.0.len() as u32;
+    pkg.names.0.extend([
+        "CoordinateIndex".into(),
+        "IntProperty".into(),
+        "ConstA".into(),
+    ]);
+    pkg.imports.push(FObjectImport {
+        class_package: "/Script/CoreUObject".into(),
+        class_name: "Class".into(),
+        name: "MaterialExpressionTextureCoordinate".into(),
+        outer: 0,
+        package: "/Script/Engine".into(),
+        optional: false,
+    });
+    let mat = prop_tag(1, &[(2, 0)], &2i32.to_le_bytes());
+    let ed = pin_input(3, 4, 5, 3);
+    let mut xform = pin_input(7, 4, 6, 5);
+    xform.extend(prop_tag(8, &[(9, 1), (10, 0)], &11u64.to_le_bytes()));
+    xform.extend(prop_tag(12, &[(9, 1), (13, 0)], &14u64.to_le_bytes()));
+    let tc = prop_tag(base, &[(base + 1, 0)], &1i32.to_le_bytes());
+    let c3 = prop_tag(15, &[(4, 1), (16, 0)], &1f32.to_le_bytes().repeat(4));
+    let mul = [pin_input(17, 4, 6, 4), pin_input(18, 4, 6, 6)].concat();
+    let prog = compile_legacy_nodes(
+        &mut pkg,
+        vec![
+            (-1, true, mat),
+            (-2, false, ed),
+            (-6, false, mul),
+            (-3, false, xform),
+            (-4, false, c3),
+            (-7, false, tc),
+        ],
+    )?;
+    let vs = prog
+        .vertex_shader
+        .as_ref()
+        .ok_or("Missing WPO vertex shader")?;
+    assert!(vs.view_dependent() && !vs.is_dynamic());
+    assert!(!vs.uses_gpu_vertex_shader() && vs.uses_cpu_dynamic_evaluation());
+    assert!(vs.hlsl()?.is_none());
+    let mut uvs = [[0.; 2]; 8];
+    uvs[1] = [3., 4.];
+    let mut regs = vs.registers();
+    let out = vs.position(
+        FMaterialVertexParameters {
+            position: [1., 2., 3.],
+            normal: [0., 0., 1.],
+            tangent: [1., 0., 0., 1.],
+            uvs,
+            color: [1.; 4],
+            transform: ue_core::transform::FTransform::identity(),
+            camera_origin: [0.; 3],
+            view_axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            center: [0.; 3],
+            radius: 1.,
+            local_bounds: [[-1.; 3], [1.; 3]],
+        },
+        &mut regs,
+        [0.; 2],
+    )?;
+    assert!((out[0] - 4.).abs() < 1e-4 && (out[1] - 6.).abs() < 1e-4);
+    Ok(())
+}
+
 /// Run M1.4 material expression and view-dependent vertex shader compiler checks.
 pub fn run() -> Result<(), String> {
     translator_expressions()?;
     vertex_shader_hlsl()?;
     interpolants_and_custom_hlsl()?;
-    wpo_pack4_and_dce()
+    wpo_pack4_and_dce()?;
+    extended_uvs_and_mpc()?;
+    mpc_lookup_defaults()?;
+    view_wpo_extra_uv_cpu_fallback()
 }

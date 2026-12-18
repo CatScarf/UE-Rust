@@ -156,13 +156,13 @@ impl<'a> FStaticMeshBatch<'a> {
         self.resource()
             .and_then(|r| r.program.as_ref())
             .and_then(|p| p.vertex_shader.as_ref())
-            .is_some_and(|s| s.is_dynamic())
+            .is_some_and(|s| s.uses_cpu_dynamic_evaluation())
     }
 
-    /// Return the static object center and bounding radius when displacement reads view inputs.
+    /// Return the static object center and bounding radius when displacement runs in the GPU VS.
     pub fn wpo_bounds(self) -> Option<([f32; 3], f32)> {
         let shader = self.resource()?.program.as_ref()?.vertex_shader.as_ref()?;
-        (shader.view_dependent() && !shader.is_dynamic()).then(|| {
+        shader.uses_gpu_vertex_shader().then(|| {
             let [sx, sy, sz] = self.mesh.size;
             (self.mesh.center, 0.5 * sx.hypot(sy).hypot(sz))
         })
@@ -206,16 +206,45 @@ impl<'a> FStaticMeshBatch<'a> {
             .as_ref()?
             .vertex_shader
             .as_deref()?;
-        shader.is_dynamic().then_some(())?;
+        shader.uses_cpu_dynamic_evaluation().then_some(())?;
         Some(super::scene_proxy::FDynamicMeshVertexFactory::new(
             shader,
-            self.mesh.center,
-            self.mesh.size,
+            (self.mesh.center, self.mesh.size, self.mesh.local_bounds),
             self.mesh.transform,
             camera_origin,
             view_axes,
             clock,
         ))
+    }
+
+    /// Bind time- or view-dependent CustomizedUVs channels without mutating resident mesh UVs.
+    pub fn dynamic_customized_uvs(
+        self,
+        camera_origin: [f32; 3],
+        view_axes: [[f32; 3]; 3],
+        clock: [f32; 2],
+    ) -> Vec<(u8, super::scene_proxy::FDynamicMeshVertexFactory<'a>)> {
+        let Some(program) = self.resource().and_then(|r| r.program.as_ref()) else {
+            return Vec::new();
+        };
+        program
+            .customized_uvs
+            .iter()
+            .filter(|(_, s)| s.is_dynamic() || s.view_dependent())
+            .map(|(channel, s)| {
+                (
+                    *channel,
+                    super::scene_proxy::FDynamicMeshVertexFactory::new(
+                        s,
+                        (self.mesh.center, self.mesh.size, self.mesh.local_bounds),
+                        self.mesh.transform,
+                        camera_origin,
+                        view_axes,
+                        clock,
+                    ),
+                )
+            })
+            .collect()
     }
 
     /// Separate changing materials and labels from stationary surfaces sharing an actor.
@@ -522,10 +551,13 @@ impl FStaticMeshInstance {
                 sections: &self.sections,
                 faces: &self.faces,
                 normals: &self.normals,
+                tangents: &self.tangents,
                 uv: &self.uv0,
+                extra_uvs: &self.extra_uvs,
                 colors: &self.vertex_colors,
                 center: self.center,
                 size: self.size,
+                local_bounds: self.local_bounds,
                 transform: self.transform,
             },
             Some((index, surface)),

@@ -9,6 +9,7 @@ mod enhanced;
 mod landscape;
 mod mouse;
 mod overview;
+mod paper2d;
 mod procedural;
 mod splines;
 
@@ -153,6 +154,8 @@ pub(super) fn focused(map: &Path) -> Result<(), String> {
         overview::run(content, &mut world).map_err(|e| format!("Overview events: {e}"))?
     } else if path == splines::MAP {
         splines::run(content, &mut world).map_err(|e| format!("Spline components: {e}"))?
+    } else if path == paper2d::MAP {
+        paper2d::run(content, &world).map_err(|e| format!("Paper2D showcase: {e}"))?
     }
     check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
     let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;

@@ -16,6 +16,7 @@ doctest = false
 curves = { path = "../Curves" }
 mesh-builder = { path = "../../Developer/MeshBuilder" }
 mesh-utilities = { path = "../../Developer/MeshUtilities" }
+paper2d = { path = "../../../Plugins/2D/Paper2D/Source/Paper2D" }
 procedural-mesh-component = { path = "../../../Plugins/Runtime/ProceduralMeshComponent/Source/ProceduralMeshComponent" }
 blake3 = { version = "1", features = ["pure"] }
 control-rig = { path = "../../../Plugins/Animation/ControlRig/Source/ControlRig" }

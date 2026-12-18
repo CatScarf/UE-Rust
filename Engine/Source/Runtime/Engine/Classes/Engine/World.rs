@@ -60,6 +60,7 @@ pub mod screen_percentage;
 pub use bookmark::UBookMark;
 #[path = "../GameFramework/WorldSettings.rs"]
 mod world_settings;
+pub use paper2d;
 pub use world_settings::AWorldSettings;
 #[path = "../../Private/Components/DecalComponent.rs"]
 pub mod decal_component;

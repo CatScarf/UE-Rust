@@ -46,6 +46,12 @@ impl ULevel {
     ) -> Result<UWorldPartition, String> {
         let mut templates = crate::light_component::FComponentArchetypes::default();
         let mut poses = BTreeMap::new();
+        let asset_paths: BTreeMap<&str, &std::path::Path> = assets
+            .iter()
+            .map(|asset| (asset.package_name.as_str(), asset.path.as_path()))
+            .collect();
+        let mut next_paper_mid = -1i32;
+        let mut paper_mids: BTreeMap<(Option<String>, Vec<Option<String>>), i32> = BTreeMap::new();
         let package = FPackage::read(bytes).map_err(|e| format!("Read map package: {e}"))?;
         let (row, world) = package
             .exports
@@ -217,6 +223,8 @@ impl ULevel {
                     | "InstancedStaticMeshComponent"
                     | "SplineMeshComponent"
                     | "ProceduralMeshComponent"
+                    | "PaperSpriteComponent"
+                    | "PaperFlipbookComponent"
                     | "CameraComponent"
                     | "CineCameraComponent"
                     | "ArrowComponent"
@@ -364,6 +372,44 @@ impl ULevel {
                     .bind_dynamic_materials(owner, bytes, &package, item)
                     .map_err(|e| format!("Dynamic materials {}: {e}", item.name))?;
             }
+            if matches!(kind, "PaperSpriteComponent" | "PaperFlipbookComponent") {
+                let ctx = crate::instanced_static_mesh::FPaperReadContext {
+                    bytes,
+                    package: &package,
+                    index: id,
+                    root,
+                    actor: result.transforms[owner],
+                    asset_paths: &asset_paths,
+                };
+                match templates
+                    .paper_defaults(&package, item.outer, &item.name, assets)
+                    .and_then(|paper_defaults| {
+                        crate::instanced_static_mesh::FLevelMeshComponent::read_paper(
+                            &ctx,
+                            defaults,
+                            &paper_defaults,
+                        )
+                    }) {
+                    Ok(Some(paper)) => {
+                        persistent.bind_paper_textures(
+                            owner,
+                            &paper,
+                            &mut next_paper_mid,
+                            &mut paper_mids,
+                        );
+                        persistent
+                            .attached
+                            .entry(owner)
+                            .or_default()
+                            .push(paper.mesh);
+                    }
+                    Ok(None) => {}
+                    Err(e) => persistent
+                        .component_errors
+                        .push(format!("{}.{}: {e}", result.actors[owner].label, item.name)),
+                }
+                continue;
+            }
             if root == id && persistent.meshes.contains_key(&owner) {
                 continue;
             }
@@ -391,6 +437,112 @@ impl ULevel {
             .sort_by(crate::post_process_volume::APostProcessVolume::compare);
         result.persistent_level = Some(persistent);
         Ok(result)
+    }
+
+    /// Attach per-sprite texture parameters to each Paper2D component material slot.
+    fn bind_paper_textures(
+        &mut self,
+        owner: usize,
+        paper: &crate::instanced_static_mesh::FPaperAttachment,
+        next_mid: &mut i32,
+        cache: &mut BTreeMap<(Option<String>, Vec<Option<String>>), i32>,
+    ) {
+        if paper.baked_texture.is_none() && !paper.additional_textures.iter().any(Option::is_some) {
+            return;
+        }
+        let params =
+            Self::sprite_texture_parameters(&paper.baked_texture, &paper.additional_textures);
+        let section_count = paper.mesh.overrides.as_ref().map_or(1, Vec::len);
+        for slot in 0..section_count {
+            let existing = self
+                .dynamic_materials
+                .get(&owner)
+                .and_then(|m| m.get(&paper.mesh.name))
+                .and_then(|s| s.get(&slot))
+                .copied();
+            let mid = self.resolve_paper_mid(
+                existing,
+                &params,
+                (&paper.baked_texture, &paper.additional_textures),
+                next_mid,
+                cache,
+            );
+            self.dynamic_materials
+                .entry(owner)
+                .or_default()
+                .entry(paper.mesh.name.clone())
+                .or_default()
+                .insert(slot, mid);
+        }
+    }
+
+    /// Reuse or merge a synthetic MID carrying sprite texture overrides.
+    fn resolve_paper_mid(
+        &mut self,
+        existing: Option<i32>,
+        params: &[crate::materials::FMaterialOverride],
+        key: (&Option<String>, &Vec<Option<String>>),
+        next_mid: &mut i32,
+        cache: &mut BTreeMap<(Option<String>, Vec<Option<String>>), i32>,
+    ) -> i32 {
+        if let Some(id) = existing {
+            let mut instance = self
+                .material_instances
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
+            for param in params {
+                if !instance
+                    .parameters
+                    .iter()
+                    .any(|p| p.info.name.eq_ignore_ascii_case(&param.info.name))
+                {
+                    instance.parameters.push(param.clone());
+                }
+            }
+            let synthetic = *next_mid;
+            *next_mid -= 1;
+            self.material_instances.insert(synthetic, instance);
+            return synthetic;
+        }
+        if let Some(&cached) = cache.get(&(key.0.clone(), key.1.clone())) {
+            return cached;
+        }
+        let synthetic = *next_mid;
+        *next_mid -= 1;
+        self.material_instances.insert(
+            synthetic,
+            crate::materials::UMaterialInstance {
+                parameters: params.to_vec(),
+                ..Default::default()
+            },
+        );
+        cache.insert((key.0.clone(), key.1.clone()), synthetic);
+        synthetic
+    }
+    /// Build SpriteTexture and SpriteAdditionalTexture_* parameter overrides for Paper2D samplers.
+    fn sprite_texture_parameters(
+        baked_tex: &Option<String>,
+        extra_texs: &[Option<String>],
+    ) -> Vec<crate::materials::FMaterialOverride> {
+        let mut params = Vec::new();
+        let make = |name: String, path: String| crate::materials::FMaterialOverride {
+            info: crate::materials::FMaterialParameterInfo {
+                name,
+                association: "GlobalParameter".to_owned(),
+                index: -1,
+            },
+            value: crate::materials::FMaterialParameterValue::Texture(Some(path)),
+        };
+        if let Some(tex) = baked_tex {
+            params.push(make("SpriteTexture".to_owned(), tex.clone()));
+        }
+        for (i, slot) in extra_texs.iter().enumerate() {
+            if let Some(tex) = slot {
+                params.push(make(format!("SpriteAdditionalTexture_{i}"), tex.clone()));
+            }
+        }
+        params
     }
 
     /// Record map-local MID identities separately from the parent material package paths.

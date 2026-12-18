@@ -319,6 +319,14 @@ impl<'a> FPropertyTag<'a> {
                     | "SoundNodeConcatenator"
                     | "SoundNodeDelay"
                     | "SoundNodeModulator"
+                    | "SoundAttenuation"
+                    | "ReverbEffect"
+                    | "PaperSprite"
+                    | "PaperFlipbook"
+                    | "PaperSpriteComponent"
+                    | "PaperFlipbookComponent"
+                    | "AudioComponent"
+                    | "AudioVolume"
             )
     }
 

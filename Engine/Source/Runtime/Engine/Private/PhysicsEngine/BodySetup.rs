@@ -28,6 +28,27 @@ impl UBodySetup {
         Ok(result)
     }
 
+    /// Read convex collision hulls from an explicit BodySetup export index inside a package.
+    pub(crate) fn from_export(
+        bytes: &[u8],
+        package: &FPackage,
+        id: i32,
+    ) -> Result<Vec<FKConvexElem>, String> {
+        if id <= 0 {
+            return Ok(Vec::new());
+        }
+        let export =
+            crate::level::ULevel::export(package, id).map_err(|e| format!("Body {id}: {e}"))?;
+        if package.object(export.class) != Ok("BodySetup") {
+            return Err(format!("Expected BodySetup at {id}"));
+        }
+        let mut result = Self::default();
+        result
+            .read_export(bytes, package, export)
+            .map_err(|e| format!("Body {id}: {e}"))?;
+        Ok(result.hulls)
+    }
+
     /// Resolve a single owned body without importing unrelated level collision.
     pub(crate) fn procedural(
         bytes: &[u8],

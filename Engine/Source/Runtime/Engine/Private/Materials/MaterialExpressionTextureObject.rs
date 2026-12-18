@@ -17,25 +17,76 @@ impl FMaterialCompiler<'_> {
         fields: &[Tag<'_>],
         parameter: bool,
     ) -> Result<FTextureObject, String> {
-        let mut path =
-            Self::import(package, fields, "Texture").map_err(|e| format!("Texture import: {e}"))?;
-        if parameter && let Some(field) = fields.iter().find(|f| f.name == "ParameterName") {
-            let name = package
-                .names
-                .resolve(&mut FArchive::new(field.data))
-                .map_err(|e| format!("Texture parameter: {e}"))?;
-            if name != "None"
-                && let Some(value) = UMaterialInstance::texture_override(self.instances, &name)
-            {
-                match value {
-                    FMaterialParameterValue::Texture(Some(import)) => path = import,
-                    FMaterialParameterValue::TextureExport { index, object } => {
-                        return Err(format!(
-                            "Texture {name} requires level resource {object} ({index})"
-                        ));
-                    }
-                    _ => return Err(format!("Invalid texture binding for {name}")),
+        self.texture_binding_with_defaults(package, fields, parameter, None, None)
+    }
+
+    /// Resolve a Paper2D SpriteTextureSampler expression with native placeholder defaults.
+    pub(super) fn sprite_sampler_binding(
+        &self,
+        package: &FPackage,
+        fields: &[Tag<'_>],
+    ) -> Result<FTextureObject, String> {
+        let additional = fields
+            .iter()
+            .find(|t| t.name == "bSampleAdditionalTextures")
+            .is_some_and(|t| t.flags & 16 != 0);
+        let default_param = if additional {
+            let slot = fields
+                .iter()
+                .find(|t| t.name == "AdditionalSlotIndex")
+                .map(|t| FArchive::new(t.data).i32("AdditionalSlotIndex"))
+                .transpose()
+                .map_err(|e| format!("Sprite additional slot: {e}"))?
+                .unwrap_or(0);
+            format!("SpriteAdditionalTexture_{slot}")
+        } else {
+            "SpriteTexture".to_owned()
+        };
+        self.texture_binding_with_defaults(
+            package,
+            fields,
+            true,
+            Some(paper2d::DUMMY_SPRITE_TEXTURE),
+            Some(&default_param),
+        )
+    }
+
+    /// Resolve a texture expression with optional CDO fallback texture and parameter name.
+    fn texture_binding_with_defaults<'a>(
+        &'a self,
+        package: &'a FPackage,
+        fields: &[Tag<'_>],
+        parameter: bool,
+        default_texture: Option<&'a str>,
+        default_param: Option<&str>,
+    ) -> Result<FTextureObject, String> {
+        let mut path = match fields.iter().find(|f| f.name == "Texture") {
+            Some(_) => Self::import(package, fields, "Texture")
+                .map_err(|e| format!("Texture import: {e}"))?,
+            None => default_texture.ok_or("Texture import: Missing Texture")?,
+        };
+        let explicit_name = fields
+            .iter()
+            .find(|f| f.name == "ParameterName")
+            .map(|field| package.names.resolve(&mut FArchive::new(field.data)))
+            .transpose()
+            .map_err(|e| format!("Texture parameter: {e}"))?;
+        let param_name = explicit_name
+            .as_deref()
+            .filter(|name| *name != "None")
+            .or(default_param);
+        if parameter
+            && let Some(name) = param_name
+            && let Some(value) = UMaterialInstance::texture_override(self.instances, name)
+        {
+            match value {
+                FMaterialParameterValue::Texture(Some(import)) => path = import,
+                FMaterialParameterValue::TextureExport { index, object } => {
+                    return Err(format!(
+                        "Texture {name} requires level resource {object} ({index})"
+                    ));
                 }
+                _ => return Err(format!("Invalid texture binding for {name}")),
             }
         }
         let normal = if let Some(tag) = fields.iter().find(|t| t.name == "SamplerType") {

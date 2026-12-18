@@ -1,6 +1,9 @@
 use crate::{component::UStaticMeshComponent, level::ULevel};
 use core_uobject::{package::FPackage, property::FPropertyTag, resource::FObjectExport};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use ue_core::{
     archive::FArchive,
     transform::{FQuat, FTransform},
@@ -10,6 +13,28 @@ pub use procedural_mesh_component::{
     EProcMeshSliceCapOption, FProcMeshSlice, FProcMeshStreams, UKismetProceduralMeshLibrary,
     UProceduralMeshComponent,
 };
+
+pub(crate) struct FPaperReadContext<'a> {
+    pub bytes: &'a [u8],
+    pub package: &'a FPackage,
+    pub index: i32,
+    pub root: i32,
+    pub actor: FTransform,
+    pub asset_paths: &'a BTreeMap<&'a str, &'a Path>,
+}
+
+pub(crate) struct FPaperAttachment {
+    pub mesh: FLevelMeshComponent,
+    pub baked_texture: Option<String>,
+    pub additional_textures: Vec<Option<String>>,
+}
+
+struct FPaperSource {
+    sprite: Option<String>,
+    collision: Option<String>,
+    color: [f32; 4],
+    overrides: Vec<Option<String>>,
+}
 
 pub struct FLevelMeshComponent {
     pub primitive: crate::primitive_component::UPrimitiveComponent,
@@ -152,6 +177,253 @@ impl FLevelMeshComponent {
             instances,
             custom_data,
         }))
+    }
+
+    /// Resolve owner Blueprint package name when an actor descends from a generated class.
+    fn owner_blueprint(
+        package: &FPackage,
+        owner: &FObjectExport,
+    ) -> Result<Option<String>, String> {
+        if owner.class < 0
+            && package
+                .object(owner.class)
+                .map_err(|e| format!("Owner class: {e}"))?
+                .ends_with("_C")
+        {
+            package
+                .imported_package(owner.class)
+                .map_err(|e| format!("Owner blueprint: {e}"))
+                .map(|p| p.map(str::to_owned))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Decode a Paper2D sprite or flipbook component and its sprite texture overrides.
+    pub(crate) fn read_paper(
+        ctx: &FPaperReadContext<'_>,
+        poses: &crate::light_component::FTemplatePoses,
+        defaults: &crate::light_component::FPaperDefaults,
+    ) -> Result<Option<FPaperAttachment>, String> {
+        let item =
+            ULevel::export(ctx.package, ctx.index).map_err(|e| format!("Paper export: {e}"))?;
+        let fields = FPropertyTag::read(ctx.bytes, ctx.package, item)
+            .map_err(|e| format!("Paper tags: {e}"))?;
+        let Some(relative) = Self::paper_pose(ctx, item, &fields, poses)? else {
+            return Ok(None);
+        };
+        let class = ctx
+            .package
+            .object(item.class)
+            .map_err(|e| format!("Paper component class: {e}"))?;
+        let source = Self::resolve_paper_source(ctx, class, &fields, defaults)?;
+        let Some(sprite_path) = source.sprite else {
+            return Ok(None);
+        };
+        let Some(&file) = ctx.asset_paths.get(sprite_path.as_str()) else {
+            return Ok(None);
+        };
+        let sprite_bytes =
+            std::fs::read(file).map_err(|e| format!("Read sprite {sprite_path}: {e}"))?;
+        let sprite_pkg = FPackage::read(&sprite_bytes)
+            .map_err(|e| format!("Sprite package {sprite_path}: {e}"))?;
+        let sprite = paper2d::UPaperSprite::read(&sprite_bytes)
+            .map_err(|e| format!("Sprite {sprite_path}: {e}"))?;
+        let procedural = paper2d::UPaperSpriteComponent::to_procedural_mesh(&sprite, source.color)
+            .map_err(|e| format!("Sprite mesh {}: {e}", item.name))?;
+        if procedural.sections().is_empty() {
+            return Ok(None);
+        }
+        let hulls = Self::read_paper_collision(
+            &sprite_path,
+            &sprite_bytes,
+            &sprite_pkg,
+            sprite.body_setup_export,
+            source.collision.as_deref(),
+            ctx.asset_paths,
+        )?;
+        let mats = paper2d::UPaperSpriteComponent::resolve_materials(&sprite, &source.overrides)
+            .into_iter()
+            .map(Some)
+            .collect();
+        Ok(Some(FPaperAttachment {
+            mesh: Self::build_paper_attachment(
+                ctx, item, &fields, procedural, hulls, mats, relative,
+            )?,
+            baked_texture: sprite.baked_source_texture,
+            additional_textures: sprite.additional_source_textures,
+        }))
+    }
+
+    /// Resolve visibility and actor-relative transform for a Paper2D component.
+    fn paper_pose(
+        ctx: &FPaperReadContext<'_>,
+        item: &FObjectExport,
+        fields: &[FPropertyTag<'_>],
+        poses: &crate::light_component::FTemplatePoses,
+    ) -> Result<Option<FTransform>, String> {
+        let base_pose = poses.get(&item.name);
+        let visible = fields
+            .iter()
+            .find(|f| f.name == "bVisible")
+            .map(|f| f.flags & 16 != 0)
+            .or_else(|| base_pose.and_then(|p| p.visible));
+        if visible == Some(false) {
+            return Ok(None);
+        }
+        if ctx.index == ctx.root {
+            return Ok(Some(FTransform::identity()));
+        }
+        let pose = crate::light_component::FTemplatePose::resolve(fields, base_pose)
+            .map_err(|e| format!("Paper pose {}: {e}", item.name))?;
+        Self::attachment_with_pose(
+            ctx.bytes,
+            ctx.package,
+            item,
+            ctx.root,
+            ctx.actor,
+            fields,
+            (pose, poses),
+        )
+        .map(Some)
+        .map_err(|e| format!("Paper attachment: {e}"))
+    }
+
+    /// Assemble FLevelMeshComponent wrapper around a decoded Paper2D sprite proxy.
+    fn build_paper_attachment(
+        ctx: &FPaperReadContext<'_>,
+        item: &FObjectExport,
+        fields: &[FPropertyTag<'_>],
+        procedural: UProceduralMeshComponent,
+        hulls: Vec<crate::convex::FKConvexElem>,
+        mats: Vec<Option<String>>,
+        relative: FTransform,
+    ) -> Result<Self, String> {
+        let owner =
+            ULevel::export(ctx.package, item.outer).map_err(|e| format!("Paper owner: {e}"))?;
+        Ok(Self {
+            name: item.name.clone(),
+            primitive: crate::primitive_component::UPrimitiveComponent::from_mesh_fields(
+                ctx.package,
+                fields,
+            )
+            .map_err(|e| format!("Paper lighting {}: {e}", item.name))?,
+            procedural: Some(procedural),
+            hulls: std::sync::Arc::new(hulls),
+            export: ctx.index,
+            instanced: false,
+            spline: None,
+            body: crate::body_instance::FBodyInstance::read(ctx.package, fields)
+                .map_err(|e| format!("Paper collision: {e}"))?,
+            blueprint: Self::owner_blueprint(ctx.package, owner)?,
+            mesh: None,
+            overrides: Some(mats),
+            instances: vec![relative],
+            custom_data: Vec::new(),
+        })
+    }
+
+    /// Resolve active sprite package, collision sprite package, color, and material overrides.
+    fn resolve_paper_source(
+        ctx: &FPaperReadContext<'_>,
+        class: &str,
+        fields: &[FPropertyTag<'_>],
+        defaults: &crate::light_component::FPaperDefaults,
+    ) -> Result<FPaperSource, String> {
+        let has_color = fields.iter().any(|t| t.name == "SpriteColor");
+        let overrides = if fields.iter().any(|t| t.name == "OverrideMaterials") {
+            UStaticMeshComponent::overrides(ctx.bytes, ctx.package, fields)
+                .map_err(|e| format!("Paper overrides: {e}"))?
+        } else {
+            defaults.overrides.clone().unwrap_or_default()
+        };
+        if class == "PaperFlipbookComponent" {
+            return Self::resolve_flipbook_source(ctx, fields, defaults, has_color, overrides);
+        }
+        let mut comp = paper2d::UPaperSpriteComponent::read_tags(ctx.package, fields)?;
+        if !has_color && let Some(c) = defaults.sprite_color {
+            comp.sprite_color = c;
+        }
+        let sprite = comp
+            .source_sprite
+            .or_else(|| defaults.source_sprite.clone());
+        Ok(FPaperSource {
+            collision: sprite.clone(),
+            sprite,
+            color: comp.sprite_color,
+            overrides,
+        })
+    }
+
+    /// Resolve rendered and collision sprites from a UPaperFlipbookComponent property stream.
+    fn resolve_flipbook_source(
+        ctx: &FPaperReadContext<'_>,
+        fields: &[FPropertyTag<'_>],
+        defaults: &crate::light_component::FPaperDefaults,
+        has_color: bool,
+        overrides: Vec<Option<String>>,
+    ) -> Result<FPaperSource, String> {
+        let mut comp = paper2d::UPaperFlipbookComponent::read_tags(ctx.package, fields)?;
+        if !has_color && let Some(c) = defaults.sprite_color {
+            comp.sprite_color = c;
+        }
+        let color = comp.sprite_color;
+        let flip_path = comp
+            .source_flipbook
+            .clone()
+            .or_else(|| defaults.source_flipbook.clone());
+        let Some(file) = flip_path
+            .as_deref()
+            .and_then(|path| ctx.asset_paths.get(path))
+            .copied()
+        else {
+            return Ok(FPaperSource {
+                sprite: None,
+                collision: None,
+                color,
+                overrides,
+            });
+        };
+        let bytes =
+            std::fs::read(file).map_err(|e| format!("Read flipbook {}: {e}", file.display()))?;
+        let flipbook = paper2d::UPaperFlipbook::read(&bytes)
+            .map_err(|e| format!("Flipbook {}: {e}", file.display()))?;
+        Ok(FPaperSource {
+            sprite: comp.active_sprite(&flipbook).map(str::to_owned),
+            collision: comp.collision_sprite(&flipbook).map(str::to_owned),
+            color,
+            overrides,
+        })
+    }
+    /// Extract convex hulls from either the rendered sprite or flipbook collision sprite.
+    fn read_paper_collision(
+        sprite_path: &str,
+        sprite_bytes: &[u8],
+        sprite_pkg: &FPackage,
+        sprite_body_export: i32,
+        collision_path: Option<&str>,
+        asset_paths: &BTreeMap<&str, &Path>,
+    ) -> Result<Vec<crate::convex::FKConvexElem>, String> {
+        let Some(target_path) = collision_path else {
+            return Ok(Vec::new());
+        };
+        if target_path == sprite_path {
+            return crate::body::UBodySetup::from_export(
+                sprite_bytes,
+                sprite_pkg,
+                sprite_body_export,
+            );
+        }
+        let Some(&file) = asset_paths.get(target_path) else {
+            return Ok(Vec::new());
+        };
+        let bytes =
+            std::fs::read(file).map_err(|e| format!("Read collision {target_path}: {e}"))?;
+        let pkg =
+            FPackage::read(&bytes).map_err(|e| format!("Collision package {target_path}: {e}"))?;
+        let sprite = paper2d::UPaperSprite::read(&bytes)
+            .map_err(|e| format!("Collision sprite {target_path}: {e}"))?;
+        crate::body::UBodySetup::from_export(&bytes, &pkg, sprite.body_setup_export)
     }
 
     /// Apply parent component transforms from the actor root down to this mesh.

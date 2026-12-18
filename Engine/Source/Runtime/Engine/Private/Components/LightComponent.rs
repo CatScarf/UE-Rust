@@ -16,10 +16,65 @@ pub(crate) struct FComponentArchetypes {
     classes: BTreeMap<String, Result<FComponentClass, String>>,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct FPaperDefaults {
+    pub source_sprite: Option<String>,
+    pub source_flipbook: Option<String>,
+    pub sprite_color: Option<[f32; 4]>,
+    pub overrides: Option<Vec<Option<String>>>,
+}
+
+impl FPaperDefaults {
+    /// Extract optional Paper2D sprite or flipbook archetype defaults from component tags.
+    fn from_tags(
+        bytes: &[u8],
+        package: &FPackage,
+        tags: &[FPropertyTag<'_>],
+    ) -> Result<Self, String> {
+        let sprite = paper2d::UPaperSpriteComponent::read_tags(package, tags)?;
+        let flipbook = paper2d::UPaperFlipbookComponent::read_tags(package, tags)?;
+        let sprite_color = tags
+            .iter()
+            .any(|t| t.name == "SpriteColor")
+            .then_some(sprite.sprite_color);
+        let overrides = if tags.iter().any(|t| t.name == "OverrideMaterials") {
+            Some(
+                crate::component::UStaticMeshComponent::overrides(bytes, package, tags)
+                    .map_err(|e| format!("Paper override materials: {e}"))?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            source_sprite: sprite.source_sprite,
+            source_flipbook: flipbook.source_flipbook,
+            sprite_color,
+            overrides,
+        })
+    }
+
+    /// Fill only unmodified Paper2D template defaults from a parent Blueprint class.
+    fn inherit(&mut self, base: &Self) {
+        self.source_sprite = self
+            .source_sprite
+            .take()
+            .or_else(|| base.source_sprite.clone());
+        self.source_flipbook = self
+            .source_flipbook
+            .take()
+            .or_else(|| base.source_flipbook.clone());
+        self.sprite_color = self.sprite_color.or(base.sprite_color);
+        if self.overrides.is_none() {
+            self.overrides = base.overrides.clone();
+        }
+    }
+}
+
 #[derive(Default)]
 struct FComponentClass {
     components: BTreeMap<String, FLightTemplate>,
     transforms: BTreeMap<String, FTemplatePose>,
+    paper: BTreeMap<String, FPaperDefaults>,
     parent: Option<String>,
 }
 
@@ -243,6 +298,8 @@ impl FComponentClass {
                     | "CameraComponent"
                     | "CineCameraComponent"
                     | "ArrowComponent"
+                    | "PaperSpriteComponent"
+                    | "PaperFlipbookComponent"
             ) {
                 let id = (row + 1) as i32;
                 if let Some(name) = variables
@@ -259,6 +316,11 @@ impl FComponentClass {
                             .map_err(|e| format!("Arrow template {name}: {e}"))?;
                     }
                     class.transforms.insert(name.to_owned(), pose);
+                    if matches!(kind, "PaperSpriteComponent" | "PaperFlipbookComponent") {
+                        let paper = FPaperDefaults::from_tags(&bytes, &package, &tags)
+                            .map_err(|e| format!("Paper template {name}: {e}"))?;
+                        class.paper.insert(name.to_owned(), paper);
+                    }
                 }
                 continue;
             }
@@ -387,5 +449,48 @@ impl FComponentArchetypes {
         .map_err(|e| format!("Light parent: {e}"))?;
         light.component_name = Some(item.name.clone());
         Ok(light)
+    }
+
+    /// Resolve inherited Paper2D defaults across the actor's Blueprint parent chain.
+    pub(crate) fn paper_defaults(
+        &mut self,
+        package: &FPackage,
+        owner: i32,
+        component: &str,
+        assets: &[asset_registry::FAssetData],
+    ) -> Result<FPaperDefaults, String> {
+        let mut defaults = FPaperDefaults::default();
+        let parent = ULevel::export(package, owner).map_err(|e| format!("Paper owner: {e}"))?;
+        if parent.class >= 0
+            || !package
+                .object(parent.class)
+                .is_ok_and(|s| s.ends_with("_C"))
+        {
+            return Ok(defaults);
+        }
+        let mut current = package
+            .imported_package(parent.class)
+            .map_err(|e| format!("Paper class package: {e}"))?
+            .map(str::to_owned);
+        let mut seen = BTreeSet::new();
+        while let Some(path) = current {
+            if !seen.insert(path.clone()) {
+                return Err(format!("Circular Paper2D template parent {path}"));
+            }
+            let Some(asset) = assets.iter().find(|a| a.package_name == path) else {
+                break;
+            };
+            let table = self
+                .classes
+                .entry(path)
+                .or_insert_with(|| FComponentClass::read(asset))
+                .as_ref()
+                .map_err(|e| format!("Paper defaults: {e}"))?;
+            if let Some(base) = table.paper.get(component) {
+                defaults.inherit(base);
+            }
+            current = table.parent.clone();
+        }
+        Ok(defaults)
     }
 }

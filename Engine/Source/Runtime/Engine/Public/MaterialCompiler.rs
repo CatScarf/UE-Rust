@@ -1742,6 +1742,7 @@ impl<'a> FMaterialCompiler<'a> {
             | "MaterialExpressionSceneTexture"
             | "MaterialExpressionTextureSample"
             | "MaterialExpressionTextureSampleParameter2D"
+            | "MaterialExpressionSpriteTextureSampler"
             | "MaterialExpressionVectorParameter"
             | "MaterialExpressionCollectionParameter"
             | "MaterialExpressionVertexColor"
@@ -2315,6 +2316,7 @@ impl<'a> FMaterialCompiler<'a> {
         scope: &Scope<'_>,
         tags: &[Tag<'_>],
         parameterized: bool,
+        sprite_sampler: bool,
         sub_uv_sprite: bool,
         depth: usize,
     ) -> Result<(Register, bool, String), String> {
@@ -2332,6 +2334,9 @@ impl<'a> FMaterialCompiler<'a> {
             self.texture_object(scope, &object, depth)
                 .map_err(|e| format!("Bind sampler object: {e}"))?
                 .ok_or("Expected texture object")?
+        } else if sprite_sampler {
+            self.sprite_sampler_binding(p, tags)
+                .map_err(|e| format!("Sprite sampler texture: {e}"))?
         } else {
             self.texture_binding(p, tags, parameterized)
                 .map_err(|e| format!("Sampler texture: {e}"))?
@@ -2449,6 +2454,7 @@ impl<'a> FMaterialCompiler<'a> {
                     | "TextureSample"
                     | "ParticleSubUV"
                     | "TextureSampleParameter2D"
+                    | "SpriteTextureSampler"
                     | "FontSampleParameter"
                     | "FontSample"
                     | "ParticleColor"
@@ -3512,7 +3518,12 @@ impl<'a> FMaterialCompiler<'a> {
                     .map_err(|e| format!("Font coordinates: {e}"))?;
                 self.push(11, [uv as f32, output as f32, index as f32])
             }
-            "TextureSample" | "TextureSampleParameter2D" | "ParticleSubUV" if output <= 4 => {
+            "TextureSample"
+            | "TextureSampleParameter2D"
+            | "SpriteTextureSampler"
+            | "ParticleSubUV"
+                if output <= 4 =>
+            {
                 if kind == "ParticleSubUV" {
                     if !self.sprite_uv {
                         return Err("SubUV sampling needs a sprite vertex factory".into());
@@ -3532,7 +3543,8 @@ impl<'a> FMaterialCompiler<'a> {
                 let (uv, normal, path) = self.emit_texture_uv_binding(
                     scope,
                     &tags,
-                    kind == "TextureSampleParameter2D",
+                    kind == "TextureSampleParameter2D" || kind == "SpriteTextureSampler",
+                    kind == "SpriteTextureSampler",
                     kind == "ParticleSubUV",
                     depth,
                 )?;
@@ -3546,7 +3558,7 @@ impl<'a> FMaterialCompiler<'a> {
             }
             "AntialiasedTextureMask" => {
                 let (uv, _, path) =
-                    self.emit_texture_uv_binding(scope, &tags, true, false, depth)?;
+                    self.emit_texture_uv_binding(scope, &tags, true, false, false, depth)?;
                 let threshold = scalar("Threshold", 0.5)?;
                 let channel = Self::antialiased_mask_channel(scope, &tags)?;
                 let next = self.textures.len();

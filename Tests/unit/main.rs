@@ -34,6 +34,7 @@ mod light;
 mod lumen_mesh_cards;
 mod mesh_simplify;
 mod movie_scene;
+mod paper2d;
 mod post_process;
 mod reference_skeleton;
 mod render_graph;
@@ -388,6 +389,10 @@ pub fn run() -> Result<(), String> {
     movie_scene::run().map_err(|e| format!("MovieScene: {e}"))?;
     latent::run().map_err(|e| format!("Latent actions: {e}"))?;
     enhanced_input::run().map_err(|e| format!("Enhanced input: {e}"))?;
+    let mut paper_result = Ok(());
+    check("paper2d", || paper_result = paper2d::run())
+        .map_err(|e| format!("Paper2D bench: {e}"))?;
+    paper_result.map_err(|e| format!("Paper2D checks failed: {e}"))?;
     let parse = |args: &str| {
         Mode::parse(
             &args

@@ -735,6 +735,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "paper2d"
+version = "0.1.0"
+dependencies = [
+ "core-uobject",
+ "procedural-mesh-component",
+ "ue-core",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1359,6 +1368,7 @@ dependencies = [
  "mesh-utilities",
  "movie-scene",
  "nanite-builder",
+ "paper2d",
  "procedural-mesh-component",
  "raw-mesh",
  "render-assets",
@@ -1405,6 +1415,7 @@ dependencies = [
  "navigation-system",
  "niagara",
  "oodle-data-compression",
+ "paper2d",
  "parking_lot",
  "png",
  "render-core",

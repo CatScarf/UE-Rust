@@ -26,6 +26,7 @@ input-core = { path = "../Engine/Source/Runtime/InputCore" }
 ue_launch = { package = "UnrealGame", path = "../Engine/Source/Runtime/Launch" }
 chaos = { path = "../Engine/Source/Runtime/Experimental/Chaos" }
 enhanced-input = { path = "../Engine/Plugins/EnhancedInput/Source/EnhancedInput" }
+paper2d = { path = "../Engine/Plugins/2D/Paper2D/Source/Paper2D" }
 zen = { path = "../Engine/Source/Developer/Zen" }
 geometry-core = { path = "../Engine/Source/Runtime/GeometryCore" }
 oodle-data-compression = { path = "../Engine/Source/Runtime/OodleDataCompression" }

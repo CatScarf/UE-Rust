@@ -63,6 +63,7 @@ pub struct FMaterialProgram {
     pub uses_instance_card_data: bool,
     pub compatible_with_lumen_card_sharing: bool,
     pub parameters: Vec<FMaterialParameterBinding>,
+    pub texture_parameters: BTreeMap<usize, String>,
     pub sources: BTreeMap<usize, std::sync::Arc<shared::FMaterialTextureData>>,
     pub instructions: Vec<[f32; 4]>,
     pub textures: std::sync::Arc<Vec<[f32; 4]>>,
@@ -517,6 +518,7 @@ pub struct FMaterialCompiler<'a> {
     instances: &'a [UMaterialInstance],
     resolve: &'a Resolve<'a>,
     textures: BTreeMap<String, usize>,
+    texture_params: BTreeMap<usize, String>,
     reg_memo: BTreeMap<PinKey, Register>,
     reg_widths: BTreeMap<PinKey, u8>,
     custom_memo: BTreeMap<(usize, i32), usize>,
@@ -550,6 +552,7 @@ impl<'a> FMaterialCompiler<'a> {
             instances,
             resolve,
             textures: BTreeMap::new(),
+            texture_params: BTreeMap::new(),
             reg_memo: BTreeMap::new(),
             reg_widths: BTreeMap::new(),
             custom_memo: BTreeMap::new(),
@@ -1210,6 +1213,7 @@ impl<'a> FMaterialCompiler<'a> {
         let mut registers = vec![0; code.len()];
         let sources = std::mem::take(&mut self.textures);
         let paths: BTreeMap<_, _> = sources.into_iter().map(|(path, id)| (id, path)).collect();
+        let slot_params = std::mem::take(&mut self.texture_params);
         for (index, mut row) in code.into_iter().enumerate() {
             if !live[index] {
                 continue;
@@ -1222,12 +1226,19 @@ impl<'a> FMaterialCompiler<'a> {
                 *operand = registers[*operand as usize] as f32;
             }
             if matches!(row[0] as u8, 11 | 14 | 76..=79) {
-                row[3] = self.resolve_finish_texture(
+                let raw_slot = row[3] as usize;
+                let resolved = self.resolve_finish_texture(
                     &paths,
-                    row[3] as usize,
+                    raw_slot,
                     &mut image_indices,
                     images.as_deref_mut(),
-                )? as f32;
+                )?;
+                if let Some(param) = slot_params.get(&raw_slot) {
+                    self.program
+                        .texture_parameters
+                        .insert(resolved, param.clone());
+                }
+                row[3] = resolved as f32;
             }
             self.program.instructions.push(row);
         }
@@ -1572,13 +1583,43 @@ impl<'a> FMaterialCompiler<'a> {
         if let Some(&index) = self.textures.get(path) {
             return Ok(index);
         }
+        if path.starts_with("__DynamicTexture:") {
+            let index = self
+                .program
+                .append_texture_levels(1, 1, &[[0, 0, 0, 255]], false, false)
+                .map_err(|e| format!("Dynamic texture {path}: {e}"))?;
+            self.textures.insert(path.into(), index);
+            return Ok(index);
+        }
         let bytes = self
             .load(path)
             .map_err(|e| format!("Texture {path} failed: {e}"))?;
-        let index = self
-            .program
-            .bind_texture(&bytes)
-            .map_err(|e| format!("Bind {path}: {e}"))?;
+        let index = match self.program.bind_texture(&bytes) {
+            Ok(id) => id,
+            Err(err) => {
+                if let Ok(rt) =
+                    crate::texture_render_target_2d::UTextureRenderTarget2D::read(&bytes)
+                    && let Some(res) = rt.resource.as_ref()
+                {
+                    let bgra: Vec<[u8; 4]> = res
+                        .pixels
+                        .iter()
+                        .map(|p| ue_core::color::FLinearColor(*p).to_bgra())
+                        .collect();
+                    self.program
+                        .append_texture_levels(
+                            res.width as usize,
+                            res.height as usize,
+                            &bgra,
+                            res.srgb,
+                            false,
+                        )
+                        .map_err(|e| format!("Bind render target {path}: {e}"))?
+                } else {
+                    return Err(format!("Bind {path}: {err}"));
+                }
+            }
+        };
         self.textures.insert(path.into(), index);
         Ok(index)
     }
@@ -2337,7 +2378,7 @@ impl<'a> FMaterialCompiler<'a> {
         sprite_sampler: bool,
         sub_uv_sprite: bool,
         depth: usize,
-    ) -> Result<(Register, bool, String), String> {
+    ) -> Result<(Register, bool, String, Option<String>), String> {
         let p = scope.package;
         let has_object = tags
             .iter()
@@ -2376,7 +2417,7 @@ impl<'a> FMaterialCompiler<'a> {
             self.texture_coordinates(tags)
                 .map_err(|e| format!("Bind default mesh UV: {e}"))?
         };
-        Ok((uv, binding.normal, binding.path))
+        Ok((uv, binding.normal, binding.path, binding.param_name))
     }
 
     /// Parse ETextureColorChannel for AntialiasedTextureMask, defaulting to TCC_Alpha (3).
@@ -3546,7 +3587,7 @@ impl<'a> FMaterialCompiler<'a> {
                         return Err("Mixed SubUV blend modes in one sprite output".into());
                     }
                 }
-                let (uv, normal, path) = self.emit_texture_uv_binding(
+                let (uv, normal, path, param_name) = self.emit_texture_uv_binding(
                     scope,
                     &tags,
                     kind == "TextureSampleParameter2D" || kind == "SpriteTextureSampler",
@@ -3556,6 +3597,9 @@ impl<'a> FMaterialCompiler<'a> {
                 )?;
                 let next = self.textures.len();
                 let id = *self.textures.entry(path).or_insert(next);
+                if let Some(name) = param_name {
+                    self.texture_params.entry(id).or_insert(name);
+                }
                 self.last_width = if output == 0 { 3 } else { 1 };
                 self.push(
                     if normal { 14 } else { 11 },
@@ -3563,12 +3607,15 @@ impl<'a> FMaterialCompiler<'a> {
                 )
             }
             "AntialiasedTextureMask" => {
-                let (uv, _, path) =
+                let (uv, _, path, param_name) =
                     self.emit_texture_uv_binding(scope, &tags, true, false, false, depth)?;
                 let threshold = scalar("Threshold", 0.5)?;
                 let channel = Self::antialiased_mask_channel(scope, &tags)?;
                 let next = self.textures.len();
                 let id = *self.textures.entry(path).or_insert(next);
+                if let Some(name) = param_name {
+                    self.texture_params.entry(id).or_insert(name);
+                }
                 self.last_width = 1;
                 self.push(76 + channel, [uv as f32, threshold, id as f32])
             }

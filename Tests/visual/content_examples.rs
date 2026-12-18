@@ -13,6 +13,7 @@ mod overview;
 mod paper2d;
 mod procedural;
 mod splines;
+mod world_streaming;
 
 /// Check the saved instance values against the registers submitted by each display section.
 fn display_parameters(world: &UWorld) -> Result<(), String> {
@@ -165,6 +166,30 @@ pub(super) fn focused(map: &Path) -> Result<(), String> {
             | audio_ui::COMMON_UI_MAP
     ) {
         audio_ui::run(content, &world, path).map_err(|e| format!("Audio/UI showcase: {e}"))?
+    } else if path == world_streaming::RENDER_TO_TARGET_MAP {
+        world_streaming::run_render_to_target(content, &mut world)
+            .map_err(|e| format!("RenderToTarget showcase: {e}"))?;
+    } else if matches!(
+        path,
+        world_streaming::LEVEL_STREAMING_MAP
+            | world_streaming::DATA_LAYERS_MAP
+            | world_streaming::WP_STREAMING_MAP
+    ) {
+        let reg = asset_registry::FAssetRegistry::scan(content)
+            .map_err(|e| format!("Scan streaming registry: {e}"))?;
+        if path == world_streaming::LEVEL_STREAMING_MAP {
+            let config =
+                ue_core::config::FConfigFile::read(&folder.join("Config/DefaultEngine.ini"))
+                    .map_err(|e| format!("Streaming config: {e}"))?;
+            world_streaming::run_level_streaming(content, &reg.assets, Some(&config), &mut world)
+                .map_err(|e| format!("Level_Streaming showcase: {e}"))?;
+        } else if path == world_streaming::DATA_LAYERS_MAP {
+            world_streaming::run_data_layers(content, &reg.assets, &mut world)
+                .map_err(|e| format!("Level_DataLayers showcase: {e}"))?;
+        } else {
+            world_streaming::run_world_partition(content, &reg.assets, &mut world)
+                .map_err(|e| format!("Level_WorldPartitionStreaming showcase: {e}"))?;
+        }
     }
     check_bindings(&world, path).map_err(|e| format!("Map geometry: {e}"))?;
     let bytes = std::fs::read(map).map_err(|e| format!("Read saved camera: {e}"))?;
@@ -581,6 +606,10 @@ pub fn run(project: &Path) -> Result<(), String> {
         audio_ui::SLATE_POST_MAP,
         audio_ui::UMG_MAP,
         audio_ui::COMMON_UI_MAP,
+        world_streaming::RENDER_TO_TARGET_MAP,
+        world_streaming::LEVEL_STREAMING_MAP,
+        world_streaming::DATA_LAYERS_MAP,
+        world_streaming::WP_STREAMING_MAP,
     ] {
         let mut level = ue_launch::load_map(folder, editor.assets(), path, Some(&config))
             .map_err(|e| format!("Load {path}: {e}"))?;
@@ -624,6 +653,25 @@ pub fn run(project: &Path) -> Result<(), String> {
         ) {
             audio_ui::run(&folder.join("Content"), &level, path)
                 .map_err(|e| format!("Audio/UI showcase: {e}"))?;
+        }
+        let content_dir = folder.join("Content");
+        if path == world_streaming::RENDER_TO_TARGET_MAP {
+            world_streaming::run_render_to_target(&content_dir, &mut level)
+                .map_err(|e| format!("RenderToTarget showcase: {e}"))?;
+        } else if path == world_streaming::LEVEL_STREAMING_MAP {
+            world_streaming::run_level_streaming(
+                &content_dir,
+                editor.assets(),
+                Some(&config),
+                &mut level,
+            )
+            .map_err(|e| format!("Level_Streaming showcase: {e}"))?;
+        } else if path == world_streaming::DATA_LAYERS_MAP {
+            world_streaming::run_data_layers(&content_dir, editor.assets(), &mut level)
+                .map_err(|e| format!("Level_DataLayers showcase: {e}"))?;
+        } else if path == world_streaming::WP_STREAMING_MAP {
+            world_streaming::run_world_partition(&content_dir, editor.assets(), &mut level)
+                .map_err(|e| format!("Level_WorldPartitionStreaming showcase: {e}"))?;
         }
         check_bindings(&level, path).map_err(|e| format!("Map bindings: {e}"))?;
         if path == communication::MAP {
@@ -727,7 +775,10 @@ fn check_bindings(level: &ue_engine::UWorld, path: &str) -> Result<(), String> {
     for (error, count) in errors.iter().take(12) {
         eprintln!("Map material {count} {error}");
     }
-    if ready == 0 || !scene.unresolved.is_empty() || ready != scene.triangles() {
+    if (ready == 0 && !level.is_brush_or_lighting_sublevel())
+        || !scene.unresolved.is_empty()
+        || ready != scene.triangles()
+    {
         return Err(format!(
             "Incomplete scene bindings on {path}: {ready}/{}",
             scene.triangles()
@@ -742,9 +793,11 @@ fn render_map(
     path: &str,
     settings: ue_engine::FPostProcessSettings,
 ) -> Result<(), String> {
-    let pose = world
-        .perspective_view()
-        .ok_or("Missing saved perspective")?;
+    let pose = match world.perspective_view() {
+        Some(pose) => pose,
+        None if world.is_brush_or_lighting_sublevel() => return Ok(()),
+        None => return Err("Missing saved perspective".into()),
+    };
     let mut view = FSceneView::orbit(ue_core::FIntRect::new(0, 0, 320, 180), 0., 0.3, 1.);
     view.perspective(pose, 1.);
     view.editor = path == WELCOME;
@@ -775,11 +828,12 @@ fn render_map(
         .map_err(|e| format!("Render map view: {e}"))?
         .ok_or("Missing map readback")?;
     if pixels.len() != 320 * 180 * 4
-        || pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| p[..3] == pixels[..3])
+        || (!world.is_brush_or_lighting_sublevel()
+            && pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3] == pixels[..3]))
     {
         return Err("Empty map image".into());
     }
@@ -856,6 +910,9 @@ fn render_map(
         gpu.reflections
     );
     report_probes(path, &gpu).map_err(|e| format!("Map probes: {e}"))?;
+    if world.is_brush_or_lighting_sublevel() && stats.gbuffer_triangles == 0 {
+        return Ok(());
+    }
     if !stats.deferred
         || stats.gbuffer_triangles == 0
         || cold.geometry_upload_bytes == 0

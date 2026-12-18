@@ -30,6 +30,15 @@ pub struct UWorldPartition {
     pub runtime_bounds: bool,
     pub transforms: Vec<FTransform>,
     pub source: Vec<usize>,
+    pub data_layer_manager: Option<crate::data_layer_manager::UDataLayerManager>,
+    pub runtime_hash_set:
+        Option<crate::world_partition_runtime_hash_set::UWorldPartitionRuntimeHashSet>,
+    pub streaming_levels: Vec<crate::level_streaming::ULevelStreaming>,
+    pub streaming_volumes: Vec<crate::level_streaming::ALevelStreamingVolume>,
+    pub scene_captures: Vec<(
+        usize,
+        crate::scene_capture_component_2d::USceneCaptureComponent2D,
+    )>,
 }
 
 impl UWorldPartition {
@@ -187,7 +196,102 @@ impl UWorldPartition {
         result
             .post_process_volumes
             .sort_by(crate::post_process_volume::APostProcessVolume::compare);
+        Self::populate_partition_metadata(&mut result, assets, package)?;
         Ok(result)
+    }
+
+    /// Populate DataLayers, streaming sublevels, and WorldPartitionRuntimeHashSet cells.
+    fn populate_partition_metadata(
+        result: &mut Self,
+        assets: &[FAssetData],
+        package: &str,
+    ) -> Result<(), String> {
+        let mut loaded_data_layers = None;
+        for (slot, &asset_idx) in result.source.iter().enumerate() {
+            let Some(a) = assets.get(asset_idx) else {
+                continue;
+            };
+            if result.actors.get(slot).is_some_and(|d| {
+                matches!(
+                    d.class.as_str(),
+                    "StaticMeshActor" | "Actor" | "WorldDataLayers" | "InstancedFoliageActor"
+                ) || d.class.ends_with("_C")
+            }) && let Ok(bytes) = std::fs::read(&a.path)
+                && let Ok(pkg) = core_uobject::package::FPackage::read(&bytes)
+            {
+                if loaded_data_layers.is_none()
+                    && let Ok(Some(wdl)) =
+                        crate::world_data_layers::AWorldDataLayers::read_from_package(
+                            &bytes, &pkg, assets,
+                        )
+                {
+                    loaded_data_layers = Some(
+                        crate::data_layer_manager::UDataLayerManager::from_world_data_layers(wdl),
+                    );
+                }
+                Self::read_actor_datalayer_tags(&bytes, &pkg, &mut result.actors[slot]);
+            }
+        }
+        if let Some(map) = assets
+            .iter()
+            .find(|a| a.class == "World" && a.package_name == package)
+            && let Ok(bytes) = std::fs::read(&map.path)
+            && let Ok(pkg) = core_uobject::package::FPackage::read(&bytes)
+        {
+            if let Ok((lvls, vols)) =
+                crate::level_streaming::ULevelStreaming::read_map_streaming(&bytes, &pkg)
+            {
+                result.streaming_levels = lvls;
+                result.streaming_volumes = vols;
+            }
+            if let Ok(Some(mut hs)) =
+                crate::world_partition_runtime_hash_set::UWorldPartitionRuntimeHashSet::read_from_map(
+                    &bytes, &pkg,
+                )
+            {
+                hs.build_cells(result);
+                result.runtime_hash_set = Some(hs);
+            }
+        }
+        result.data_layer_manager = loaded_data_layers;
+        Ok(())
+    }
+
+    /// Extract DataLayerAssets, bIsSpatiallyLoaded, and RuntimeGrid from external actor exports.
+    fn read_actor_datalayer_tags(
+        bytes: &[u8],
+        pkg: &core_uobject::package::FPackage,
+        desc: &mut FWorldPartitionActorDesc,
+    ) {
+        use core_uobject::property::FPropertyTag;
+        use ue_core::archive::FArchive;
+        for exp in &pkg.exports {
+            if let Ok(tags) = FPropertyTag::read(bytes, pkg, exp) {
+                if let Some(tag) = tags.iter().find(|t| t.name == "bIsSpatiallyLoaded") {
+                    desc.is_spatially_loaded = tag.flags & 16 != 0;
+                }
+                if let Some(tag) = tags.iter().find(|t| t.name == "RuntimeGrid")
+                    && let Ok(name) = pkg.names.resolve(&mut FArchive::new(tag.data))
+                    && name != "None"
+                {
+                    desc.runtime_grid = Some(name);
+                }
+                if let Some(tag) = tags.iter().find(|t| t.name == "DataLayerAssets") {
+                    let mut ar = FArchive::new(tag.data);
+                    if let Ok(n) = ar.count("DataLayerAssets") {
+                        for _ in 0..n {
+                            if let Ok(idx) = ar.i32("DataLayerAsset ref")
+                                && let Ok(Some(soft)) = pkg.soft_object_path(bytes, idx)
+                                && !soft.package_name.is_empty()
+                                && !desc.data_layers.contains(&soft.package_name)
+                            {
+                                desc.data_layers.push(soft.package_name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Resolve referenced IES photometric profiles and light function programs for local lights.

@@ -31,6 +31,12 @@ impl FLevelScriptRuntime<'_> {
                 };
                 Ok(Parameter::Vector([*r, *g, *b, *a]))
             }
+            Value::Object(0) => Ok(Parameter::Texture(None)),
+            Value::Object(id) => Ok(Parameter::TextureExport {
+                index: *id,
+                object: format!("DynamicTexture_{id}"),
+            }),
+            Value::ExternalObject(_, path) => Ok(Parameter::Texture(Some(path.clone()))),
             _ => Err(format!("Invalid dynamic material value {value:?}")),
         }
     }

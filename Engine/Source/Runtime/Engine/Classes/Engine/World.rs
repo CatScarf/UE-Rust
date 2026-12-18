@@ -26,20 +26,34 @@ mod bookmark;
 pub mod camera_component;
 #[path = "../../Private/Camera/CameraStackTypes.rs"]
 pub mod camera_stack_types;
+#[path = "CanvasRenderTarget2D.rs"]
+pub mod canvas_render_target_2d;
 #[path = "../../Private/Components/CapsuleComponent.rs"]
 pub mod capsule;
 #[path = "../../Private/UnrealClient.rs"]
 pub mod client;
+#[path = "../../Public/WorldPartition/DataLayer/DataLayerAsset.rs"]
+pub mod data_layer_asset;
+#[path = "../../Public/WorldPartition/DataLayer/DataLayerInstance.rs"]
+pub mod data_layer_instance;
+#[path = "../../Public/WorldPartition/DataLayer/DataLayerManager.rs"]
+pub mod data_layer_manager;
 #[path = "../../Private/KismetArrayLibrary.rs"]
 mod kismet_array;
 #[path = "../../Private/KismetMathLibrary.rs"]
 pub mod kismet_math;
+#[path = "../Kismet/KismetRenderingLibrary.rs"]
+pub mod kismet_rendering;
 #[path = "../../Private/LatentActionManager.rs"]
 pub mod latent;
+#[path = "LevelStreaming.rs"]
+pub mod level_streaming;
 #[path = "../../Private/PlayerCameraManager.rs"]
 pub mod player_camera_manager;
 #[path = "../../Private/Animation/ReferenceSkeleton.rs"]
 pub mod reference_skeleton;
+#[path = "../Components/SceneCaptureComponent2D.rs"]
+pub mod scene_capture_component_2d;
 #[path = "../../Private/Slate/SceneViewport.rs"]
 mod scene_viewport;
 #[path = "../../Private/SkeletalMesh.rs"]
@@ -60,6 +74,16 @@ pub mod sound_cue;
 pub mod sound_wave;
 #[path = "../../Private/GameFramework/SpringArmComponent.rs"]
 pub mod spring_arm_component;
+#[path = "TextureRenderTarget.rs"]
+pub mod texture_render_target;
+#[path = "TextureRenderTarget2D.rs"]
+pub mod texture_render_target_2d;
+#[path = "../../Public/WorldPartition/DataLayer/WorldDataLayers.rs"]
+pub mod world_data_layers;
+#[path = "../../Public/WorldPartition/WorldPartitionRuntimeHash.rs"]
+pub mod world_partition_runtime_hash;
+#[path = "../../Public/WorldPartition/RuntimeHashSet/WorldPartitionRuntimeHashSet.rs"]
+pub mod world_partition_runtime_hash_set;
 pub use scene_viewport::{FCameraInput, FSceneViewport};
 #[path = "../../Private/LegacyScreenPercentageDriver.rs"]
 pub mod screen_percentage;
@@ -341,6 +365,28 @@ impl UWorld {
             return Err("Geometry rows do not match the current map".into());
         }
         if scene.triangles() == 0 {
+            let brush_only = scene.unresolved.is_empty()
+                && self.partition.as_ref().is_some_and(|p| {
+                    p.persistent_level
+                        .as_ref()
+                        .is_some_and(|l| l.meshes.is_empty() && l.attached.is_empty())
+                        && p.actors.iter().any(|a| {
+                            matches!(
+                                a.class.as_str(),
+                                "Brush"
+                                    | "AtmosphericFog"
+                                    | "SkyAtmosphere"
+                                    | "DirectionalLight"
+                                    | "SkyLight"
+                                    | "WorldSettings"
+                            )
+                        })
+                });
+            if brush_only {
+                self.retired.clear();
+                self.geometry = Some(scene);
+                return Ok(());
+            }
             return Err(format!(
                 "No supported {:?} geometry. {}",
                 scene.mode,
@@ -385,7 +431,99 @@ impl UWorld {
         {
             self.hide_enclosure();
         }
+        self.apply_data_layer_visibility();
         Ok(())
+    }
+
+    /// Filter actor visibility by active DataLayers on partitioned worlds.
+    pub fn apply_data_layer_visibility(&mut self) {
+        let Some(partition) = &self.partition else {
+            return;
+        };
+        let Some(mgr) = &partition.data_layer_manager else {
+            return;
+        };
+        for (i, desc) in partition.actors.iter().enumerate() {
+            if let Some(actor) = self.actors.get_mut(i)
+                && !desc.data_layers.is_empty()
+            {
+                let renderable = self.geometry.as_ref().is_none_or(|g| {
+                    g.components
+                        .get(i)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|shape| shape.resource().is_none_or(|m| m.sky_terms == 0))
+                });
+                actor.visible = !self.retired.contains_key(&i)
+                    && renderable
+                    && mgr.is_actor_visible(&desc.data_layers);
+            }
+        }
+    }
+
+    /// Identify valid sublevel maps that intentionally contain only Brush or lighting actors.
+    pub fn is_brush_or_lighting_sublevel(&self) -> bool {
+        self.geometry
+            .as_ref()
+            .is_some_and(|g| g.triangles() == 0 && g.unresolved.is_empty())
+            && self.partition.as_ref().is_some_and(|p| {
+                p.persistent_level
+                    .as_ref()
+                    .is_some_and(|l| l.meshes.is_empty() && l.attached.is_empty())
+                    && p.actors.iter().any(|a| {
+                        matches!(
+                            a.class.as_str(),
+                            "Brush"
+                                | "AtmosphericFog"
+                                | "SkyAtmosphere"
+                                | "DirectionalLight"
+                                | "SkyLight"
+                                | "WorldSettings"
+                        )
+                    })
+            })
+    }
+
+    /// Query WorldPartitionRuntimeHashSet against streaming sources and update actor visibility.
+    pub fn apply_partition_streaming(
+        &mut self,
+        sources: &[world_partition_runtime_hash::FWorldPartitionStreamingSource],
+    ) -> Option<world_partition_runtime_hash_set::FWorldPartitionStreamingUpdate> {
+        let partition = self.partition.as_mut()?;
+        let mut hash_set = partition.runtime_hash_set.take()?;
+        let update =
+            hash_set.query_streaming(sources, partition.data_layer_manager.as_ref(), partition);
+        let visible_set: std::collections::BTreeSet<usize> =
+            update.visible_actors.iter().copied().collect();
+        for (i, actor) in self.actors.iter_mut().enumerate() {
+            let has_mesh = self
+                .geometry
+                .as_ref()
+                .and_then(|g| g.components.get(i))
+                .is_some_and(Option::is_some);
+            actor.visible = has_mesh && visible_set.contains(&i);
+        }
+        partition.runtime_hash_set = Some(hash_set);
+        Some(update)
+    }
+
+    /// Evaluate LevelStreamingVolumes and return package names of visible sublevels.
+    pub fn active_streaming_sublevels(&mut self, view_points: &[[f64; 3]]) -> Vec<String> {
+        let Some(partition) = self.partition.as_mut() else {
+            return Vec::new();
+        };
+        if !view_points.is_empty() {
+            level_streaming::ULevelStreaming::evaluate_streaming(
+                &mut partition.streaming_levels,
+                &partition.streaming_volumes,
+                view_points,
+            );
+        }
+        partition
+            .streaming_levels
+            .iter()
+            .filter(|l| l.should_be_loaded && l.should_be_visible && !l.world_asset.is_empty())
+            .map(|l| l.world_asset.clone())
+            .collect()
     }
 
     /// Hide an opaque enclosing shape when it would obscure every other visible actor.

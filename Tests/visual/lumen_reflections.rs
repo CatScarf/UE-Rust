@@ -110,6 +110,9 @@ fn billboard(renderer: &mut FSceneRenderer, view: &FSceneView) -> Result<(), Str
             parent: [0; 4],
             folder: [0; 4],
             absolute: [false; 3],
+            is_spatially_loaded: true,
+            runtime_grid: None,
+            data_layers: Vec::new(),
         });
     let mut program = FMaterialProgram::default();
     let pixels = vec![[0, 255, 0, 255]; 64 * 64];

@@ -3,6 +3,12 @@ use crate::local_light::ULocalLightComponent;
 use core_uobject::frame::{FScriptClass, ScriptObject, Value};
 use std::collections::BTreeMap;
 
+type PreparedMaterialDraw = (
+    String,
+    BTreeMap<String, crate::materials::FMaterialParameterValue>,
+    BTreeMap<String, i32>,
+);
+
 pub(super) struct FActorReceiver<'a, 'b> {
     pub id: i32,
     pub profiles: Option<&'a crate::collision_profile::UCollisionProfile>,
@@ -24,6 +30,16 @@ pub(super) struct FActorReceiver<'a, 'b> {
     pub script_materials: &'a mut crate::mesh::script_material::FScriptMaterials,
     pub materials: &'a BTreeMap<i32, String>,
     pub parameters: &'a mut BTreeMap<i32, BTreeMap<String, Value>>,
+    pub render_targets:
+        &'a mut BTreeMap<i32, crate::texture_render_target_2d::UTextureRenderTarget2D>,
+    pub rt_assets: &'a mut BTreeMap<String, i32>,
+    pub canvases: &'a mut BTreeMap<i32, (i32, crate::canvas_render_target_2d::UCanvas)>,
+    pub runtime_materials: &'a mut BTreeMap<i32, String>,
+    pub runtime_programs: &'a mut BTreeMap<String, crate::material_compiler::FMaterialProgram>,
+    pub mesh_overrides: &'a mut BTreeMap<(i32, i32), String>,
+    pub streaming_levels: &'a mut Vec<crate::level_streaming::ULevelStreaming>,
+    pub data_layer_manager: &'a mut Option<crate::data_layer_manager::UDataLayerManager>,
+    pub input_content: &'a std::path::Path,
     pub stack: Vec<(i32, usize)>,
 }
 
@@ -473,20 +489,31 @@ impl FActorReceiver<'_, '_> {
         let [Value::Name(parameter), value] = args else {
             return Err(format!("Invalid {name} arguments"));
         };
-        match (name, value) {
+        let stored = match (name, value) {
             ("SetVectorParameterValue", _) => {
                 Self::color(value).map_err(|e| format!("Vector {parameter}: {e}"))?;
+                value.clone()
             }
-            ("SetScalarParameterValue", Value::Float(x)) if x.is_finite() => {}
+            ("SetScalarParameterValue", Value::Float(x)) if x.is_finite() => value.clone(),
+            ("SetScalarParameterValue", Value::Double(x)) if x.is_finite() => {
+                Value::Float(*x as f32)
+            }
+            ("SetTextureParameterValue", Value::Object(idx)) if *idx < 0 => {
+                let path = self.resolve_pkg_path(value)?;
+                Value::ExternalObject(path, String::new())
+            }
+            ("SetTextureParameterValue", Value::Object(_) | Value::ExternalObject(..)) => {
+                value.clone()
+            }
             _ => return Err(format!("Unsupported material call {name} {parameter}")),
-        }
+        };
         let fields = self.parameters.entry(id).or_default();
         let key = fields
             .keys()
             .find(|key| key.eq_ignore_ascii_case(parameter))
             .cloned()
             .unwrap_or_else(|| parameter.clone());
-        fields.insert(key, value.clone());
+        fields.insert(key, stored);
         Ok(Value::Void)
     }
 }
@@ -494,6 +521,10 @@ impl FActorReceiver<'_, '_> {
 impl ScriptObject for FActorReceiver<'_, '_> {
     const OUTPUTS: &'static [(&'static str, &'static [usize])] = &[
         ("GetComponentBounds", &[1, 2, 3]),
+        ("GetLocalBounds", &[0, 1]),
+        ("GetActorBounds", &[1, 2]),
+        ("LineTraceSingle", &[7]),
+        ("BeginDrawCanvasToRenderTarget", &[2, 3, 4]),
         ("BoxTraceSingleForObjects", &[9]),
         ("K2_AddActorWorldOffset", &[2]),
         ("K2_SetActorLocation", &[2]),
@@ -798,6 +829,30 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         if name.starts_with("Array_") {
             return crate::kismet_array::UKismetArrayLibrary::invoke(name, args)
                 .map_err(|e| format!("Actor array operation: {e}"));
+        }
+        if matches!(
+            name,
+            "GetWorldSubsystem"
+                | "CreateDynamicMaterialInstance"
+                | "LoadStreamLevel"
+                | "UnloadStreamLevel"
+        ) {
+            return self.invoke_world_or_mid(name, args);
+        }
+        if matches!(
+            name,
+            "CreateRenderTarget2D"
+                | "ClearRenderTarget2D"
+                | "ReleaseRenderTarget2D"
+                | "ResizeRenderTarget2D"
+                | "DrawMaterialToRenderTarget"
+                | "BeginDrawCanvasToRenderTarget"
+                | "EndDrawCanvasToRenderTarget"
+        ) {
+            return self.invoke_render_target(name, args);
+        }
+        if name == "LineTraceSingle" {
+            return self.invoke_line_trace(args);
         }
         if let Some(value) = crate::kismet_math::UKismetMathLibrary::invoke(name, args) {
             if matches!(
@@ -1349,6 +1404,14 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             ("Multiply_FloatFloat", [Value::Float(a), Value::Float(b)]) => {
                 Ok(Value::Float(*a * *b))
             }
+            ("GetPlayerCameraManager", [_, Value::Int(0)]) => Ok(Value::ExternalObject(
+                "PlayerCameraManager".into(),
+                "PlayerCameraManager0".into(),
+            )),
+            ("GetActorBounds", [_, out_origin, out_extent, ..]) => {
+                self.actor_bounds(out_origin, out_extent)
+            }
+
             (method, values) => Err(format!("Unbound native {method} {values:?}")),
         }
     }
@@ -1360,6 +1423,9 @@ impl ScriptObject for FActorReceiver<'_, '_> {
         name: &str,
         args: &mut [Value],
     ) -> Result<Value, String> {
+        if matches!(target, Value::SelfObject) {
+            return self.invoke(name, args);
+        }
         if let Value::Object(id) = target
             && name == "GetSequencePlayer"
             && args.is_empty()
@@ -1477,6 +1543,9 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .map(Value::Vector)
                 .ok_or_else(|| format!("Missing pawn {pawn} position"));
         }
+        if let Some(res) = self.invoke_external(target, name, args) {
+            return res;
+        }
         let Value::Object(id) = *target else {
             return Err(format!("Unknown {name} target {target:?}"));
         };
@@ -1586,6 +1655,15 @@ impl ScriptObject for FActorReceiver<'_, '_> {
             }
             return Ok(Value::Void);
         }
+        if self.canvases.contains_key(&id) {
+            return self.invoke_canvas(id, name, args);
+        }
+        if matches!(
+            name,
+            "SetStaticMesh" | "CreateDynamicMaterialInstance" | "GetLocalBounds"
+        ) {
+            return self.invoke_component_ext(id, name, args);
+        }
         if let Some(result) = self
             .actors
             .get_mut(&self.id)
@@ -1613,11 +1691,648 @@ impl ScriptObject for FActorReceiver<'_, '_> {
                 .ok_or("Stale light component")?;
             return Self::light(light, name, args).map_err(|e| format!("Light {id}: {e}"));
         }
-        if self.materials.contains_key(&id) {
+        if self.materials.contains_key(&id) || self.runtime_materials.contains_key(&id) {
             return self
                 .material(id, name, args)
                 .map_err(|e| format!("Material {id}: {e}"));
         }
         Err(format!("Unbound object {id} for {name}"))
+    }
+}
+
+impl FActorReceiver<'_, '_> {
+    /// Check ExternalObject / Subsystem dispatches cleanly before falling back to Object(id).
+    fn invoke_external(
+        &mut self,
+        target: &Value,
+        name: &str,
+        args: &mut [Value],
+    ) -> Option<Result<Value, String>> {
+        match target {
+            Value::Subsystem(class)
+                if self
+                    .active_package()
+                    .is_some_and(|p| p.object(*class) == Ok("DataLayerSubsystem")) =>
+            {
+                Some(self.invoke_data_layer(name, args))
+            }
+            Value::ExternalObject(kind, _) if kind == "DataLayerSubsystem" => {
+                Some(self.invoke_data_layer(name, args))
+            }
+            Value::ExternalObject(kind, _) if kind == "GameplayStatics" => {
+                Some(self.invoke_gameplay_statics(name, args))
+            }
+            Value::ExternalObject(kind, _) if kind == "PlayerCameraManager" => match name {
+                "K2_GetActorLocation" => {
+                    let pos = self
+                        .input
+                        .pawn_centers
+                        .get(&0)
+                        .copied()
+                        .unwrap_or([0., 0., 100.]);
+                    Some(Ok(Value::Vector(pos)))
+                }
+                "K2_GetActorRotation" => Some(Ok(Value::Rotator([0.; 3]))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Allocate a positive runtime script handle without colliding with map exports.
+    fn alloc_runtime_id(&mut self) -> Result<i32, String> {
+        let id = *self.next_component;
+        *self.next_component = id
+            .checked_sub(1)
+            .filter(|next| *next > 0)
+            .ok_or("Component handles exhausted")?;
+        Ok(id)
+    }
+
+    /// Resolve a material or render target asset reference to a mounted package path.
+    fn resolve_pkg_path(&self, value: &Value) -> Result<String, String> {
+        match value {
+            Value::ExternalObject(pkg, _) => Ok(pkg.clone()),
+            Value::Object(idx) if *idx < 0 => self
+                .active_package()
+                .ok_or("Missing active package")?
+                .imported_package(*idx)?
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Unresolved package import {idx}")),
+            _ => Err(format!("Unsupported asset reference {value:?}")),
+        }
+    }
+
+    /// Resolve or lazy-load a TextureRenderTarget2D into the live runtime map.
+    fn ensure_rt(&mut self, value: &Value) -> Result<i32, String> {
+        if let Value::Object(id) = value
+            && *id > 0
+            && self.render_targets.contains_key(id)
+        {
+            return Ok(*id);
+        }
+        let path = self.resolve_pkg_path(value)?;
+        if let Some((&id, _)) = self
+            .rt_assets
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&path))
+            .map(|(k, v)| (v, k))
+        {
+            return Ok(id);
+        }
+        let mounts = ue_core::paths::FContentMounts::read(self.input_content)
+            .map_err(|e| format!("RT mounts: {e}"))?;
+        let file = mounts
+            .resolve(&path)?
+            .ok_or_else(|| format!("Missing render target asset {path}"))?;
+        let bytes = std::fs::read(&file).map_err(|e| format!("Read RT {path}: {e}"))?;
+        let rt = crate::texture_render_target_2d::UTextureRenderTarget2D::read(&bytes)?;
+        let id = self.alloc_runtime_id()?;
+        self.render_targets.insert(id, rt);
+        self.rt_assets.insert(path, id);
+        Ok(id)
+    }
+
+    /// Resolve or compile a material program and gather any MID parameter / RT bindings.
+    fn prepare_material_draw(&mut self, material: &Value) -> Result<PreparedMaterialDraw, String> {
+        let mid_id = if let Value::Object(id) = material
+            && *id > 0
+        {
+            Some(*id)
+        } else {
+            None
+        };
+        let mat_path = match mid_id {
+            Some(id) => self
+                .materials
+                .get(&id)
+                .or_else(|| self.runtime_materials.get(&id))
+                .cloned()
+                .ok_or_else(|| format!("Unknown MID {id}"))?,
+            None => self.resolve_pkg_path(material)?,
+        };
+        if !self.runtime_programs.contains_key(&mat_path) {
+            let mounts = ue_core::paths::FContentMounts::read(self.input_content)?;
+            let file = mounts
+                .resolve(&mat_path)?
+                .ok_or_else(|| format!("Missing draw material {mat_path}"))?;
+            let graph = crate::material_input::FMaterialGraph::load_instance(
+                &file,
+                &[],
+                Some(&mat_path),
+                |name| mounts.resolve(name),
+            )?;
+            let program = graph
+                .surface
+                .map_err(|e| format!("Compile draw material {mat_path}: {e}"))?
+                .program
+                .ok_or_else(|| format!("Material {mat_path} has no uniform program"))?;
+            self.runtime_programs
+                .insert(mat_path.clone(), (*program).clone());
+        }
+        let mut scalars = BTreeMap::new();
+        let mut rt_ids = BTreeMap::new();
+        if let Some(id) = mid_id
+            && let Some(fields) = self.parameters.get(&id).cloned()
+        {
+            for (k, v) in fields {
+                match v {
+                    Value::Float(f) if f.is_finite() => {
+                        scalars.insert(k, crate::materials::FMaterialParameterValue::Scalar(f));
+                    }
+                    Value::Struct(ref kind, _) if kind == "LinearColor" => {
+                        if let Ok(c) = Self::color(&v) {
+                            scalars.insert(k, crate::materials::FMaterialParameterValue::Vector(c));
+                        }
+                    }
+                    Value::Object(_) | Value::ExternalObject(..) => {
+                        if let Ok(rt_id) = self.ensure_rt(&v) {
+                            rt_ids.insert(k, rt_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok((mat_path, scalars, rt_ids))
+    }
+
+    /// Execute world subsystem lookup, CreateDynamicMaterialInstance, and Load/UnloadStreamLevel.
+    fn invoke_world_or_mid(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        match (name, &*args) {
+            ("GetWorldSubsystem", [_, Value::Object(class)])
+                if self
+                    .active_package()
+                    .is_some_and(|p| p.object(*class) == Ok("DataLayerSubsystem")) =>
+            {
+                Ok(Value::ExternalObject(
+                    "DataLayerSubsystem".into(),
+                    "DataLayerSubsystem".into(),
+                ))
+            }
+            ("CreateDynamicMaterialInstance", [_, parent, ..]) => {
+                let path = self.resolve_pkg_path(parent)?;
+                let mid = self.alloc_runtime_id()?;
+                self.runtime_materials.insert(mid, path);
+                self.parameters.entry(mid).or_default();
+                Ok(Value::Object(mid))
+            }
+            ("LoadStreamLevel", [_, Value::Name(level_name), Value::Bool(visible), _, latent]) => {
+                let _ = crate::level_streaming::ULevelStreaming::load_stream_level(
+                    self.streaming_levels,
+                    level_name,
+                    *visible,
+                );
+                let info = crate::latent::FLatentActionInfo::from_value(latent)?;
+                let actor = self
+                    .actors
+                    .get_mut(&self.id)
+                    .ok_or("Missing stream actor")?;
+                actor
+                    .latent
+                    .add_new_action(info, crate::latent::FDelayAction::NextTick, false)?;
+                Ok(Value::Void)
+            }
+            ("UnloadStreamLevel", [_, Value::Name(level_name), _, latent]) => {
+                if let Some(entry) = self.streaming_levels.iter_mut().find(|l| {
+                    l.world_asset
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|w| w.eq_ignore_ascii_case(level_name))
+                        || l.world_asset.eq_ignore_ascii_case(level_name)
+                }) {
+                    entry.should_be_loaded = false;
+                    entry.should_be_visible = false;
+                    entry.current_state = crate::level_streaming::ELevelStreamingState::Unloaded;
+                }
+                let info = crate::latent::FLatentActionInfo::from_value(latent)?;
+                let actor = self
+                    .actors
+                    .get_mut(&self.id)
+                    .ok_or("Missing stream actor")?;
+                actor
+                    .latent
+                    .add_new_action(info, crate::latent::FDelayAction::NextTick, false)?;
+                Ok(Value::Void)
+            }
+            _ => Err(format!("Unsupported world/mid call {name} {args:?}")),
+        }
+    }
+
+    /// Dispatch UKismetRenderingLibrary calls against runtime render targets.
+    fn invoke_render_target(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        use crate::kismet_rendering::UKismetRenderingLibrary as KRL;
+        use crate::texture_render_target_2d::ETextureRenderTargetFormat;
+        match (name, &mut *args) {
+            (
+                "CreateRenderTarget2D",
+                [
+                    _,
+                    Value::Int(w),
+                    Value::Int(h),
+                    Value::Int(fmt),
+                    col,
+                    Value::Bool(mips),
+                    Value::Bool(uav),
+                ],
+            ) => {
+                let rt = KRL::create_render_target_2d(
+                    *w,
+                    *h,
+                    ETextureRenderTargetFormat::from_byte(*fmt)?,
+                    Self::color(col)?,
+                    *mips,
+                    *uav,
+                )?;
+                let id = self.alloc_runtime_id()?;
+                self.render_targets.insert(id, rt);
+                Ok(Value::Object(id))
+            }
+            ("ClearRenderTarget2D", [_, target, col]) => {
+                let id = self.ensure_rt(target)?;
+                let clear = Self::color(col)?;
+                KRL::clear_render_target_2d(
+                    self.render_targets.get_mut(&id).ok_or("Missing RT")?,
+                    clear,
+                )?;
+                Ok(Value::Void)
+            }
+            ("ReleaseRenderTarget2D", [target]) => {
+                if let Ok(id) = self.ensure_rt(target)
+                    && let Some(rt) = self.render_targets.get_mut(&id)
+                {
+                    KRL::release_render_target_2d(rt);
+                }
+                Ok(Value::Void)
+            }
+            ("ResizeRenderTarget2D", [target, Value::Int(w), Value::Int(h)]) => {
+                let id = self.ensure_rt(target)?;
+                KRL::resize_render_target_2d(
+                    self.render_targets.get_mut(&id).ok_or("Missing RT")?,
+                    *w,
+                    *h,
+                )?;
+                Ok(Value::Void)
+            }
+            ("DrawMaterialToRenderTarget", [_, target, material]) => {
+                self.draw_rt_quad(target, material)
+            }
+            ("BeginDrawCanvasToRenderTarget" | "EndDrawCanvasToRenderTarget", sub) => {
+                self.invoke_canvas_scope(name, sub)
+            }
+            _ => Err(format!("Unsupported render target call {name} {args:?}")),
+        }
+    }
+
+    /// Execute DrawMaterialToRenderTarget with resolved RT texture references.
+    fn draw_rt_quad(&mut self, target: &Value, material: &Value) -> Result<Value, String> {
+        let rt_id = self.ensure_rt(target)?;
+        let (mat_path, scalars, rt_ids) = self.prepare_material_draw(material)?;
+        let mut dst = self
+            .render_targets
+            .remove(&rt_id)
+            .ok_or("Missing draw RT")?;
+        let mut refs = BTreeMap::new();
+        for (k, id) in rt_ids {
+            if let Some(tex) = self.render_targets.get(&id) {
+                refs.insert(k, tex);
+            }
+        }
+        let prog = &self.runtime_programs[&mat_path];
+        let res = crate::kismet_rendering::UKismetRenderingLibrary::draw_material_to_render_target(
+            &mut dst, prog, &scalars, &refs, 0.,
+        );
+        self.render_targets.insert(rt_id, dst);
+        res?;
+        Ok(Value::Void)
+    }
+
+    /// Open or close a UCanvas drawing scope bound to a UTextureRenderTarget2D.
+    fn invoke_canvas_scope(&mut self, name: &str, args: &mut [Value]) -> Result<Value, String> {
+        use crate::kismet_rendering::UKismetRenderingLibrary as KRL;
+        match (name, args) {
+            ("BeginDrawCanvasToRenderTarget", [_, target, out_canvas, out_size, out_ctx]) => {
+                let rt_id = self.ensure_rt(target)?;
+                let rt = self.render_targets.get(&rt_id).ok_or("Missing Canvas RT")?;
+                let (canvas, (w, h), _) = KRL::begin_draw_canvas_to_render_target(rt, rt_id)?;
+                let canvas_id = self.alloc_runtime_id()?;
+                self.canvases.insert(canvas_id, (rt_id, canvas));
+                *out_canvas = Value::Object(canvas_id);
+                *out_size = Value::Vector2([f64::from(w), f64::from(h)]);
+                *out_ctx = Value::Struct(
+                    "DrawToRenderTargetContext".into(),
+                    vec![Value::Object(rt_id)],
+                );
+                Ok(Value::Void)
+            }
+            ("EndDrawCanvasToRenderTarget", [_, Value::Struct(_, fields)]) => {
+                if let Some(Value::Object(rt_id)) = fields.first()
+                    && let Some(rt) = self.render_targets.get_mut(rt_id)
+                {
+                    let mut ctx = crate::canvas_render_target_2d::FDrawToRenderTargetContext {
+                        render_target_id: *rt_id,
+                        active: true,
+                    };
+                    KRL::end_draw_canvas_to_render_target(rt, &mut ctx);
+                }
+                Ok(Value::Void)
+            }
+            _ => Err(format!("Unsupported canvas scope call {name}")),
+        }
+    }
+
+    /// Execute UCanvas methods such as K2_DrawMaterial onto the bound render target.
+    fn invoke_canvas(
+        &mut self,
+        canvas_id: i32,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let rt_id = self.canvases.get(&canvas_id).ok_or("Missing canvas")?.0;
+        let [
+            mat,
+            Value::Vector2(pos),
+            Value::Vector2(size),
+            Value::Vector2(uv_pos),
+            Value::Vector2(uv_size),
+            Value::Float(rot),
+            Value::Vector2(pivot),
+        ] = args
+        else {
+            return Err(format!("Unsupported Canvas.{name} {args:?}"));
+        };
+        if name != "K2_DrawMaterial" {
+            return Err(format!("Unsupported Canvas method {name}"));
+        }
+        let (mat_path, scalars, rt_ids) = self.prepare_material_draw(mat)?;
+        let mut dst = self
+            .render_targets
+            .remove(&rt_id)
+            .ok_or("Missing Canvas RT")?;
+        let mut refs = BTreeMap::new();
+        for (k, id) in rt_ids {
+            if let Some(tex) = self.render_targets.get(&id) {
+                refs.insert(k, tex);
+            }
+        }
+        let prog = &self.runtime_programs[&mat_path];
+        let mut canvas = self.canvases.remove(&canvas_id).ok_or("Missing canvas")?.1;
+        let res = crate::kismet_rendering::UKismetRenderingLibrary::canvas_draw_material(
+            &mut canvas,
+            &mut dst,
+            prog,
+            &scalars,
+            &refs,
+            [pos[0] as f32, pos[1] as f32],
+            [size[0] as f32, size[1] as f32],
+            [uv_pos[0] as f32, uv_pos[1] as f32],
+            [uv_size[0] as f32, uv_size[1] as f32],
+            *rot,
+            [pivot[0] as f32, pivot[1] as f32],
+            0.,
+        );
+        self.canvases.insert(canvas_id, (rt_id, canvas));
+        self.render_targets.insert(rt_id, dst);
+        res?;
+        Ok(Value::Void)
+    }
+
+    /// Execute SetStaticMesh, CreateDynamicMaterialInstance, and GetLocalBounds on components.
+    fn invoke_component_ext(
+        &mut self,
+        comp_id: i32,
+        name: &str,
+        args: &mut [Value],
+    ) -> Result<Value, String> {
+        match (name, args) {
+            ("SetStaticMesh", [mesh_val]) => {
+                let path = self.resolve_pkg_path(mesh_val)?;
+                self.mesh_overrides.insert((self.id, comp_id), path);
+                Ok(Value::Bool(true))
+            }
+            ("CreateDynamicMaterialInstance", [Value::Int(slot), mat_val, ..]) => {
+                let slot_idx = usize::try_from(*slot).map_err(|_| "Negative material slot")?;
+                let path = if matches!(mat_val, Value::Object(0)) {
+                    let owner = &self.actors[&self.id];
+                    self.world
+                        .and_then(|w| w.geometry.as_ref())
+                        .and_then(|s| s.components.get(owner.data.scene.slot))
+                        .and_then(Option::as_ref)
+                        .and_then(|m| {
+                            m.component_material_slots(comp_id, slot_idx)
+                                .first()
+                                .copied()
+                        })
+                        .and_then(|idx| {
+                            self.world?.geometry.as_ref()?.components[owner.data.scene.slot]
+                                .as_ref()?
+                                .binding(idx)?
+                                .material
+                                .clone()
+                        })
+                        .ok_or("Missing source material for CreateDynamicMaterialInstance")?
+                } else {
+                    self.resolve_pkg_path(mat_val)?
+                };
+                let mid = self.alloc_runtime_id()?;
+                self.runtime_materials.insert(mid, path.clone());
+                self.parameters.entry(mid).or_default();
+                if let Ok(binding) = self.script_materials.resolve(&path) {
+                    let scene = &mut self
+                        .actors
+                        .get_mut(&self.id)
+                        .ok_or("Missing actor")?
+                        .data
+                        .scene;
+                    scene.materials.insert((comp_id, slot_idx), binding);
+                }
+                Ok(Value::Object(mid))
+            }
+            ("GetLocalBounds", [out_min, out_max]) => {
+                self.component_local_bounds(comp_id, out_min, out_max)
+            }
+            _ => Err(format!("Unsupported component call {name}")),
+        }
+    }
+
+    /// Compute local-space axis-aligned mesh bounds for a StaticMeshComponent.
+    fn component_local_bounds(
+        &self,
+        comp_id: i32,
+        out_min: &mut Value,
+        out_max: &mut Value,
+    ) -> Result<Value, String> {
+        let owner = self.actors.get(&self.id).ok_or("Missing bounds owner")?;
+        let pose = owner
+            .data
+            .scene
+            .world(comp_id)
+            .unwrap_or(owner.data.scene.parent);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        if let Some(faces) = self
+            .world
+            .and_then(|w| w.geometry.as_ref())
+            .and_then(|s| s.components.get(owner.data.scene.slot))
+            .and_then(Option::as_ref)
+            .and_then(|m| m.component_faces(comp_id))
+        {
+            for p in faces.iter().flatten() {
+                let local = pose.inverse_position([p[0].into(), p[1].into(), p[2].into()]);
+                for k in 0..3 {
+                    lo[k] = lo[k].min(local[k]);
+                    hi[k] = hi[k].max(local[k]);
+                }
+            }
+        }
+        if !lo[0].is_finite() {
+            lo = [-50.; 3];
+            hi = [50.; 3];
+        }
+        *out_min = Value::Vector(lo);
+        *out_max = Value::Vector(hi);
+        Ok(Value::Void)
+    }
+
+    /// Compute actor world-space origin and half-extents for UKismetSystemLibrary::GetActorBounds.
+    fn actor_bounds(
+        &self,
+        out_origin: &mut Value,
+        out_extent: &mut Value,
+    ) -> Result<Value, String> {
+        let owner = self
+            .actors
+            .get(&self.id)
+            .ok_or("Missing actor bounds owner")?;
+        let slot = owner.data.scene.slot;
+        if let Some(part) = self.world.and_then(|w| w.partition.as_ref())
+            && let Some(desc) = part.actors.get(slot)
+            && let Some(b) = desc.runtime.as_ref().or(desc.editor.as_ref())
+        {
+            let pose = part
+                .transforms
+                .get(slot)
+                .copied()
+                .unwrap_or(owner.data.scene.parent);
+            let (c, dims) = b.world_box(pose);
+            *out_origin = Value::Vector(c);
+            *out_extent = Value::Vector(dims.map(|d| d * 0.5));
+            return Ok(Value::Void);
+        }
+        *out_origin = Value::Vector(owner.data.scene.parent.translation);
+        *out_extent = Value::Vector([50.; 3]);
+        Ok(Value::Void)
+    }
+
+    /// Execute DataLayerSubsystem::SetDataLayerRuntimeState and related queries.
+    fn invoke_data_layer(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        let Some(mgr) = self.data_layer_manager.as_mut() else {
+            return Err("DataLayerManager unavailable".into());
+        };
+        match (name, args) {
+            ("SetDataLayerRuntimeState", [dl, Value::Int(state), Value::Bool(recursive)]) => {
+                let target = match dl {
+                    Value::Struct(k, fields) if k == "ActorDataLayer" => {
+                        let Some(Value::Name(n)) = fields.first() else {
+                            return Err("Malformed ActorDataLayer".into());
+                        };
+                        n.clone()
+                    }
+                    Value::ExternalObject(pkg, _) => pkg.clone(),
+                    _ => return Err(format!("Unsupported DataLayer ref {dl:?}")),
+                };
+                let parsed = crate::data_layer_instance::EDataLayerRuntimeState::from_byte(*state)?;
+                let ok = mgr.set_data_layer_runtime_state(&target, parsed, *recursive)?;
+                Ok(Value::Bool(ok))
+            }
+            ("GetDataLayerRuntimeState", [dl]) => {
+                let target = match dl {
+                    Value::Struct(k, fields) if k == "ActorDataLayer" => {
+                        let Some(Value::Name(n)) = fields.first() else {
+                            return Err("Malformed ActorDataLayer".into());
+                        };
+                        n.as_str()
+                    }
+                    Value::ExternalObject(pkg, _) => pkg.as_str(),
+                    _ => return Err(format!("Unsupported DataLayer query {dl:?}")),
+                };
+                Ok(Value::Int(mgr.get_effective_runtime_state(target) as i32))
+            }
+            _ => Err(format!("Unsupported DataLayerSubsystem.{name}")),
+        }
+    }
+
+    /// Execute GameplayStatics methods such as ApplyPointDamage.
+    fn invoke_gameplay_statics(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        if name != "ApplyPointDamage" {
+            return Err(format!("Unsupported GameplayStatics.{name}"));
+        }
+        let [
+            target,
+            Value::Float(dmg),
+            Value::Vector(dir),
+            hit,
+            instigator,
+            causer,
+            kind,
+        ] = args
+        else {
+            return Err(format!("Invalid ApplyPointDamage {args:?}"));
+        };
+        if !dmg.is_finite() {
+            return Err("Nonfinite point damage".into());
+        }
+        if *dmg == 0. || matches!(target, Value::Object(0)) {
+            return Ok(Value::Float(0.));
+        }
+        if let Value::Object(id) = target
+            && self.actors.get(id).is_some_and(|a| !a.destroyed)
+            && self.layer(*id, "ReceivePointDamage").is_some()
+        {
+            let loc = Value::Vector([0.; 3]);
+            let norm = Value::Vector([0., 0., 1.]);
+            let mut event = [
+                Value::Float(*dmg),
+                kind.clone(),
+                loc,
+                norm,
+                Value::Object(0),
+                Value::Name("None".into()),
+                Value::Vector(*dir),
+                instigator.clone(),
+                causer.clone(),
+                hit.clone(),
+            ];
+            self.dispatch(*id, "ReceivePointDamage", &mut event)?;
+        }
+        Ok(Value::Float(*dmg))
+    }
+
+    /// Dispatch UKismetSystemLibrary::LineTraceSingle against active level geometry.
+    fn invoke_line_trace(&self, args: &mut [Value]) -> Result<Value, String> {
+        let [_, Value::Vector(start), Value::Vector(end), ..] = &*args else {
+            return Err("Invalid LineTraceSingle args".into());
+        };
+        let complex = matches!(args.get(4), Some(Value::Bool(true)));
+        let ignore_self = matches!(args.get(8), Some(Value::Bool(true)));
+        let hit_opt = if let Some(world) = self.world
+            && let Some(ray) =
+                crate::scene_query::FPhysicsRay::segment(*start, *end, "Visibility", complex)
+        {
+            world.line_trace_single_by_channel(&ray, |id| !ignore_self || id != self.id)
+        } else {
+            None
+        };
+        let val = match hit_opt {
+            Some(h) => h.result.placed(h.actor, h.component, false),
+            None => Value::Struct(
+                "HitResult".into(),
+                crate::pawn::controller::FHitResult::pins(None),
+            ),
+        };
+        if let Some(out) = args.get_mut(7) {
+            *out = val;
+        }
+        Ok(Value::Bool(hit_opt.is_some()))
     }
 }

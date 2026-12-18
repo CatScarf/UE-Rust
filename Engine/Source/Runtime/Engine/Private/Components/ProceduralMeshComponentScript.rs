@@ -333,6 +333,12 @@ impl super::actor_script::FActorReceiver<'_, '_> {
     ) -> Result<Option<Arc<crate::mesh::FMaterialBinding>>, String> {
         let path = match value {
             Value::Object(0) => return Ok(None),
+            Value::Object(index) if *index > 0 => self
+                .materials
+                .get(index)
+                .or_else(|| self.runtime_materials.get(index))
+                .cloned()
+                .ok_or_else(|| format!("Unbound dynamic material {index}"))?,
             Value::Object(index) => self
                 .active_package()
                 .ok_or("Missing class package")?

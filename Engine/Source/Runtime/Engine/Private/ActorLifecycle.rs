@@ -15,6 +15,29 @@ impl FLevelScriptBindings {
 }
 
 impl FLevelScriptRuntime<'_> {
+    /// Execute UserConstructionScript for a single linked actor with optional world geometry context.
+    pub fn construct_world(
+        &mut self,
+        world: Option<&crate::UWorld>,
+        id: i32,
+    ) -> Result<(), String> {
+        let class_id = self
+            .actors
+            .get(&id)
+            .ok_or_else(|| format!("Missing construct actor {id}"))?
+            .data
+            .class;
+        if self.classes.get(&class_id).is_some_and(|layers| {
+            layers
+                .iter()
+                .any(|c| c.implements("UserConstructionScript"))
+        }) {
+            self.process_world_event(world, id, "UserConstructionScript", &mut [])
+                .map_err(|e| format!("Construct {id}: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Dispatch startup events only after every placed object and its component references are bound.
     pub fn begin_play(&mut self) -> Result<(), String> {
         self.refresh_overlaps(false)

@@ -7,6 +7,7 @@ use ue_core::archive::FArchive;
 pub(super) struct FTextureObject {
     pub path: String,
     pub normal: bool,
+    pub param_name: Option<String>,
 }
 
 impl FMaterialCompiler<'_> {
@@ -60,11 +61,6 @@ impl FMaterialCompiler<'_> {
         default_texture: Option<&'a str>,
         default_param: Option<&str>,
     ) -> Result<FTextureObject, String> {
-        let mut path = match fields.iter().find(|f| f.name == "Texture") {
-            Some(_) => Self::import(package, fields, "Texture")
-                .map_err(|e| format!("Texture import: {e}"))?,
-            None => default_texture.ok_or("Texture import: Missing Texture")?,
-        };
         let explicit_name = fields
             .iter()
             .find(|f| f.name == "ParameterName")
@@ -75,12 +71,22 @@ impl FMaterialCompiler<'_> {
             .as_deref()
             .filter(|name| *name != "None")
             .or(default_param);
+        let mut path = match fields.iter().find(|f| f.name == "Texture") {
+            Some(_) => Self::import(package, fields, "Texture")
+                .map_err(|e| format!("Texture import: {e}"))?
+                .to_owned(),
+            None => match (default_texture, parameter, param_name) {
+                (Some(fallback), _, _) => fallback.to_owned(),
+                (None, true, Some(name)) => format!("__DynamicTexture:{name}"),
+                _ => return Err("Texture import: Missing Texture".into()),
+            },
+        };
         if parameter
             && let Some(name) = param_name
             && let Some(value) = UMaterialInstance::texture_override(self.instances, name)
         {
             match value {
-                FMaterialParameterValue::Texture(Some(import)) => path = import,
+                FMaterialParameterValue::Texture(Some(import)) => path = (*import).to_owned(),
                 FMaterialParameterValue::TextureExport { index, object } => {
                     return Err(format!(
                         "Texture {name} requires level resource {object} ({index})"
@@ -102,8 +108,9 @@ impl FMaterialCompiler<'_> {
             false
         };
         Ok(FTextureObject {
-            path: path.to_owned(),
+            path,
             normal,
+            param_name: param_name.filter(|_| parameter).map(str::to_owned),
         })
     }
 

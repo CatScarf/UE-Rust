@@ -93,6 +93,9 @@ pub struct FWorldPartitionActorDesc {
     pub parent: Guid,
     pub folder: Guid,
     pub absolute: [bool; 3],
+    pub is_spatially_loaded: bool,
+    pub runtime_grid: Option<String>,
+    pub data_layers: Vec<String>,
 }
 
 impl FWorldPartitionActorDesc {
@@ -156,8 +159,10 @@ impl FWorldPartitionActorDesc {
             .map_err(|e| format!("Runtime bounds failed: {e}"))?;
         let editor = FWorldPartitionRelativeBounds::read(&mut ar)
             .map_err(|e| format!("Editor bounds failed: {e}"))?;
-        let label = FActorDescArchive::label(&mut ar)
-            .map_err(|e| format!("Failed to resolve label: {e}"))?
+        let meta = FActorDescArchive::metadata(&mut ar)
+            .map_err(|e| format!("Failed to resolve label: {e}"))?;
+        let label = meta
+            .label
             .filter(|s| s != "None" && !s.is_empty())
             .unwrap_or_else(|| object.to_string());
         let (parent, absolute) = FActorDescArchive::parent(&mut ar, version)
@@ -173,6 +178,9 @@ impl FWorldPartitionActorDesc {
             parent,
             absolute,
             folder,
+            is_spatially_loaded: meta.is_spatially_loaded,
+            runtime_grid: meta.runtime_grid,
+            data_layers: meta.data_layers,
         })
     }
 }

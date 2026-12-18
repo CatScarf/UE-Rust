@@ -122,6 +122,25 @@ impl UKismetMathLibrary {
             ("SelectFloat", [Value::Float(a), Value::Float(b), Value::Bool(pick)]) => {
                 return Some(Value::Float(if *pick { *a } else { *b }));
             }
+            ("FMin", [Value::Float(a), Value::Float(b)]) => return Some(Value::Float(a.min(*b))),
+            ("FMin", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(a.min(*b)));
+            }
+            ("FMax", [Value::Float(a), Value::Float(b)]) => return Some(Value::Float(a.max(*b))),
+            ("FMax", [Value::Double(a), Value::Double(b)]) => {
+                return Some(Value::Double(a.max(*b)));
+            }
+            ("Conv_VectorToLinearColor", [Value::Vector([x, y, z])]) => {
+                return Some(Value::Struct(
+                    "LinearColor".into(),
+                    vec![
+                        Value::Float(*x as f32),
+                        Value::Float(*y as f32),
+                        Value::Float(*z as f32),
+                        Value::Float(1.),
+                    ],
+                ));
+            }
             ("ClampAngle", [Value::Float(angle), Value::Float(min), Value::Float(max)]) => {
                 let wrap = |x: f32| {
                     let v = x.rem_euclid(360.);
@@ -256,6 +275,21 @@ impl UKismetMathLibrary {
             }
             ("Multiply_VectorFloat", [Value::Vector(v), Value::Float(s)]) => {
                 return Some(Value::Vector(v.map(|x| x * f64::from(*s))));
+            }
+            ("Divide_VectorFloat", [Value::Vector(v), Value::Float(s)]) => {
+                let d = f64::from(*s);
+                return Some(Value::Vector(if d == 0. {
+                    [0.; 3]
+                } else {
+                    v.map(|x| x / d)
+                }));
+            }
+            ("Divide_VectorFloat", [Value::Vector(v), Value::Double(d)]) => {
+                return Some(Value::Vector(if *d == 0. {
+                    [0.; 3]
+                } else {
+                    v.map(|x| x / *d)
+                }));
             }
             ("Multiply_Vector2DFloat", [Value::Vector2(v), Value::Float(s)]) => {
                 return Some(Value::Vector2(v.map(|x| x * f64::from(*s))));
@@ -533,6 +567,7 @@ impl UKismetMathLibrary {
         let b = match (suffix, rhs) {
             ("Int", Value::Int(i)) => [f64::from(*i as f32); 3],
             ("Float", Value::Double(d)) => [*d; 3],
+            ("Float", Value::Float(f)) => [f64::from(*f); 3],
             ("Vector", Value::Vector(v)) => *v,
             _ => return None,
         };

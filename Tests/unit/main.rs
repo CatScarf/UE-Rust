@@ -31,6 +31,7 @@ mod culling;
 mod distance_field;
 mod enhanced_input;
 mod latent;
+mod level_world_render_m1_6;
 mod light;
 mod lumen_mesh_cards;
 mod mesh_simplify;
@@ -998,6 +999,12 @@ pub fn run() -> Result<(), String> {
     })
     .map_err(|e| format!("Material M1.6 expression bench: {e}"))?;
     m1_6_result.map_err(|e| format!("Material M1.6 checks failed: {e}"))?;
+    let mut world_m1_6_result = Ok(());
+    check("level world render m1.6", || {
+        world_m1_6_result = level_world_render_m1_6::run()
+    })
+    .map_err(|e| format!("Level/World/Render M1.6 bench: {e}"))?;
+    world_m1_6_result.map_err(|e| format!("Level/World/Render M1.6 checks failed: {e}"))?;
     let mut decal_result = Ok(());
     check("decal", || decal_result = decal::run()).map_err(|e| format!("Decal bench: {e}"))?;
     decal_result.map_err(|e| format!("Decal checks failed: {e}"))?;

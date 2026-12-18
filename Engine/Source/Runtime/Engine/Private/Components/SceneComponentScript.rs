@@ -83,6 +83,35 @@ impl FSceneComponentBindings {
     pub(super) fn bind_effect(&mut self, id: i32, pose: FTransform) {
         self.effects.insert(id, (pose, pose));
     }
+
+    /// Record a root or attached component export on external World Partition actors.
+    pub(super) fn bind_external(
+        &mut self,
+        bytes: &[u8],
+        package: &core_uobject::package::FPackage,
+        actor_id: i32,
+        root: i32,
+    ) -> Result<(), String> {
+        self.initial.insert(root, FTransform::identity());
+        for (idx, exp) in package.exports.iter().enumerate() {
+            let cid = (idx + 1) as i32;
+            if exp.outer != actor_id {
+                continue;
+            }
+            let kind = package.object(exp.class).unwrap_or("");
+            if matches!(kind, "StaticMeshComponent" | "SceneComponent") {
+                let fields = core_uobject::property::FPropertyTag::read(bytes, package, exp)
+                    .map_err(|e| format!("External component {}: {e}", exp.name))?;
+                let (rel, _) = crate::level::ULevel::transform(&fields)
+                    .map_err(|e| format!("External transform {}: {e}", exp.name))?;
+                self.initial.entry(cid).or_insert(rel);
+                if kind == "SceneComponent" && cid != root {
+                    self.effects.entry(cid).or_insert((rel, rel));
+                }
+            }
+        }
+        Ok(())
+    }
     /// Preserve the map component identity independently from the Blueprint field name.
     pub(super) fn bind_text(&mut self, id: i32, name: &str) {
         self.labels.insert(id, name.into());

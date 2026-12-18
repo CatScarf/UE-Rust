@@ -445,6 +445,18 @@ impl ULevel {
         result
             .post_process_volumes
             .sort_by(crate::post_process_volume::APostProcessVolume::compare);
+        if let Ok((lvls, vols)) =
+            crate::level_streaming::ULevelStreaming::read_map_streaming(bytes, &package)
+        {
+            result.streaming_levels = lvls;
+            result.streaming_volumes = vols;
+        }
+        if let Ok(Some(wdl)) =
+            crate::world_data_layers::AWorldDataLayers::read_from_package(bytes, &package, assets)
+        {
+            result.data_layer_manager =
+                Some(crate::data_layer_manager::UDataLayerManager::from_world_data_layers(wdl));
+        }
         result.persistent_level = Some(persistent);
         Ok(result)
     }
@@ -798,6 +810,9 @@ impl ULevel {
             parent: [0; 4],
             folder: [0; 4],
             absolute,
+            is_spatially_loaded: false,
+            runtime_grid: None,
+            data_layers: Vec::new(),
         };
         let folder_path = tags
             .iter()
@@ -901,6 +916,11 @@ impl ULevel {
                 crate::sky_atmosphere::USkyAtmosphereComponent::from_fields(fields, i)
                     .map_err(|e| format!("Atmosphere: {e}"))?,
             ),
+            "SceneCaptureComponent2D" => world.scene_captures.push((
+                i,
+                crate::scene_capture_component_2d::USceneCaptureComponent2D::read(package, fields)
+                    .map_err(|e| format!("SceneCaptureComponent2D: {e}"))?,
+            )),
             "CapsuleComponent" if actor.class == "PlayerStart" => world.capsules.push(
                 crate::capsule::UCapsuleComponent::player_start(i, fields)
                     .map_err(|e| format!("Spawn capsule: {e}"))?,

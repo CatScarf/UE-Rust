@@ -123,6 +123,14 @@ pub struct FLevelScriptRuntime<'a> {
     components: &'a mut [ULocalLightComponent],
     materials: &'a BTreeMap<i32, String>,
     parameters: BTreeMap<i32, BTreeMap<String, Value>>,
+    render_targets: BTreeMap<i32, crate::texture_render_target_2d::UTextureRenderTarget2D>,
+    rt_assets: BTreeMap<String, i32>,
+    canvases: BTreeMap<i32, (i32, crate::canvas_render_target_2d::UCanvas)>,
+    runtime_materials: BTreeMap<i32, String>,
+    runtime_programs: BTreeMap<String, crate::material_compiler::FMaterialProgram>,
+    mesh_overrides: BTreeMap<(i32, i32), String>,
+    streaming_levels: Vec<crate::level_streaming::ULevelStreaming>,
+    data_layer_manager: Option<crate::data_layer_manager::UDataLayerManager>,
 }
 
 impl FLevelScriptBindings {
@@ -264,10 +272,145 @@ impl FLevelScriptBindings {
         partition: &crate::partition::UWorldPartition,
         root: i32,
     ) -> Result<Self, String> {
+        Self::link_many(content, bytes, partition, &[root])
+    }
+
+    /// Bind an explicit set of level actors regardless of shape or BeginPlay markers.
+    pub fn link_many(
+        content: &Path,
+        bytes: &[u8],
+        partition: &crate::partition::UWorldPartition,
+        roots: &[i32],
+    ) -> Result<Self, String> {
         let map = FPackage::read(bytes).map_err(|e| format!("Level package: {e}"))?;
         Self::default()
-            .link_roots(content, bytes, partition, map, vec![root])
-            .map_err(|e| format!("Link actor: {e}"))
+            .link_roots(content, bytes, partition, map, roots.to_vec())
+            .map_err(|e| format!("Link actors: {e}"))
+    }
+
+    /// Link external World Partition actors identified by partition slot indices.
+    pub fn for_external_actors(
+        content: &Path,
+        assets: &[asset_registry::FAssetData],
+        partition: &crate::partition::UWorldPartition,
+        slots: &[usize],
+    ) -> Result<Self, String> {
+        let mut linked = Self {
+            content: content.to_owned(),
+            profiles: Some(
+                crate::collision_profile::UCollisionProfile::load(Some(content))
+                    .map_err(|e| format!("External collision: {e}"))?,
+            ),
+            ..Self::default()
+        };
+        for &slot in slots {
+            linked.bind_external_slot(content, assets, partition, slot)?;
+        }
+        Ok(linked)
+    }
+
+    /// Load and bind one external World Partition actor package at the given partition slot.
+    fn bind_external_slot(
+        &mut self,
+        content: &Path,
+        assets: &[asset_registry::FAssetData],
+        partition: &crate::partition::UWorldPartition,
+        slot: usize,
+    ) -> Result<(), String> {
+        let &asset_idx = partition
+            .source
+            .get(slot)
+            .ok_or_else(|| format!("Missing external source slot {slot}"))?;
+        let asset = assets
+            .get(asset_idx)
+            .ok_or_else(|| format!("Invalid asset index {asset_idx}"))?;
+        let bytes = std::fs::read(&asset.path)
+            .map_err(|e| format!("Read external actor {}: {e}", asset.package_name))?;
+        let pkg = FPackage::read(&bytes)
+            .map_err(|e| format!("Parse external actor {}: {e}", asset.package_name))?;
+        let (actor_idx, actor) = pkg
+            .exports
+            .iter()
+            .enumerate()
+            .find(|(_, e)| {
+                e.class < 0
+                    && pkg
+                        .object(e.class)
+                        .is_ok_and(|c| c.ends_with("_C") && !c.starts_with("Default__"))
+            })
+            .ok_or_else(|| format!("Missing Blueprint actor export in {}", asset.package_name))?;
+        let export_id = (actor_idx + 1) as i32;
+        let class_name = pkg.object(actor.class).unwrap_or("");
+        let class_pkg = pkg
+            .imported_package(actor.class)?
+            .ok_or("Missing external actor class package")?;
+        let layers = FGameClass {
+            name: class_name.into(),
+            package: class_pkg.into(),
+        }
+        .hierarchy(content)?;
+        let actor_id = (100_000 + slot) as i32;
+        let class_key = -actor_id;
+        let fields = Self::defaults(&layers, false)?;
+        let mut scene_bind = scene::FSceneComponentBindings::gather(partition, slot)?;
+        let tags = FPropertyTag::read(&bytes, &pkg, actor)?;
+        let root = ULevel::reference(&tags, "RootComponent").unwrap_or(0);
+        scene_bind.bind_external(&bytes, &pkg, export_id, root)?;
+        let mut instance = FActorBinding {
+            character: None,
+            tick: actor_tick::FActorTickFunction::load(&layers)?,
+            input: actor_input::FActorInputBinding::load(&layers)?,
+            scene: scene_bind,
+            tags: Vec::new(),
+            interfaces: Self::interfaces(&layers)?,
+            class: class_key,
+            fields,
+            delegates: BTreeMap::new(),
+            timelines: BTreeMap::new(),
+        };
+        for field in tags {
+            if let Some(value) = Self::value(&pkg, &field)? {
+                let value =
+                    self.coerce_external_field(&pkg, instance.fields.get(&field.name), value)?;
+                instance.fields.insert(field.name, value);
+            }
+        }
+        self.classes.insert(class_key, layers);
+        self.actor_classes.push((actor_id, class_name.into()));
+        self.actors.insert(actor_id, instance);
+        Ok(())
+    }
+
+    /// Resolve external actor object/asset references into shared handles or ExternalObject values.
+    fn coerce_external_field(
+        &mut self,
+        pkg: &FPackage,
+        default: Option<&Value>,
+        value: Value,
+    ) -> Result<Value, String> {
+        let converted = if let Value::Object(index) = value
+            && index < 0
+            && pkg
+                .imports
+                .get(index.unsigned_abs() as usize - 1)
+                .is_some_and(|imp| {
+                    imp.class_name.starts_with("Material")
+                        || matches!(
+                            imp.class_name.as_str(),
+                            "InputMappingContext"
+                                | "InputAction"
+                                | "TextureRenderTarget2D"
+                                | "StaticMesh"
+                        )
+                }) {
+            Value::ExternalObject(
+                pkg.imported_package(index)?.unwrap_or_default().into(),
+                pkg.object(index)?.into(),
+            )
+        } else {
+            value
+        };
+        Self::coerce_override(default, converted)
     }
 
     /// Link all roots against a single package and generated class cache.
@@ -554,7 +697,10 @@ impl FLevelScriptBindings {
                             import.class_name.starts_with("Material")
                                 || matches!(
                                     import.class_name.as_str(),
-                                    "InputMappingContext" | "InputAction"
+                                    "InputMappingContext"
+                                        | "InputAction"
+                                        | "TextureRenderTarget2D"
+                                        | "StaticMesh"
                                 )
                         }) {
                     Value::ExternalObject(
@@ -776,6 +922,25 @@ impl FLevelScriptBindings {
                         .collect(),
                 )
             }
+            Some("StructProperty") if tag.types.get(1).is_some_and(|t| t == "ActorDataLayer") => {
+                let nested = FPropertyTag::fields(
+                    &mut ue_core::archive::FArchive::new(tag.data),
+                    &map.names,
+                    map.summary.property_version(),
+                )
+                .map_err(|e| format!("ActorDataLayer {}: {e}", tag.name))?;
+                let layer_name = nested
+                    .iter()
+                    .find(|t| t.name == "Name")
+                    .map(|t| {
+                        map.names
+                            .resolve(&mut ue_core::archive::FArchive::new(t.data))
+                    })
+                    .transpose()
+                    .map_err(|e| format!("ActorDataLayer name: {e}"))?
+                    .unwrap_or_else(|| "None".into());
+                Value::Struct("ActorDataLayer".into(), vec![Value::Name(layer_name)])
+            }
             Some("NameProperty") => Value::Name(
                 map.names
                     .resolve(&mut ue_core::archive::FArchive::new(tag.data))
@@ -911,6 +1076,14 @@ impl FLevelScriptBindings {
             materials: &self.materials,
             components,
             parameters: BTreeMap::new(),
+            render_targets: Default::default(),
+            rt_assets: Default::default(),
+            canvases: Default::default(),
+            runtime_materials: Default::default(),
+            runtime_programs: Default::default(),
+            mesh_overrides: Default::default(),
+            streaming_levels: Default::default(),
+            data_layer_manager: None,
         })
     }
 }
@@ -980,6 +1153,15 @@ impl FLevelScriptRuntime<'_> {
             materials: self.materials,
             script_materials: &mut self.script_materials,
             parameters: &mut self.parameters,
+            render_targets: &mut self.render_targets,
+            rt_assets: &mut self.rt_assets,
+            canvases: &mut self.canvases,
+            runtime_materials: &mut self.runtime_materials,
+            runtime_programs: &mut self.runtime_programs,
+            mesh_overrides: &mut self.mesh_overrides,
+            streaming_levels: &mut self.streaming_levels,
+            data_layer_manager: &mut self.data_layer_manager,
+            input_content: self.input_content,
             stack: Vec::new(),
         };
         receiver
@@ -1106,6 +1288,11 @@ impl FLevelScriptRuntime<'_> {
         for overrides in self.parameters.values_mut() {
             overrides.clear()
         }
+        self.render_targets.clear();
+        self.rt_assets.clear();
+        self.canvases.clear();
+        self.runtime_materials.clear();
+        self.mesh_overrides.clear();
         Ok(())
     }
 
@@ -1178,7 +1365,62 @@ impl FLevelScriptRuntime<'_> {
         world
             .mesh_particles
             .extend_from_slice(self.particles.fx.particles());
+        partition.streaming_levels = self.streaming_levels.clone();
+        if let Some(mgr) = &self.data_layer_manager {
+            partition.data_layer_manager = Some(mgr.clone());
+        }
+        world.apply_data_layer_visibility();
         Ok(updates)
+    }
+
+    /// Seed runtime streaming sublevels and DataLayers state from a loaded UWorld.
+    pub fn bind_world(&mut self, world: &crate::UWorld) {
+        if let Some(partition) = &world.partition {
+            self.streaming_levels = partition.streaming_levels.clone();
+            self.data_layer_manager = partition.data_layer_manager.clone();
+        }
+    }
+
+    /// Return linked actor identifiers sorted in insertion order.
+    pub fn actor_ids(&self) -> Vec<i32> {
+        self.actors.keys().copied().collect()
+    }
+
+    /// Inspect a live render target instance created or loaded during Blueprint execution.
+    pub fn render_target(
+        &self,
+        id: i32,
+    ) -> Option<&crate::texture_render_target_2d::UTextureRenderTarget2D> {
+        self.render_targets.get(&id)
+    }
+
+    /// Look up a cached asset-backed render target by its mounted package path.
+    pub fn render_target_by_path(
+        &self,
+        package: &str,
+    ) -> Option<&crate::texture_render_target_2d::UTextureRenderTarget2D> {
+        let id = self
+            .rt_assets
+            .iter()
+            .find_map(|(k, &v)| k.eq_ignore_ascii_case(package).then_some(v))?;
+        self.render_targets.get(&id)
+    }
+
+    /// Inspect the runtime DataLayer manager after scripted button or subsystem calls.
+    pub fn data_layer_manager(&self) -> Option<&crate::data_layer_manager::UDataLayerManager> {
+        self.data_layer_manager.as_ref()
+    }
+
+    /// Inspect the runtime streaming sublevel states after LoadStreamLevel calls.
+    pub fn streaming_levels(&self) -> &[crate::level_streaming::ULevelStreaming] {
+        &self.streaming_levels
+    }
+
+    /// Inspect runtime static mesh overrides applied via StaticMeshComponent::SetStaticMesh.
+    pub fn mesh_override(&self, actor_id: i32, component_id: i32) -> Option<&str> {
+        self.mesh_overrides
+            .get(&(actor_id, component_id))
+            .map(String::as_str)
     }
 
     /// Update a placed text component by its actor and map export.

@@ -75,6 +75,7 @@ mod decal;
 mod localization;
 mod material;
 mod material_expressions;
+mod material_expressions_m1_6;
 mod mesh;
 mod niagara_data_interfaces;
 mod niagara_simulation;
@@ -991,6 +992,12 @@ pub fn run() -> Result<(), String> {
     })
     .map_err(|e| format!("Material expression bench: {e}"))?;
     expr_result.map_err(|e| format!("Material expression checks failed: {e}"))?;
+    let mut m1_6_result = Ok(());
+    check("material expressions m1.6", || {
+        m1_6_result = material_expressions_m1_6::run()
+    })
+    .map_err(|e| format!("Material M1.6 expression bench: {e}"))?;
+    m1_6_result.map_err(|e| format!("Material M1.6 checks failed: {e}"))?;
     let mut decal_result = Ok(());
     check("decal", || decal_result = decal::run()).map_err(|e| format!("Decal bench: {e}"))?;
     decal_result.map_err(|e| format!("Decal checks failed: {e}"))?;

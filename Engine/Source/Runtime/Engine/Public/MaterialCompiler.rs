@@ -4,6 +4,9 @@ use core_uobject::{package::FPackage, property::FPropertyTag as Tag};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 use ue_core::archive::FArchive;
 
+#[path = "../Private/Materials/MaterialExpressionNoise.rs"]
+mod noise;
+pub use noise::FNoiseExpression;
 #[path = "../Private/Materials/MaterialExpressionParticleColor.rs"]
 mod particle;
 #[path = "../Private/Materials/MaterialExpressionDynamicParameter.rs"]
@@ -86,7 +89,9 @@ pub struct FMaterialProgram {
     pub vertex_shader: Option<std::sync::Arc<FMaterialVertexShader>>,
     pub customized_uvs: Vec<(u8, std::sync::Arc<FMaterialVertexShader>)>,
     pub world_space_normal: bool,
+    pub two_sided: bool,
     pub custom_expressions: Vec<FCustomExpression>,
+    pub noise_expressions: Vec<FNoiseExpression>,
     pub dims: Vec<u8>,
     pub view_size: bool,
     pub world_to_clip: bool,
@@ -251,8 +256,14 @@ impl FMaterialShader {
         let mut expressions = Vec::new();
         for (index, row) in program.instructions.iter().enumerate() {
             let op = row[0] as u8;
-            if !matches!(op, 0..=14 | 21..=36 | 41..=43 | 45..=86) || f32::from(op) != row[0] {
+            if !matches!(op, 0..=14 | 21..=36 | 41..=43 | 45..=91) || f32::from(op) != row[0] {
                 return Err(format!("Invalid operation at expression {index}"));
+            }
+            if op == 89 {
+                let id = row[3] as usize;
+                if row[3] != id as f32 || id >= program.noise_expressions.len() {
+                    return Err(format!("Invalid noise index at expression {index}"));
+                }
             }
             let mut inputs = [0; 3];
             for i in 0..FMaterialCompiler::arity(row[0]) {
@@ -700,12 +711,14 @@ impl<'a> FMaterialCompiler<'a> {
         let fields = FMaterialInputs::fields(bytes, package)
             .map_err(|e| format!("Material roots failed: {e}"))?;
         let scope = Scope::root(bytes, package);
-        let (model, domain, decal_blend) =
+        let (model, domain, decal_blend, parent_two_sided) =
             Self::material_settings(&scope).map_err(|e| format!("Material settings: {e}"))?;
         let volume = domain == EMaterialDomain::Volume;
         compiler.program.domain = domain;
         compiler.program.decal_blend_mode = decal_blend;
         compiler.program.volume_domain = volume;
+        compiler.program.two_sided =
+            UMaterialInstance::is_two_sided(compiler.instances, parent_two_sided);
         if domain == EMaterialDomain::DeferredDecal {
             compiler.program.blend = if decal_blend == EDecalBlendMode::Stain {
                 EBlendMode::Modulate
@@ -724,10 +737,7 @@ impl<'a> FMaterialCompiler<'a> {
                 .map_err(|e| format!("Subsurface default: {e}"))?;
             compiler.program.subsurface_output = Some(default);
         }
-        if fields
-            .iter()
-            .any(|t| t.name == "bUseMaterialAttributes" && t.flags & 16 != 0)
-        {
+        if Self::uses_material_attributes(bytes, package, &fields)? {
             let root = Self::pin(package, &fields, "MaterialAttributes")
                 .map_err(|e| format!("Layer root: {e}"))?;
             let values = compiler
@@ -1110,7 +1120,7 @@ impl<'a> FMaterialCompiler<'a> {
             3 | 8 | 9 | 11 | 14 | 21..=25 | 30..=32 | 35 | 42..=44 | 48 | 50 | 59 | 61 | 62 => 1,
             4..=7 | 28 | 33 | 45 | 49 | 54 | 56..=58 | 60 => 2,
             66..=70 | 75..=79 | 81..=83 => 1,
-            71 => 2,
+            71 | 87 | 89 | 90 => 2,
             10 | 26 | 27 | 34 | 55 | 80 => 3,
             _ => 0,
         }
@@ -1295,7 +1305,8 @@ impl<'a> FMaterialCompiler<'a> {
                     x[i].max(low[i]).min(high[i])
                 })));
             }
-            3..=10 | 21..=25 => (),
+            87 if a == b => return Some(Folded::Constant([1.; 3])),
+            3..=10 | 21..=25 | 87 => (),
             _ => return None,
         }
         let x = literal(a)?;
@@ -1315,6 +1326,13 @@ impl<'a> FMaterialCompiler<'a> {
                     5 => x[i] - y[i],
                     6 => x[i] * y[i],
                     7 => x[i] / y[i],
+                    87 => {
+                        if y[i] >= x[i] {
+                            1.
+                        } else {
+                            0.
+                        }
+                    }
                     _ => x[i] + alpha[i] * (y[i] - x[i]),
                 })
             }
@@ -2463,6 +2481,8 @@ impl<'a> FMaterialCompiler<'a> {
                     | "SceneTexture"
                     | "ScreenPosition"
                     | "DynamicParameter"
+                    | "WorldPosition"
+                    | "LandscapeGrassOutput"
                     | "VertexColor"
                     | "VectorParameter"
                     | "CollectionParameter"
@@ -2878,20 +2898,7 @@ impl<'a> FMaterialCompiler<'a> {
             }
             "ObjectPositionWS" | "ActorPositionWS" if self.spatial => self.push(17, [0.; 3]),
             "IsFirstPerson" if self.spatial => self.push(18, [0.; 3]),
-            "WorldPosition" if self.spatial => {
-                let space = tags
-                    .iter()
-                    .find(|f| f.name == "WorldPositionShaderOffset")
-                    .map(|f| p.names.resolve(&mut FArchive::new(f.data)))
-                    .transpose()
-                    .map_err(|e| format!("Position coordinates: {e}"))?;
-                let op = match space.as_deref() {
-                    None | Some("WPT_Default") => 1,
-                    Some("WPT_CameraRelative") => 19,
-                    Some(other) => return Err(format!("Unsupported coordinates {other}")),
-                };
-                self.push(op, [0.; 3])
-            }
+            "WorldPosition" => self.emit_world_position(p, &tags, output),
             "SphereMask" => {
                 let a = input(self, "A").map_err(|e| format!("Sphere center: {e}"))?;
                 let b = input(self, "B").map_err(|e| format!("Sphere position: {e}"))?;
@@ -3023,7 +3030,6 @@ impl<'a> FMaterialCompiler<'a> {
                 self.push(49, [alpha as f32, distance as f32, 0.])
             }
             "PixelDepth" => self.push(13, [0.; 3]),
-            "WorldPosition" => self.push(1, [0.; 3]),
             "VertexNormalWS" => self.push(2, [0.; 3]),
             "GetMaterialAttributes" | "BreakMaterialAttributes" => self
                 .attribute_value(scope, &tags, kind, output, depth)
@@ -3590,6 +3596,50 @@ impl<'a> FMaterialCompiler<'a> {
             }
             "LightVector" if !self.spatial => self.push(0, [0., 0., 1.]),
             "PreviousFrameSwitch" => input(self, "CurrentFrame"),
+            "PerInstanceRandom" if output == 0 => {
+                self.last_width = 1;
+                self.push(0, [0.; 3])
+            }
+            "Step" => self.emit_step(scope, &tags, depth),
+            "EyeAdaptation" if output == 0 => {
+                self.last_width = 1;
+                self.push(88, [0.; 3])
+            }
+            "EyeAdaptationInverse" if output == 0 => {
+                self.emit_eye_adaptation_inverse(scope, &tags, depth)
+            }
+            "TwoSidedSign" if output == 0 && (self.spatial || self.sprite_pixel) => {
+                self.last_width = 1;
+                self.push(0, [1.; 3])
+            }
+            "TwoSidedSign" if output == 0 => {
+                self.last_width = 1;
+                if self.program.two_sided {
+                    self.push(91, [0.; 3])
+                } else {
+                    self.push(0, [1.; 3])
+                }
+            }
+            "Noise" if output == 0 && !self.spatial && !self.sprite_pixel => {
+                self.emit_noise(scope, &tags, depth)
+            }
+            "LandscapeLayerBlend" if output == 0 => self
+                .blend_landscape_value(scope, &tags, depth)
+                .map_err(|e| format!("LandscapeLayerBlend: {e}")),
+            "LandscapeLayerCoords" if output == 0 => self.emit_landscape_layer_coords(p, &tags),
+            "LandscapeLayerSample" if output == 0 => {
+                self.last_width = 1;
+                let w = scalar("PreviewWeight", 0.)?;
+                self.push(0, [w; 3])
+            }
+            "LandscapeLayerWeight" if output == 0 => self
+                .emit_landscape_layer_weight(scope, &tags, depth)
+                .map_err(|e| format!("LandscapeLayerWeight: {e}")),
+            "LandscapeVisibilityMask" if output == 0 => {
+                self.last_width = 1;
+                self.push(0, [1.; 3])
+            }
+            "LandscapeGrassOutput" => self.emit_landscape_grass_output(scope, &tags, output, depth),
             "TextureProperty" => self.emit_texture_property(scope, &tags, depth),
             _ => Err(format!("Unsupported material expression {kind}")),
         }
@@ -3671,5 +3721,324 @@ impl<'a> FMaterialCompiler<'a> {
         };
         self.last_width = 2;
         self.push(0, [x, y, 0.])
+    }
+
+    /// Detect bUseMaterialAttributes on either EditorOnlyData or the owning UMaterial export.
+    fn uses_material_attributes(
+        bytes: &[u8],
+        package: &FPackage,
+        fields: &[Tag<'_>],
+    ) -> Result<bool, String> {
+        if fields
+            .iter()
+            .any(|t| t.name == "bUseMaterialAttributes" && t.flags & 16 != 0)
+        {
+            return Ok(true);
+        }
+        let asset = package
+            .exports
+            .iter()
+            .find(|e| e.asset)
+            .ok_or("Missing material export")?;
+        let props =
+            Tag::read(bytes, package, asset).map_err(|e| format!("Read attribute flag: {e}"))?;
+        Ok(props
+            .iter()
+            .any(|t| t.name == "bUseMaterialAttributes" && t.flags & 16 != 0))
+    }
+
+    /// Lower WorldPosition across all coordinate offsets and XYZ/XY/Z output pins.
+    fn emit_world_position(
+        &mut self,
+        p: &FPackage,
+        tags: &[Tag<'_>],
+        output: usize,
+    ) -> Result<Register, String> {
+        if output > 2 {
+            return Err(format!("Unsupported WorldPosition output {output}"));
+        }
+        let camera_relative = match tags.iter().find(|f| f.name == "WorldPositionShaderOffset") {
+            Some(tag) if tag.data.len() == 1 => matches!(tag.data[0], 2 | 3),
+            Some(tag) => {
+                let name = p
+                    .names
+                    .resolve(&mut FArchive::new(tag.data))
+                    .map_err(|e| format!("Position coordinates: {e}"))?;
+                match name.rsplit("::").next() {
+                    Some("WPT_Default" | "WPT_ExcludeAllShaderOffsets") => false,
+                    Some("WPT_CameraRelative" | "WPT_CameraRelativeNoOffsets") => true,
+                    Some(other) => return Err(format!("Unsupported coordinates {other}")),
+                    None => false,
+                }
+            }
+            None => false,
+        };
+        let base = if self.spatial {
+            self.push(if camera_relative { 19 } else { 1 }, [0.; 3])?
+        } else {
+            let world = self.push(1, [0.; 3])?;
+            if camera_relative {
+                let origin = self.push(47, [0.; 3])?;
+                self.push(5, [world as f32, origin as f32, 0.])?
+            } else {
+                world
+            }
+        };
+        match output {
+            0 => {
+                self.last_width = 3;
+                Ok(base)
+            }
+            1 => {
+                self.last_width = 2;
+                let xy = self.push(0, [1., 1., 0.])?;
+                self.push(6, [base as f32, xy as f32, 0.])
+            }
+            _ => {
+                self.last_width = 1;
+                self.push(3, [base as f32, 2., 2.])
+            }
+        }
+    }
+
+    /// Compile MaterialExpressionStep matching HLSL step(Y, X) edge semantics.
+    fn emit_step(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let mut operand =
+            |pin_key: &str, const_key: &str, default: f32| -> Result<(Register, u8), String> {
+                let linked = tags
+                    .iter()
+                    .find(|t| t.name == pin_key)
+                    .map(|t| Pin::from_package(p, t.data, None))
+                    .transpose()
+                    .map_err(|e| format!("Step.{pin_key}: {e}"))?
+                    .filter(|pin| pin.expression != 0);
+                if let Some(pin) = linked {
+                    let r = self
+                        .emit(scope, pin, depth)
+                        .map_err(|e| format!("Step.{pin_key}: {e}"))?;
+                    Ok((r, self.last_width))
+                } else {
+                    let val = tags
+                        .iter()
+                        .find(|t| t.name == const_key)
+                        .map(|t| Value::components::<1>(t.data))
+                        .transpose()
+                        .map_err(|e| format!("Step.{const_key}: {e}"))?
+                        .map_or(default, |v| v[0]);
+                    Ok((self.push(0, [val; 3])?, 1))
+                }
+            };
+        let (y, wy) = operand("Y", "ConstY", 0.)?;
+        let (x, wx) = operand("X", "ConstX", 1.)?;
+        self.last_width = wy.max(wx);
+        self.push(87, [y as f32, x as f32, 0.])
+    }
+
+    /// Compile MaterialExpressionEyeAdaptationInverse blending LightValue by Alpha exposure.
+    fn emit_eye_adaptation_inverse(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let mut width = 1u8;
+        let light = if let Some(tag) = tags.iter().find(|t| t.name == "LightValue") {
+            let pin = Pin::from_package(p, tag.data, None)?;
+            if pin.expression != 0 {
+                let r = self.emit(scope, pin, depth)?;
+                width = self.last_width;
+                r
+            } else {
+                self.push(0, [1.; 3])?
+            }
+        } else {
+            self.push(0, [1.; 3])?
+        };
+        let alpha = if let Some(tag) = tags.iter().find(|t| t.name == "Alpha") {
+            let pin = Pin::from_package(p, tag.data, None)?;
+            if pin.expression != 0 {
+                self.emit(scope, pin, depth)?
+            } else {
+                self.push(0, [1.; 3])?
+            }
+        } else {
+            self.push(0, [1.; 3])?
+        };
+        self.last_width = width;
+        self.push(90, [light as f32, alpha as f32, 0.])
+    }
+
+    /// Compile MaterialExpressionNoise into the program noise table and runtime opcode.
+    fn emit_noise(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let (expr, camera_relative) = noise::parse_noise(p, tags)?;
+        let pos_pin = tags
+            .iter()
+            .find(|t| t.name == "Position")
+            .map(|t| Pin::from_package(p, t.data, None))
+            .transpose()
+            .map_err(|e| format!("Noise.Position: {e}"))?
+            .filter(|pin| pin.expression != 0);
+        let pos = if let Some(pin) = pos_pin {
+            let mut reg = self.emit(scope, pin, depth)?;
+            if camera_relative {
+                let origin = self.push(47, [0.; 3])?;
+                reg = self.push(4, [reg as f32, origin as f32, 0.])?;
+            }
+            reg
+        } else {
+            self.program.uses_instance_card_data = true;
+            self.push(1, [0.; 3])?
+        };
+        let fw_pin = tags
+            .iter()
+            .find(|t| t.name == "FilterWidth")
+            .map(|t| Pin::from_package(p, t.data, None))
+            .transpose()
+            .map_err(|e| format!("Noise.FilterWidth: {e}"))?
+            .filter(|pin| pin.expression != 0);
+        let fw = match fw_pin {
+            Some(pin) => self.emit(scope, pin, depth)?,
+            None => self.push(0, [0.; 3])?,
+        };
+        let id = self.program.noise_expressions.len();
+        self.program.noise_expressions.push(expr);
+        self.last_width = 1;
+        self.push(89, [pos as f32, fw as f32, id as f32])
+    }
+
+    /// Combine UV0.y and UV1.y for terrain YZ planar mapping mode.
+    fn landscape_yz_uv(&mut self) -> Result<Register, String> {
+        let uv0 = self.push(12, [1., 1., 0.])?;
+        let uv1 = self.push(12, [1., 1., 1.])?;
+        let y0 = self.push(3, [uv0 as f32, 1., 1.])?;
+        let y1 = self.push(3, [uv1 as f32, 1., 1.])?;
+        let ax = self.push(0, [1., 0., 0.])?;
+        let ay = self.push(0, [0., 1., 0.])?;
+        let u = self.push(6, [y0 as f32, ax as f32, 0.])?;
+        let v = self.push(6, [y1 as f32, ay as f32, 0.])?;
+        self.push(4, [u as f32, v as f32, 0.])
+    }
+
+    /// Lower LandscapeLayerCoords planar mapping, scale, rotation, and pan transforms.
+    fn emit_landscape_layer_coords(
+        &mut self,
+        p: &FPackage,
+        tags: &[Tag<'_>],
+    ) -> Result<Register, String> {
+        let scalar = |key: &str, default: f32| -> Result<f32, String> {
+            let Some(t) = tags.iter().find(|t| t.name == key) else {
+                return Ok(default);
+            };
+            Ok(Value::components::<1>(t.data)
+                .map_err(|e| format!("LandscapeLayerCoords.{key}: {e}"))?[0])
+        };
+        let custom = match tags.iter().find(|t| t.name == "CustomUVType") {
+            Some(t) if t.data.len() == 1 => t.data[0],
+            Some(t) => match p
+                .names
+                .resolve(&mut FArchive::new(t.data))?
+                .rsplit("::")
+                .next()
+            {
+                Some("LCCT_CustomUV0") => 1,
+                Some("LCCT_CustomUV1") => 2,
+                Some("LCCT_CustomUV2") => 3,
+                Some("LCCT_WeightMapUV") => 4,
+                _ => 0,
+            },
+            None => 0,
+        };
+        if custom > 0 {
+            self.last_width = 2;
+            return self.push(12, [1., 1., f32::from(custom - 1)]);
+        }
+        let mapping = match tags.iter().find(|t| t.name == "MappingType") {
+            Some(t) if t.data.len() == 1 => t.data[0],
+            Some(t) => match p
+                .names
+                .resolve(&mut FArchive::new(t.data))?
+                .rsplit("::")
+                .next()
+            {
+                Some("TCMT_XZ") => 2,
+                Some("TCMT_YZ") => 3,
+                _ => 0,
+            },
+            None => 0,
+        };
+        let raw_scale = scalar("MappingScale", 0.)?;
+        let scale = if raw_scale == 0. { 1. } else { 1. / raw_scale };
+        let rot = scalar("MappingRotation", 0.)?;
+        let (pan_u, pan_v) = (scalar("MappingPanU", 0.)?, scalar("MappingPanV", 0.)?);
+        self.last_width = 2;
+        if mapping != 3 && rot == 0. && pan_u == 0. && pan_v == 0. {
+            return self.push(12, [scale, scale, if mapping == 2 { 1. } else { 0. }]);
+        }
+        let base_uv = if mapping == 3 {
+            self.landscape_yz_uv()?
+        } else {
+            self.push(12, [1., 1., if mapping == 2 { 1. } else { 0. }])?
+        };
+        let (rx, ry) = (
+            rot.to_radians().cos() * scale,
+            rot.to_radians().sin() * scale,
+        );
+        let row0 = self.push(0, [rx, ry, 0.])?;
+        let row1 = self.push(0, [-ry, rx, 0.])?;
+        let (du, dv) = (
+            self.push(28, [base_uv as f32, row0 as f32, 0.])?,
+            self.push(28, [base_uv as f32, row1 as f32, 0.])?,
+        );
+        let (ax, ay) = (self.push(0, [1., 0., 0.])?, self.push(0, [0., 1., 0.])?);
+        let (px, py) = (
+            self.push(6, [du as f32, ax as f32, 0.])?,
+            self.push(6, [dv as f32, ay as f32, 0.])?,
+        );
+        let rotated = self.push(4, [px as f32, py as f32, 0.])?;
+        let pan = self.push(0, [pan_u, pan_v, 0.])?;
+        self.push(4, [rotated as f32, pan as f32, 0.])
+    }
+
+    /// Evaluate a requested GrassTypes weight pin on LandscapeGrassOutput or return zero.
+    fn emit_landscape_grass_output(
+        &mut self,
+        scope: &Scope<'_>,
+        tags: &[Tag<'_>],
+        output: usize,
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let Some(tag) = tags.iter().find(|t| t.name == "GrassTypes") else {
+            self.last_width = 1;
+            return self.push(0, [0.; 3]);
+        };
+        let rows = tag
+            .structures(&p.names, p.summary.property_version(), "GrassInput")
+            .map_err(|e| format!("GrassTypes: {e}"))?;
+        if let Some(row) = rows.get(output)
+            && let Some(input_tag) = row.iter().find(|t| t.name == "Input")
+        {
+            let pin = Pin::from_package(p, input_tag.data, None)
+                .map_err(|e| format!("GrassTypes[{output}].Input: {e}"))?;
+            if pin.expression != 0 {
+                self.last_width = 1;
+                return self.emit(scope, pin, depth);
+            }
+        }
+        self.last_width = 1;
+        self.push(0, [0.; 3])
     }
 }

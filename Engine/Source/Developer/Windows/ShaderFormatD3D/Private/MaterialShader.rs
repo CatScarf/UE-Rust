@@ -252,20 +252,20 @@ fn link(mount: &Path, interface: FMaterialInterface) -> Result<FLinkedMaterial, 
         source.extend_from_slice(br#"
 #define LWCToFloat(X) (X)
 struct FViewBuffer { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; };
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; row_major float4x4 TranslatedWorldToView; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PreExposure; row_major float4x4 TranslatedWorldToView; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
 struct FCardPassParameters {float CachedLightingPreExposure; float PrimitiveDeterminantSign;};
 cbuffer ViewParameters:register(b0){FViewBuffer View; FCardPassParameters LumenCardPass;};
 static FMaterialView ResolvedView;
-FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.TranslatedWorldToView=View.TranslatedWorldToView; return r; }
+FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.PreExposure=1.0f; r.TranslatedWorldToView=View.TranslatedWorldToView; return r; }
 "#);
     } else {
         source.extend_from_slice(br#"
 #define LWCToFloat(X) (X)
 struct FViewBuffer { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; };
 cbuffer ViewParameters : register(b0) { FViewBuffer View; };
-struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
+struct FMaterialView { float3 Origin; float GameTime; float3 Forward; float RealTime; row_major float4x4 SVPositionToTranslatedWorld; uint StateFrameIndexMod8; float PrimitiveDeterminantSign; float PreExposure; row_major float4x4 WorldToClip; float4 ViewSizeAndInvSize; float4 BufferSizeAndInvSize; };
 static FMaterialView ResolvedView;
-FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.PrimitiveDeterminantSign=View.PrimitiveDeterminantSign; return r; }
+FMaterialView ResolveView(){ FMaterialView r=(FMaterialView)0; r.Origin=View.Origin; r.GameTime=View.GameTime; r.Forward=View.Forward; r.RealTime=View.RealTime; r.SVPositionToTranslatedWorld=View.SVPositionToTranslatedWorld; r.StateFrameIndexMod8=View.StateFrameIndexMod8; r.PrimitiveDeterminantSign=View.PrimitiveDeterminantSign; r.PreExposure=1.0f; return r; }
 "#);
     }
     source.extend_from_slice(
@@ -887,24 +887,8 @@ impl FMaterialShaderCompiler {
             + usize::from(base.contains("SceneColorBuffer : register("))
             + usize::from(base.contains("CustomDepthTex : register("))
             + usize::from(base.contains("CustomStencilTex : register("));
-        let struct_start = base
-            .find("\nstruct FVertexFactoryInterpolantsVSToPS {")
-            .ok_or("Missing decal interpolant struct")?;
-        let sampler_marker = "SamplerState MaterialSampler : register(s0);\n\n";
-        let sampler_end = base[struct_start..]
-            .find(sampler_marker)
-            .map(|offset| struct_start + offset + sampler_marker.len())
-            .ok_or("Missing decal material sampler")?;
-        let body_end = base[sampler_end..]
-            .find("\n}\n")
-            .map(|offset| sampler_end + offset + 3)
-            .ok_or("Missing decal pixel shader body end")?;
         let header = decal_header(extra_slot);
-        let source = format!(
-            "{}{header}{}{DECAL_PIXEL_ENTRY}",
-            &base[..struct_start],
-            &base[sampler_end..body_end]
-        );
+        let source = Self::splice_pixel_shader(&base, &header, DECAL_PIXEL_ENTRY)?;
         let mut args = vec![
             "-HV",
             "2021",
@@ -959,23 +943,8 @@ impl FMaterialShaderCompiler {
             .map_err(|e| format!("Assemble post process material: {e}"))?;
         let base = String::from_utf8(assembled)
             .map_err(|e| format!("Decode post process shader UTF-8: {e}"))?;
-        let struct_start = base
-            .find("\nstruct FVertexFactoryInterpolantsVSToPS {")
-            .ok_or("Missing post process interpolant struct")?;
-        let sampler_marker = "SamplerState MaterialSampler : register(s0);\n\n";
-        let sampler_end = base[struct_start..]
-            .find(sampler_marker)
-            .map(|o| struct_start + o + sampler_marker.len())
-            .ok_or("Missing post process material sampler")?;
-        let body_end = base[sampler_end..]
-            .find("\n}\n")
-            .map(|o| sampler_end + o + 3)
-            .ok_or("Missing post process pixel body end")?;
-        let source = format!(
-            "{}{POST_PROCESS_HEADER}{}{POST_PROCESS_PIXEL_ENTRY}",
-            &base[..struct_start],
-            &base[sampler_end..body_end]
-        );
+        let source =
+            Self::splice_pixel_shader(&base, POST_PROCESS_HEADER, POST_PROCESS_PIXEL_ENTRY)?;
         let mut args = vec![
             "-HV",
             "2021",
@@ -999,6 +968,31 @@ impl FMaterialShaderCompiler {
         Self::push_custom_hlsl_flags(expressions, &mut args);
         args.extend_from_slice(FGlobalShader::simple_element_color_mask().defines);
         compile_cached_dxil(session, &source, &args, "PostProcess.dxil")
+    }
+
+    /// Replace standard vertex factory interpolants and entry wrapper while keeping emitted helper functions.
+    fn splice_pixel_shader(base: &str, header: &str, entry: &str) -> Result<String, String> {
+        let struct_start = base
+            .find("\nstruct FVertexFactoryInterpolantsVSToPS {")
+            .ok_or("Missing interpolant struct")?;
+        let sampler_marker = "SamplerState MaterialSampler : register(s0);\n\n";
+        let sampler_end = base[struct_start..]
+            .find(sampler_marker)
+            .map(|o| struct_start + o + sampler_marker.len())
+            .ok_or("Missing material sampler")?;
+        let entry_start = base[sampler_end..]
+            .find("\nvoid FPixelShaderInOut_MainPS(")
+            .map(|o| sampler_end + o)
+            .ok_or("Missing pixel shader entry definition")?;
+        let body_end = base[entry_start..]
+            .find("\n}\n")
+            .map(|o| entry_start + o + 3)
+            .ok_or("Missing pixel shader body end")?;
+        Ok(format!(
+            "{}{header}{}{entry}",
+            &base[..struct_start],
+            &base[sampler_end..body_end]
+        ))
     }
 
     /// Allow legacy FXC implicit vector truncation inside Custom expression HLSL snippets.

@@ -273,6 +273,7 @@ impl FParticleSpriteMaterial {
             ("ParticleColor", 0) => (Factor::Rgb, Op::Constant(1.)),
             ("ParticleColor", 4) => (Factor::Alpha, Op::Constant(1.)),
             ("TwoSidedSign", 0) => (Factor::Uniform, Op::Constant(1.)),
+            ("PerInstanceRandom", 0) => (Factor::Uniform, Op::Constant(0.)),
             ("Constant", 0) | ("ScalarParameter", 0) => {
                 let key = if kind == "Constant" {
                     "R"

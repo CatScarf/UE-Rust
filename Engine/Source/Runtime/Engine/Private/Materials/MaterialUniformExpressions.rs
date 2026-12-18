@@ -187,6 +187,7 @@ pub(super) enum FExpression {
     SelectPositive(usize, usize, usize),
     Min(usize, usize),
     Max(usize, usize),
+    Step(usize, usize),
     Cross(usize, usize),
     Distance(usize, usize),
     Sqrt(usize),
@@ -234,6 +235,7 @@ impl FExpression {
             55 if a < cursor && b < cursor && c < cursor => Self::SelectPositive(a, b, c),
             56 if a < cursor && b < cursor => Self::Min(a, b),
             57 if a < cursor && b < cursor => Self::Max(a, b),
+            87 if a < cursor && b < cursor => Self::Step(a, b),
             58 if a < cursor && b < cursor => Self::Cross(a, b),
             45 if a < cursor && b < cursor => Self::Distance(a, b),
             50 if a < cursor => Self::Sqrt(a),
@@ -324,6 +326,13 @@ impl FExpression {
             Self::Fmod(a, b) => w[a] % w[b],
             Self::Min(a, b) => w[a].min(w[b]),
             Self::Max(a, b) => w[a].max(w[b]),
+            Self::Step(y, x) => {
+                if w[x] >= w[y] {
+                    1.
+                } else {
+                    0.
+                }
+            }
             Self::Quantize(op, a) => quantize(op, [w[a]; 3])[0],
             Self::Sqrt(a) => w[a].max(0.).sqrt(),
             Self::SelectPositive(c, a, b) => {
@@ -402,6 +411,7 @@ impl FExpression {
             }
             Self::Min(a, b) => std::array::from_fn(|i| r[a][i].min(r[b][i])),
             Self::Max(a, b) => std::array::from_fn(|i| r[a][i].max(r[b][i])),
+            Self::Step(y, x) => std::array::from_fn(|i| if r[x][i] >= r[y][i] { 1. } else { 0. }),
             Self::Distance(a, b) => {
                 [(r[a][0] - r[b][0])
                     .hypot(r[a][1] - r[b][1])
@@ -486,6 +496,7 @@ impl FExpression {
             }
             Self::Min(a, b) if is4(a) || is4(b) => Some(format!("min({},{})", arg(a), arg(b))),
             Self::Max(a, b) if is4(a) || is4(b) => Some(format!("max({},{})", arg(a), arg(b))),
+            Self::Step(y, x) if is4(y) || is4(x) => Some(format!("step({},{})", arg(y), arg(x))),
             Self::Sign(a) if is4(a) => Some(format!("sign(r4_{a})")),
             Self::Sqrt(a) if is4(a) => Some(format!("sqrt(max(r4_{a},0.0))")),
             _ => None,
@@ -532,6 +543,7 @@ impl FExpression {
             Self::SelectPositive(c, a, b) => format!("(r{c}.x>0?r{a}:r{b})"),
             Self::Min(a, b) => format!("min(r{a},r{b})"),
             Self::Max(a, b) => format!("max(r{a},r{b})"),
+            Self::Step(y, x) => format!("step(r{y},r{x})"),
             Self::Distance(a, b) => format!("length(r{a}-r{b}).xxx"),
             Self::Sign(a) => format!("sign(r{a})"),
             Self::Length(a) => format!("length(r{a}).xxx"),

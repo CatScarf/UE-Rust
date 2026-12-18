@@ -1,7 +1,116 @@
 use super::{FMaterialArgument, FMaterialCompiler, Guid, Pin, Register};
 use super::{FPackage, Scope, Tag};
+use crate::materials::FMaterialParameterValue as Value;
 use std::collections::BTreeMap;
 use ue_core::archive::FArchive;
+
+struct FLayerBlendEntry {
+    blend_type: u8,
+    layer_input: Pin,
+    height_input: Pin,
+    preview_weight: f32,
+    const_layer: [f32; 3],
+    const_height: f32,
+}
+
+/// Decode either 12-byte FVector3f or 24-byte FVector3d constants into an RGB triple.
+fn read_vector3(data: &[u8]) -> Result<[f32; 3], String> {
+    match data.len() {
+        12 => Value::components(data).map_err(|e| format!("Float3 constant: {e}")),
+        24 => {
+            let mut out = [0.; 3];
+            for (dst, chunk) in out.iter_mut().zip(data.as_chunks::<8>().0) {
+                *dst = f64::from_le_bytes(*chunk) as f32;
+                if !dst.is_finite() {
+                    return Err("Non-finite 3D vector constant".into());
+                }
+            }
+            Ok(out)
+        }
+        other => Err(format!("Unexpected vector byte count {other}")),
+    }
+}
+
+/// Parse ELandscapeLayerBlendType from either legacy byte or serialized enum FName.
+fn resolve_blend_type(p: &FPackage, fields: &[Tag<'_>]) -> Result<u8, String> {
+    let Some(tag) = fields.iter().find(|t| t.name == "BlendType") else {
+        return Ok(0);
+    };
+    if let [byte] = tag.data {
+        return Ok(*byte);
+    }
+    let name = p
+        .names
+        .resolve(&mut FArchive::new(tag.data))
+        .map_err(|e| format!("Layer BlendType: {e}"))?;
+    match name.rsplit("::").next() {
+        Some("LB_WeightBlend") => Ok(0),
+        Some("LB_AlphaBlend") => Ok(1),
+        Some("LB_HeightBlend") => Ok(2),
+        _ => Err(format!("Unsupported blend type {name}")),
+    }
+}
+
+/// Parse one serialized FLayerBlendInput struct using UE default property fallbacks.
+fn parse_layer_entry(p: &FPackage, row: &[Tag<'_>]) -> Result<FLayerBlendEntry, String> {
+    let opt_pin = |key: &str| -> Result<Pin, String> {
+        let Some(tag) = row.iter().find(|t| t.name == key) else {
+            return Ok(Pin {
+                expression: 0,
+                output: 0,
+                mask: [0; 5],
+                constant: None,
+            });
+        };
+        Pin::from_package(p, tag.data, None).map_err(|e| format!("Layer.{key}: {e}"))
+    };
+    let scalar = |key: &str, default: f32| -> Result<f32, String> {
+        let Some(tag) = row.iter().find(|t| t.name == key) else {
+            return Ok(default);
+        };
+        Ok(Value::components::<1>(tag.data).map_err(|e| format!("Layer.{key}: {e}"))?[0])
+    };
+    let const_layer = match row.iter().find(|t| t.name == "ConstLayerInput") {
+        Some(tag) => read_vector3(tag.data)?,
+        None => [0.; 3],
+    };
+    Ok(FLayerBlendEntry {
+        blend_type: resolve_blend_type(p, row)?,
+        layer_input: opt_pin("LayerInput")?,
+        height_input: opt_pin("HeightInput")?,
+        preview_weight: scalar("PreviewWeight", 0.)?,
+        const_layer,
+        const_height: scalar("ConstHeightInput", 0.)?,
+    })
+}
+
+/// Read Layers array, optional DefaultInput pin, and LegacyBlendBehavior flag on LandscapeLayerBlend.
+fn parse_landscape_layers(
+    p: &FPackage,
+    fields: &[Tag<'_>],
+) -> Result<(Vec<FLayerBlendEntry>, Option<Pin>, bool), String> {
+    let default_pin = if fields.iter().any(|t| t.name == "DefaultInput") {
+        let pin = FMaterialCompiler::pin(p, fields, "DefaultInput")?;
+        (pin.expression != 0).then_some(pin)
+    } else {
+        None
+    };
+    let legacy = fields
+        .iter()
+        .find(|t| t.name == "LegacyBlendBehavior")
+        .and_then(|t| p.names.resolve(&mut FArchive::new(t.data)).ok())
+        .is_some_and(|n| n.rsplit("::").next() == Some("UseLegacy"));
+    let mut entries = Vec::new();
+    if let Some(tag) = fields.iter().find(|t| t.name == "Layers") {
+        let rows = tag
+            .structures(&p.names, p.summary.property_version(), "LayerBlendInput")
+            .map_err(|e| format!("Read Layers: {e}"))?;
+        for row in rows {
+            entries.push(parse_layer_entry(p, &row)?);
+        }
+    }
+    Ok((entries, default_pin, legacy))
+}
 
 #[derive(Default, Clone)]
 pub(super) struct FMaterialAttributes(BTreeMap<&'static str, Register>);
@@ -285,18 +394,35 @@ impl FMaterialCompiler<'_> {
                 let mut values = self
                     .attributes(scope, source, depth)
                     .map_err(|e| format!("Base attributes: {e}"))?;
+                let mut pairs = Vec::with_capacity(names.len());
                 for name in names {
                     let input = Pin::package_header(p, &mut ar)
                         .map_err(|e| format!("Read layer {name}: {e}"))?;
+                    pairs.push((name, input));
+                }
+                for (name, input) in pairs
+                    .iter()
+                    .filter(|(n, _)| *n == "Normal")
+                    .chain(pairs.iter().filter(|(n, _)| *n != "Normal"))
+                {
                     if input.expression != 0 {
                         let reg = self
-                            .emit(scope, input, depth)
+                            .emit(scope, input.clone(), depth)
                             .map_err(|e| format!("Set {name}: {e}"))?;
+                        if *name == "Normal" && self.program.normal_output.is_none() {
+                            self.program.normal_output = Some(reg);
+                        }
                         values.0.insert(name, reg);
                     }
                 }
                 Ok(values)
             }
+            "MaterialExpressionLandscapeLayerBlend" => self
+                .blend_landscape_attributes(scope, &fields, depth)
+                .map_err(|e| format!("Landscape blend: {e}")),
+            "MaterialExpressionLandscapeLayerWeight" => self
+                .layer_weight_attributes(scope, &fields, depth)
+                .map_err(|e| format!("Landscape weight: {e}")),
             kind => Err(format!("Unsupported attribute source {kind}")),
         }
     }
@@ -488,5 +614,314 @@ impl FMaterialCompiler<'_> {
             }
             _ => Ok(false),
         }
+    }
+
+    /// Resolve per-layer preview/terrain weights and inverse normalized weight sum for Landscape blends.
+    fn landscape_layer_weights(
+        &mut self,
+        scope: &Scope<'_>,
+        layers: &[FLayerBlendEntry],
+        use_legacy: bool,
+        depth: usize,
+    ) -> Result<(Vec<Option<Register>>, Option<Register>), String> {
+        let mut weights = vec![None; layers.len()];
+        let mut weight_sum: Option<Register> = None;
+        let mut has_height = false;
+        for (i, layer) in layers.iter().enumerate() {
+            if layer.preview_weight <= 0. {
+                continue;
+            }
+            let base_w = self.push(0, [layer.preview_weight; 3])?;
+            let w = if layer.blend_type == 2 {
+                has_height = true;
+                let h = if layer.height_input.expression != 0 {
+                    self.emit(scope, layer.height_input.clone(), depth)?
+                } else {
+                    self.push(0, [layer.const_height; 3])?
+                };
+                let neg_one = self.push(0, [-1.; 3])?;
+                let one = self.push(0, [1.; 3])?;
+                let mapped = self.push(10, [neg_one as f32, one as f32, base_w as f32])?;
+                let sum = self.push(4, [mapped as f32, h as f32, 0.])?;
+                let lo = self.push(0, [0.0001; 3])?;
+                self.push(27, [sum as f32, lo as f32, one as f32])?
+            } else {
+                base_w
+            };
+            weights[i] = Some(w);
+            if layer.blend_type != 1 {
+                weight_sum = Some(match weight_sum {
+                    Some(prev) => self.push(4, [prev as f32, w as f32, 0.])?,
+                    None => w,
+                });
+            }
+        }
+        let inv_sum = if use_legacy && !has_height {
+            None
+        } else if let Some(sum) = weight_sum {
+            let min_denom = self.push(0, [if use_legacy { 1e-4 } else { 1. }; 3])?;
+            let denom = self.push(57, [sum as f32, min_denom as f32, 0.])?;
+            let one = self.push(0, [1.; 3])?;
+            Some(self.push(7, [one as f32, denom as f32, 0.])?)
+        } else {
+            None
+        };
+        Ok((weights, inv_sum))
+    }
+
+    /// Combine weighted/height-blended deltas and sequential alpha-blended terms onto a base register.
+    fn combine_landscape_terms(
+        &mut self,
+        base: Register,
+        delta_base: Option<Register>,
+        layers: &[(u8, Option<Register>, Register)],
+        inv_sum: Option<Register>,
+    ) -> Result<Register, String> {
+        let mut out = base;
+        for &(blend_type, weight_opt, val) in layers {
+            let Some(w) = weight_opt else { continue };
+            if blend_type == 1 {
+                continue;
+            }
+            let contrib = match delta_base {
+                Some(d) => self.push(5, [val as f32, d as f32, 0.])?,
+                None => val,
+            };
+            let norm_w = match inv_sum {
+                Some(inv) => self.push(6, [w as f32, inv as f32, 0.])?,
+                None => w,
+            };
+            let term = self.push(6, [contrib as f32, norm_w as f32, 0.])?;
+            out = self.push(4, [out as f32, term as f32, 0.])?;
+        }
+        for &(blend_type, weight_opt, val) in layers {
+            let Some(w) = weight_opt else { continue };
+            if blend_type == 1 {
+                out = self.push(10, [out as f32, val as f32, w as f32])?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Evaluate active layer material attribute graphs matching enabled terrain weights.
+    fn collect_landscape_layer_attrs(
+        &mut self,
+        scope: &Scope<'_>,
+        entries: &[FLayerBlendEntry],
+        weights: &[Option<Register>],
+        depth: usize,
+    ) -> Result<Vec<FMaterialAttributes>, String> {
+        let mut out = Vec::with_capacity(entries.len());
+        for (entry, &w) in entries.iter().zip(weights) {
+            if w.is_some() && entry.layer_input.expression != 0 {
+                out.push(self.attributes(scope, entry.layer_input.clone(), depth)?);
+            } else {
+                out.push(FMaterialAttributes::default());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Blend structured MaterialAttributes layers through MaterialExpressionLandscapeLayerBlend.
+    pub(super) fn blend_landscape_attributes(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<FMaterialAttributes, String> {
+        let (entries, default_pin, use_legacy) = parse_landscape_layers(scope.package, fields)?;
+        let (weights, inv_sum) =
+            self.landscape_layer_weights(scope, &entries, use_legacy, depth)?;
+        let default_attrs = match default_pin {
+            Some(pin) => self.attributes(scope, pin, depth)?,
+            None => FMaterialAttributes::default(),
+        };
+        let layer_attrs = self.collect_landscape_layer_attrs(scope, &entries, &weights, depth)?;
+        let mut result = FMaterialAttributes::default();
+        let ordered = FIELDS
+            .iter()
+            .filter(|(n, _, _)| *n == "Normal")
+            .chain(FIELDS.iter().filter(|(n, _, _)| *n != "Normal"));
+        for (name, _, _) in ordered {
+            let any = default_attrs.0.contains_key(name)
+                || weights
+                    .iter()
+                    .zip(&layer_attrs)
+                    .any(|(w, a)| w.is_some() && a.0.contains_key(name));
+            if !any {
+                continue;
+            }
+            let default_reg = match default_attrs.0.get(name) {
+                Some(&r) => r,
+                None if use_legacy => self.push(0, [0.; 3])?,
+                None => self.default_attribute(name)?,
+            };
+            let delta_base =
+                (!use_legacy || default_attrs.0.contains_key(name)).then_some(default_reg);
+            let mut per_layer = Vec::new();
+            for (entry, (&w, attrs)) in entries.iter().zip(weights.iter().zip(&layer_attrs)) {
+                if w.is_none() {
+                    continue;
+                }
+                let val = match attrs.0.get(name) {
+                    Some(&r) => r,
+                    None if use_legacy => self.push(0, [0.; 3])?,
+                    None => self.default_attribute(name)?,
+                };
+                per_layer.push((entry.blend_type, w, val));
+            }
+            let reg = self.combine_landscape_terms(default_reg, delta_base, &per_layer, inv_sum)?;
+            if *name == "Normal" && self.program.normal_output.is_none() {
+                self.program.normal_output = Some(reg);
+            }
+            result.0.insert(name, reg);
+        }
+        Ok(result)
+    }
+
+    /// Evaluate scalar/vector LandscapeLayerBlend outputs using preview or terrain weights.
+    pub(super) fn blend_landscape_value(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let (entries, default_pin, use_legacy) = parse_landscape_layers(scope.package, fields)?;
+        let (weights, inv_sum) =
+            self.landscape_layer_weights(scope, &entries, use_legacy, depth)?;
+        let (base, delta_base) = match default_pin {
+            Some(pin) => {
+                let r = self.emit(scope, pin, depth)?;
+                (r, Some(r))
+            }
+            None => (self.push(0, [0.; 3])?, None),
+        };
+        let mut per_layer = Vec::new();
+        for (entry, &w) in entries.iter().zip(&weights) {
+            if w.is_none() {
+                continue;
+            }
+            let val = if entry.layer_input.expression != 0 {
+                self.emit(scope, entry.layer_input.clone(), depth)?
+            } else {
+                self.push(0, entry.const_layer)?
+            };
+            per_layer.push((entry.blend_type, w, val));
+        }
+        self.combine_landscape_terms(base, delta_base, &per_layer, inv_sum)
+    }
+
+    /// Blend MaterialAttributes additive Base + Layer * Weight in LandscapeLayerWeight.
+    fn layer_weight_attributes(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<FMaterialAttributes, String> {
+        let p = scope.package;
+        let preview = fields
+            .iter()
+            .find(|t| t.name == "PreviewWeight")
+            .map(|t| Value::components::<1>(t.data))
+            .transpose()
+            .map_err(|e| format!("LayerWeight PreviewWeight: {e}"))?
+            .map_or(0., |v| v[0]);
+        let base_attrs = if fields.iter().any(|t| t.name == "Base") {
+            let pin = Self::pin(p, fields, "Base")?;
+            self.attributes(scope, pin, depth)?
+        } else {
+            FMaterialAttributes::default()
+        };
+        if preview <= 0. || !fields.iter().any(|t| t.name == "Layer") {
+            return Ok(base_attrs);
+        }
+        let layer_pin = Self::pin(p, fields, "Layer")?;
+        let layer_attrs = self.attributes(scope, layer_pin, depth)?;
+        let w = self.push(0, [preview; 3])?;
+        let mut out = FMaterialAttributes::default();
+        for (name, _, _) in FIELDS {
+            let (Some(b), Some(l)) = (
+                base_attrs
+                    .0
+                    .get(name)
+                    .copied()
+                    .map(Some)
+                    .unwrap_or_else(|| {
+                        layer_attrs
+                            .0
+                            .contains_key(name)
+                            .then(|| self.default_attribute(name).ok())
+                            .flatten()
+                    }),
+                layer_attrs
+                    .0
+                    .get(name)
+                    .copied()
+                    .map(Some)
+                    .unwrap_or_else(|| {
+                        base_attrs
+                            .0
+                            .contains_key(name)
+                            .then(|| self.default_attribute(name).ok())
+                            .flatten()
+                    }),
+            ) else {
+                continue;
+            };
+            let scaled = self.push(6, [l as f32, w as f32, 0.])?;
+            let sum = self.push(4, [b as f32, scaled as f32, 0.])?;
+            out.0.insert(name, sum);
+        }
+        Ok(out)
+    }
+
+    /// Evaluate scalar/vector LandscapeLayerWeight expression Base + Layer * Weight.
+    pub(super) fn emit_landscape_layer_weight(
+        &mut self,
+        scope: &Scope<'_>,
+        fields: &[Tag<'_>],
+        depth: usize,
+    ) -> Result<Register, String> {
+        let p = scope.package;
+        let base = if fields.iter().any(|t| t.name == "Base") {
+            let pin = Self::pin(p, fields, "Base")?;
+            if pin.expression != 0 {
+                self.emit(scope, pin, depth)?
+            } else {
+                let c = fields
+                    .iter()
+                    .find(|t| t.name == "ConstBase")
+                    .map(|t| read_vector3(t.data))
+                    .transpose()?
+                    .unwrap_or([0.; 3]);
+                self.push(0, c)?
+            }
+        } else {
+            let c = fields
+                .iter()
+                .find(|t| t.name == "ConstBase")
+                .map(|t| read_vector3(t.data))
+                .transpose()?
+                .unwrap_or([0.; 3]);
+            self.push(0, c)?
+        };
+        let preview = fields
+            .iter()
+            .find(|t| t.name == "PreviewWeight")
+            .map(|t| Value::components::<1>(t.data))
+            .transpose()
+            .map_err(|e| format!("LayerWeight PreviewWeight: {e}"))?
+            .map_or(0., |v| v[0]);
+        if preview <= 0. || !fields.iter().any(|t| t.name == "Layer") {
+            return Ok(base);
+        }
+        let layer_pin = Self::pin(p, fields, "Layer")?;
+        if layer_pin.expression == 0 {
+            return Ok(base);
+        }
+        let layer = self.emit(scope, layer_pin, depth)?;
+        let w = self.push(0, [preview; 3])?;
+        let term = self.push(6, [layer as f32, w as f32, 0.])?;
+        self.push(4, [base as f32, term as f32, 0.])
     }
 }

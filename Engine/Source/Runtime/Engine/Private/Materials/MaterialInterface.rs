@@ -311,7 +311,7 @@ impl FMaterialCompiler<'_> {
     /// Resolve shading model, material domain, and decal blend mode on the material owner.
     pub(super) fn material_settings(
         scope: &Scope<'_>,
-    ) -> Result<(Option<String>, EMaterialDomain, EDecalBlendMode), String> {
+    ) -> Result<(Option<String>, EMaterialDomain, EDecalBlendMode, bool), String> {
         let asset = scope
             .package
             .exports
@@ -345,7 +345,10 @@ impl FMaterialCompiler<'_> {
             tags.iter().rev().find(|t| t.name == "DecalBlendMode"),
         )
         .map_err(|e| format!("Resolve decal blend mode: {e}"))?;
-        Ok((model, domain, decal_blend))
+        let two_sided = tags
+            .iter()
+            .any(|tag| tag.name == "TwoSided" && tag.flags & 16 != 0);
+        Ok((model, domain, decal_blend, two_sided))
     }
 
     /// Bind the shared cloth amount or hair backlighting input in the material graph.

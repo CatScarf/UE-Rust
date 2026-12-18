@@ -36,6 +36,20 @@ struct FCustomHlslContext<'a> {
     first_vec4: &'a mut std::collections::BTreeMap<usize, usize>,
 }
 
+const EYE_ADAPTATION_HLSL: &str = r#"float EyeAdaptationLookup()
+{
+    return ResolvedView.PreExposure;
+}
+float InverseExposureLerp(float Exposure, float Alpha)
+{
+    return exp(-Alpha * log(max(Exposure, 1e-8f)));
+}
+float3 EyeAdaptationInverseLookup(float3 LightValue, float Alpha)
+{
+    return LightValue * InverseExposureLerp(EyeAdaptationLookup(), Alpha);
+}
+"#;
+
 impl FHLSLMaterialTranslator {
     /// Return the count of 4-float extended UV interpolant slots required beyond ExtraUV.
     pub fn extra_uv_regs(&self) -> u8 {
@@ -245,8 +259,8 @@ float4 pp{reg}=lerp(lerp(c00_{reg},c10_{reg},f{reg}.x),lerp(c01_{reg},c11_{reg},
     ) -> Option<String> {
         let is4 = |r: usize| vec4_expr.get(r).copied().unwrap_or(false);
         let active = match op {
-            8 | 9 | 21..=25 | 30 | 31 | 50 | 61 => is4(a),
-            4..=7 | 33 | 54 | 56 | 57 => is4(a) || is4(b),
+            8 | 9 | 21..=25 | 30 | 31 | 50 | 61 | 90 => is4(a),
+            4..=7 | 33 | 54 | 56 | 57 | 87 => is4(a) || is4(b),
             10 | 27 => is4(a) || is4(b) || is4(t),
             55 => is4(b) || is4(t),
             _ => false,
@@ -260,7 +274,7 @@ float4 pp{reg}=lerp(lerp(c00_{reg},c10_{reg},f{reg}.x),lerp(c01_{reg},c11_{reg},
             } else if program.dims.get(r) == Some(&1)
                 || matches!(
                     program.instructions[r][0] as u8,
-                    13 | 28 | 29 | 34 | 45 | 62 | 66 | 70 | 76..=79
+                    13 | 28 | 29 | 34 | 45 | 62 | 66 | 70 | 76..=79 | 88 | 89
                 )
                 || (program.instructions[r][0] == 0.
                     && program.instructions[r][1] == program.instructions[r][2]
@@ -293,6 +307,8 @@ float4 pp{reg}=lerp(lerp(c00_{reg},c10_{reg},f{reg}.x),lerp(c01_{reg},c11_{reg},
             55 => format!("(r{a}.x>0?{y}:{z})"),
             56 => format!("min({x},{y})"),
             57 => format!("max({x},{y})"),
+            87 => format!("step({x},{y})"),
+            90 => format!("float4(EyeAdaptationInverseLookup({x}.xyz,r{b}.x),{x}.w)"),
             61 => format!("sign({x})"),
             _ => return None,
         })
@@ -452,6 +468,15 @@ Out.MRT[2]=Capture.Target2;
 "#
         ));
         Ok(())
+    }
+
+    /// Return the HLSL expression evaluating front-facing and primitive determinant sign.
+    fn facing_sign(attachment: usize) -> &'static str {
+        if attachment == 6 {
+            "(LumenCardPass.PrimitiveDeterminantSign == 0 ? 1 : LumenCardPass.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
+        } else {
+            "(ResolvedView.PrimitiveDeterminantSign == 0 ? 1 : ResolvedView.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
+        }
     }
 
     /// Walk backwards from the requested attachment, ignoring expressions used only by other passes.
@@ -692,6 +717,8 @@ Out.MRT[2]=Capture.Target2;
         }
         let mut helpers = String::new();
         let mut emitted_helpers = std::collections::BTreeSet::new();
+        let mut emitted_eye_helper = false;
+        let mut emitted_noise_helper = false;
         let mut vec4_expr = vec![false; program.instructions.len()];
         let mut first_vec4 = std::collections::BTreeMap::new();
         for (i, &(op, [a, b, t])) in shader.expressions.iter().enumerate() {
@@ -1033,6 +1060,39 @@ Out.MRT[2]=Capture.Target2;
                         "float3(0,0,0)".to_owned()
                     }
                 }
+                87 => format!("step(r{a},r{b})"),
+                88 => {
+                    if !emitted_eye_helper {
+                        helpers.push_str(EYE_ADAPTATION_HLSL);
+                        emitted_eye_helper = true;
+                    }
+                    "EyeAdaptationLookup().xxx".to_owned()
+                }
+                89 => {
+                    if !emitted_noise_helper {
+                        helpers.push_str(super::noise::hlsl_noise_helpers());
+                        emitted_noise_helper = true;
+                    }
+                    let noise = program
+                        .noise_expressions
+                        .get(z as usize)
+                        .ok_or_else(|| format!("Missing noise expression {i}"))?;
+                    super::noise::format_noise_call(noise, a, b)
+                }
+                90 => {
+                    if !emitted_eye_helper {
+                        helpers.push_str(EYE_ADAPTATION_HLSL);
+                        emitted_eye_helper = true;
+                    }
+                    format!("EyeAdaptationInverseLookup(r{a},r{b}.x)")
+                }
+                91 => {
+                    if program.two_sided {
+                        format!("{}.xxx", Self::facing_sign(attachment))
+                    } else {
+                        "float3(1,1,1)".to_owned()
+                    }
+                }
                 _ => return Ok(None),
             };
             result
@@ -1139,9 +1199,7 @@ Out.MRT[2]=Capture.Target2;
                 let normal = if program.world_space_normal {
                     normal
                 } else {
-                    format!(
-                        "({normal}) * (LumenCardPass.PrimitiveDeterminantSign == 0 ? 1 : LumenCardPass.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
-                    )
+                    format!("({normal}) * {}", Self::facing_sign(attachment))
                 };
                 Self::card_outputs(code, program, outputs, &normal)
                     .map_err(|e| format!("Translate Lumen card: {e}"))?;
@@ -1154,9 +1212,7 @@ Out.MRT[2]=Capture.Target2;
             let normal = if program.world_space_normal {
                 normal
             } else {
-                format!(
-                    "({normal}) * (ResolvedView.PrimitiveDeterminantSign == 0 ? 1 : ResolvedView.PrimitiveDeterminantSign * GetFloatFacingSign(In.bIsFrontFace))"
-                )
+                format!("({normal}) * {}", Self::facing_sign(attachment))
             };
             code.push_str(&Self::encode_normal(&normal));
             if attachment == 3 {
